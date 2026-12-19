@@ -1,0 +1,602 @@
+{
+ "about": "The name and folder rules, ONE fixture for every copy of them (xfer/names.go here, and the browser page and the server on the other side). Switches as shipped: files without input OFF, Explorer-read files OFF.",
+ "folders": [
+  {
+   "folder": "known:downloads",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "folder": "known:desktop",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "folder": "known:documents",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "folder": "known:downloads\\sub",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "folder": "known:downloads\\a\\b",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "folder": "known:desktop\\x y",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "folder": "known:documents\\WindowsPowerShell",
+   "check": "",
+   "upload": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents\\windowspowershell\\Modules",
+   "check": "",
+   "upload": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents\\PowerShell",
+   "check": "",
+   "upload": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents\\powershell\\x",
+   "check": "",
+   "upload": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents\\WindowsPowerShell2",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "folder": "known:documents\\sub\\WindowsPowerShell",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "folder": "known:downloads\\WindowsPowerShell",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "folder": "known:music",
+   "check": "folder_not_a_local_path",
+   "upload": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:",
+   "check": "folder_not_a_local_path",
+   "upload": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:downloads\\",
+   "check": "folder_not_a_local_path",
+   "upload": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:downloads\\..",
+   "check": "name_dots",
+   "upload": "name_dots"
+  },
+  {
+   "folder": "known:downloads\\a‮b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "folder": "known:downloads\\con",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "folder": "known:downloads\\a:b",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "folder": "C:\\",
+   "check": "",
+   "upload": "upload_only_to_downloads_desktop_documents"
+  },
+  {
+   "folder": "C:\\Users\\anna\\Downloads",
+   "check": "",
+   "upload": "upload_only_to_downloads_desktop_documents"
+  },
+  {
+   "folder": "c:\\x\\y",
+   "check": "",
+   "upload": "upload_only_to_downloads_desktop_documents"
+  },
+  {
+   "folder": "C:\\x\\",
+   "check": "folder_not_a_local_path",
+   "upload": "folder_not_a_local_path"
+  },
+  {
+   "folder": "C:x",
+   "check": "folder_not_a_local_path",
+   "upload": "folder_not_a_local_path"
+  },
+  {
+   "folder": "C:/x",
+   "check": "folder_not_a_local_path",
+   "upload": "folder_not_a_local_path"
+  },
+  {
+   "folder": "\\\\host\\share",
+   "check": "folder_network_path",
+   "upload": "folder_network_path"
+  },
+  {
+   "folder": "//host/share",
+   "check": "folder_network_path",
+   "upload": "folder_network_path"
+  },
+  {
+   "folder": "\\\\?\\C:\\x",
+   "check": "folder_network_path",
+   "upload": "folder_network_path"
+  },
+  {
+   "folder": "\\\\.\\C:",
+   "check": "folder_network_path",
+   "upload": "folder_network_path"
+  },
+  {
+   "folder": "x",
+   "check": "folder_not_a_local_path",
+   "upload": "folder_not_a_local_path"
+  },
+  {
+   "folder": "",
+   "check": "folder_not_a_local_path",
+   "upload": "folder_not_a_local_path"
+  },
+  {
+   "folder": "C:\\a\\..\\b",
+   "check": "name_dots",
+   "upload": "name_dots"
+  },
+  {
+   "folder": "C:\\a\\.\\b",
+   "check": "name_dots",
+   "upload": "name_dots"
+  },
+  {
+   "folder": "C:\\a:b",
+   "check": "folder_not_a_local_path",
+   "upload": "folder_not_a_local_path"
+  }
+ ],
+ "names": [
+  {
+   "name": "report.pdf",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "Report for 2026.pdf",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "a",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "Φάκελος.txt",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "数据.csv",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "emoji😀.png",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "x y.txt",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "",
+   "check": "name_empty",
+   "upload": "name_empty"
+  },
+  {
+   "name": ".",
+   "check": "name_dots",
+   "upload": "name_dots"
+  },
+  {
+   "name": "..",
+   "check": "name_dots",
+   "upload": "name_dots"
+  },
+  {
+   "name": "a.",
+   "check": "name_trailing_dot_or_space",
+   "upload": "name_trailing_dot_or_space"
+  },
+  {
+   "name": "a ",
+   "check": "name_trailing_dot_or_space",
+   "upload": "name_trailing_dot_or_space"
+  },
+  {
+   "name": " a",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "a..b",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "a\u003cb",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "a\u003eb",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "a:b",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "a\"b",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "a/b",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "a\\b",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "a|b",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "a?b",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "a*b",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "a:Zone.Identifier",
+   "check": "name_forbidden_character",
+   "upload": "name_forbidden_character"
+  },
+  {
+   "name": "invoice‮gpj.exe",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a‎b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a‏b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a⁦b⁩",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a​b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a‍b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a﻿b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a\u2028b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a\u2029b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a\u0007b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "ab",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "ab",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a󠁁b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a͸b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a�b",
+   "check": "name_invisible_or_direction_mark",
+   "upload": "name_invisible_or_direction_mark"
+  },
+  {
+   "name": "a b",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "a　b",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "CON",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "con.txt",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "Con .txt",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "NUL",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "aux.tar.gz",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "PRN",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "COM1",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "com9.log",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "LPT1.txt",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "COM0",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "LPT0",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "COM¹",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "lpt³.txt",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "COM10",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "CONIN$",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "conout$.x",
+   "check": "name_reserved_by_windows",
+   "upload": "name_reserved_by_windows"
+  },
+  {
+   "name": "CONSOLE",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "nul_ok",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "a.proxylink-part",
+   "check": "name_is_a_part_file",
+   "upload": "name_is_a_part_file"
+  },
+  {
+   "name": "A.PROXYLINK-PART",
+   "check": "name_is_a_part_file",
+   "upload": "name_is_a_part_file"
+  },
+  {
+   "name": "a.proxylınk-part",
+   "check": "name_is_a_part_file",
+   "upload": "name_is_a_part_file"
+  },
+  {
+   "name": "a.proxylİnk-part",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "a.proxylink-part.txt",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "x.url",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "X.URL",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "a.lnk",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "a.LnK",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "a.scf",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "Lib.library-ms",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "s.searchConnector-ms",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "desktop.ini",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "Desktop.INI",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "deſktop.ini",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "a.url.txt",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "url",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "desktop.ini.txt",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "a.lnk ",
+   "check": "name_trailing_dot_or_space",
+   "upload": "name_trailing_dot_or_space"
+  },
+  {
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "check": "name_too_long",
+   "upload": "name_too_long"
+  },
+  {
+   "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "check": "",
+   "upload": ""
+  },
+  {
+   "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "check": "name_too_long",
+   "upload": "name_too_long"
+  },
+  {
+   "name": "ß.lnk",
+   "check": "",
+   "upload": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "ﬀ.txt",
+   "check": "",
+   "upload": ""
+  }
+ ]
+}

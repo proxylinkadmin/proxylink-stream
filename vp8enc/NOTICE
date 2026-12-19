@@ -1,0 +1,18 @@
+vp8enc: a VP8 encoder written for the ProxyLink streamer from RFC 6386.
+
+tables.go contains tables (tokenProbUpdateProb, defaultTokenProb,
+dequantTableDC, dequantTableAC) and dct.go contains the inverse transforms
+(inverse DCT, inverse WHT), copied or adapted from golang.org/x/image/vp8.
+Both files carry the SPDX expression "GPL-3.0-only AND BSD-3-Clause":
+
+  Copyright 2009 The Go Authors.
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted under a BSD 3-clause licence; the full text is
+  in golang.org/x/image/LICENSE (module golang.org/x/image v0.23.0).
+
+The table values are those published in RFC 6386 (VP8 Data Format and
+Decoding Guide), whose reference code is under a BSD-style licence with a
+patent grant by Google.
+
+No code of libvpx, FFmpeg or any GPL project was read or used. The tests call
+ffmpeg as an external decoder only.

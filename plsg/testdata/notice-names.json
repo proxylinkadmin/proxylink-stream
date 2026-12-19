@@ -1,0 +1,203 @@
+{
+    "note": "Each raw name and what the ProxyLink server's notice-name rule makes of it, made by the server's own code.",
+    "max": 40,
+    "pcre": "10.42 2022-12-11",
+    "names": [
+        {
+            "raw": "Maria P.",
+            "named": "Maria P."
+        },
+        {
+            "raw": "Example MSP",
+            "named": "Example MSP"
+        },
+        {
+            "raw": "Νίκος Παπαδόπουλος",
+            "named": "Νίκος Παπαδόπουλος"
+        },
+        {
+            "raw": "Ελένη-Μαρία Κ.",
+            "named": "Ελένη-Μαρία Κ."
+        },
+        {
+            "raw": "Иван Петров",
+            "named": "Иван Петров"
+        },
+        {
+            "raw": "Ђорђе Јовановић",
+            "named": "Ђорђе Јовановић"
+        },
+        {
+            "raw": "محمد عبد الله",
+            "named": "محمد عبد الله"
+        },
+        {
+            "raw": "דוד כהן",
+            "named": "דוד כהן"
+        },
+        {
+            "raw": "देवनागरी नाम",
+            "named": "देवनागरी नाम"
+        },
+        {
+            "raw": "हिन्दी",
+            "named": "हिन्दी"
+        },
+        {
+            "raw": "ภาษาไทย",
+            "named": "ภาษาไทย"
+        },
+        {
+            "raw": "日本語の名前",
+            "named": "日本語の名前"
+        },
+        {
+            "raw": "王小明",
+            "named": "王小明"
+        },
+        {
+            "raw": "김민준",
+            "named": "김민준"
+        },
+        {
+            "raw": "Ama Ọ̀kọ̀",
+            "named": "Ama Ọ̀kọ̀"
+        },
+        {
+            "raw": "José García",
+            "named": "José García"
+        },
+        {
+            "raw": "ë́",
+            "named": "ë́"
+        },
+        {
+            "raw": "Ørsted & Søn",
+            "named": "Ørsted & Søn"
+        },
+        {
+            "raw": "Çağrı Öztürk",
+            "named": "Çağrı Öztürk"
+        },
+        {
+            "raw": "Łukasz Żółć",
+            "named": "Łukasz Żółć"
+        },
+        {
+            "raw": "Team ٤٢ (Cairo)",
+            "named": "Team ٤٢ Cairo"
+        },
+        {
+            "raw": "Office ४२",
+            "named": "Office ४२"
+        },
+        {
+            "raw": "Ｔｅａｍ １２",
+            "named": "Ｔｅａｍ １２"
+        },
+        {
+            "raw": "Unit Ⅻ",
+            "named": "Unit Ⅻ"
+        },
+        {
+            "raw": "a½b",
+            "named": "a½b"
+        },
+        {
+            "raw": "tab\there",
+            "named": "tab here"
+        },
+        {
+            "raw": "new\nline",
+            "named": "new line"
+        },
+        {
+            "raw": "zero‍width​joiner",
+            "named": "zero width joiner"
+        },
+        {
+            "raw": "nbsp name",
+            "named": "nbsp name"
+        },
+        {
+            "raw": "bidi‮evil",
+            "named": "bidi evil"
+        },
+        {
+            "raw": "emoji 😀 name",
+            "named": "emoji name"
+        },
+        {
+            "raw": "<script>x</script>",
+            "named": "script x script"
+        },
+        {
+            "raw": "   spaces   around   ",
+            "named": "spaces around"
+        },
+        {
+            "raw": "...",
+            "named": "..."
+        },
+        {
+            "raw": "&&&",
+            "named": "&&&"
+        },
+        {
+            "raw": "-",
+            "named": "-"
+        },
+        {
+            "raw": "Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε ",
+            "named": "Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε Αβγδε Αβγδ"
+        },
+        {
+            "raw": "éééééééééééééééééééééééééééééééééééééééééééééééééé",
+            "named": "éééééééééééééééééééééééééééééééééééééééé"
+        },
+        {
+            "raw": "éééééééééééééééééééééééééééééé",
+            "named": "éééééééééééééééééééé"
+        },
+        {
+            "raw": "ꓚꓳꓢꓔ Lisu",
+            "named": "ꓚꓳꓢꓔ Lisu"
+        },
+        {
+            "raw": "ᏣᎳᎩ Cherokee",
+            "named": "ᏣᎳᎩ Cherokee"
+        },
+        {
+            "raw": "Ⴀ Georgian ქართული",
+            "named": "Ⴀ Georgian ქართული"
+        },
+        {
+            "raw": "ܐܪܡܝܐ Syriac",
+            "named": "ܐܪܡܝܐ Syriac"
+        },
+        {
+            "raw": "Tifinagh ⵜⴰⵎⴰⵣⵉⵖⵜ",
+            "named": "Tifinagh ⵜⴰⵎⴰⵣⵉⵖⵜ"
+        },
+        {
+            "raw": "Ᲊ new cyrillic",
+            "named": "new cyrillic"
+        },
+        {
+            "raw": "𐵐 garay",
+            "named": "garay"
+        },
+        {
+            "raw": "𞓐 nag mundari",
+            "named": "nag mundari"
+        },
+        {
+            "raw": "x",
+            "named": "x"
+        },
+        {
+            "raw": "",
+            "named": null
+        }
+    ]
+}

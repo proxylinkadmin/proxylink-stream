@@ -1,0 +1,48 @@
+// Copyright (C) 2026 Filippos Iliadis (ProxyLink)
+// SPDX-License-Identifier: GPL-3.0-only
+
+package input
+
+// Result: what the PC did with one message. Sent back per message on 'i'
+// (moves are counted, not acknowledged one by one), so ingest's key log
+// records what the PC APPLIED, not what the browser asked.
+type Result byte
+
+const (
+	Applied        Result = 1
+	NoRight        Result = 2  // the grant does not name the right
+	BadMAC         Result = 3  // not made with the session's input key
+	Replay         Result = 4  // sequence number not newer
+	RateCapped     Result = 5  // over the cap of its kind
+	BadCode        Result = 6  // a scan code not on the list
+	SecureDesktop  Result = 7  // the input desktop is not the user's (lock, sign-in, UAC)
+	StaleGen       Result = 8  // aimed at a picture that is not the current one
+	Expired        Result = 9  // the grant's time ran out unrenewed
+	Stopped        Result = 10 // the session is ending
+	InjectFailed   Result = 11 // Windows inserted fewer events than given
+	OutOfPicture   Result = 12
+	BadBody        Result = 13
+	SASPolicy      Result = 14 // the PC's policy does not let services send Ctrl+Alt+Del (counted)
+	SASFailed      Result = 15
+	ClipFailed     Result = 16
+	NoUser         Result = 17 // nobody is signed in: no clipboard to use
+	NotInThisBuild Result = 18 // the view-only build has no input code
+	Busy           Result = 19 // a clipboard request is already running
+	NotDPIAware    Result = 20 // the worker could not become per-monitor DPI aware: no input
+	RightsChanged  Result = 21 // a renew named other rights: the session ended (grant.RenewKeeps)
+)
+
+var resultWords = map[Result]string{
+	Applied: "applied", NoRight: "no_right", BadMAC: "bad_mac", Replay: "replay", RateCapped: "rate_capped",
+	BadCode: "bad_code", SecureDesktop: "secure_desktop", StaleGen: "stale_generation", Expired: "grant_expired",
+	Stopped: "stopped", InjectFailed: "inject_failed", OutOfPicture: "out_of_picture", BadBody: "bad_body",
+	SASPolicy: "sas_refused_by_policy", SASFailed: "sas_failed", ClipFailed: "clipboard_failed", NoUser: "nobody_signed_in",
+	NotInThisBuild: "not_in_this_build", Busy: "busy", NotDPIAware: "not_dpi_aware", RightsChanged: "rights_changed",
+}
+
+func (r Result) String() string {
+	if w, ok := resultWords[r]; ok {
+		return w
+	}
+	return "unknown"
+}

@@ -1,0 +1,31 @@
+{
+    "note": "The shape of a stream session id, shared by the server and the PC: the pattern must be byte for byte the same and every case must answer as written. Lowercase, dashed, RFC 9562 version 4.",
+    "pattern": "\\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\z",
+    "accepted": [
+        "0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a31",
+        "0a1b2c3d-0000-4000-8000-00000000abcd",
+        "ffffffff-ffff-4fff-bfff-ffffffffffff",
+        "00000000-0000-4000-9000-000000000000",
+        "12345678-9abc-4def-a012-3456789abcde"
+    ],
+    "refused": [
+        "",
+        "0b6c2f6e3f7a4c1e9d2a5b8e7c6d4a31",
+        "0B6C2F6E-3F7A-4C1E-9D2A-5B8E7C6D4A31",
+        "0b6c2f6e-3f7a-1c1e-9d2a-5b8e7c6d4a31",
+        "0b6c2f6e-3f7a-7c1e-9d2a-5b8e7c6d4a31",
+        "0b6c2f6e-3f7a-4c1e-7d2a-5b8e7c6d4a31",
+        "0b6c2f6e-3f7a-4c1e-cd2a-5b8e7c6d4a31",
+        "00000000-0000-0000-0000-000000000000",
+        "0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a31\n",
+        " 0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a31",
+        "{0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a31}",
+        "0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a3",
+        "0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a311",
+        "0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a3g",
+        "../../../etc/passwd",
+        "0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a31/x",
+        "0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a31.mp4",
+        "urn:uuid:0b6c2f6e-3f7a-4c1e-9d2a-5b8e7c6d4a31"
+    ]
+}

@@ -1,0 +1,351 @@
+// Copyright (C) 2026 Filippos Iliadis (ProxyLink)
+// SPDX-License-Identifier: GPL-3.0-only
+
+//go:build windows && input
+
+package inject
+
+import (
+	"fmt"
+	"runtime"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/proxylinkadmin/proxylink-stream/input"
+	"github.com/proxylinkadmin/proxylink-stream/tools/vtblcheck/winabi"
+)
+
+const Available = true
+
+var (
+	user32                                  = windows.NewLazySystemDLL("user32.dll")
+	procSendInput                           = user32.NewProc("SendInput")
+	procOpenInputDesktop                    = user32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop                    = user32.NewProc("SetThreadDesktop")
+	procCloseDesktop                        = user32.NewProc("CloseDesktop")
+	procGetUserObjectInformationW           = user32.NewProc("GetUserObjectInformationW")
+	procGetSystemMetrics                    = user32.NewProc("GetSystemMetrics")
+	procGetForegroundWindow                 = user32.NewProc("GetForegroundWindow")
+	procGetWindowThreadProcessId            = user32.NewProc("GetWindowThreadProcessId")
+	procGetKeyboardLayout                   = user32.NewProc("GetKeyboardLayout")
+	procSetProcessDpiAwarenessContext       = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetThreadDpiAwarenessContext        = user32.NewProc("SetThreadDpiAwarenessContext")
+	procGetThreadDpiAwarenessContext        = user32.NewProc("GetThreadDpiAwarenessContext")
+	procGetAwarenessFromDpiAwarenessContext = user32.NewProc("GetAwarenessFromDpiAwarenessContext")
+)
+
+const (
+	inputMouse    = 0
+	inputKeyboard = 1
+
+	keyExtended = 0x0001
+	keyUp       = 0x0002
+	keyUnicode  = 0x0004
+	keyScancode = 0x0008
+
+	mMove       = 0x0001
+	mLeftDown   = 0x0002
+	mLeftUp     = 0x0004
+	mRightDown  = 0x0008
+	mRightUp    = 0x0010
+	mMiddleDown = 0x0020
+	mMiddleUp   = 0x0040
+	mXDown      = 0x0080
+	mXUp        = 0x0100
+	mWheel      = 0x0800
+	mHWheel     = 0x1000
+	mVirtual    = 0x4000
+	mAbsolute   = 0x8000
+
+	smCXScreen        = 0
+	smCYScreen        = 1
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCXVirtualScreen = 78
+	smCYVirtualScreen = 79
+
+	uoiName = 2
+	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is the handle value -4.
+	perMonitorV2       = ^uintptr(3)
+	dpiAwarePerMonitor = 2
+)
+
+// Prepare is called by the worker before anything else touches the screen:
+// it asks for per-monitor DPI awareness (v2) for the whole process. The
+// capture's own SetProcessDPIAware then fails harmlessly (the first call
+// wins). Whether it held is read per thread by the injector: without it,
+// input is refused (a DPI-scaled layout is not the physical framebuffer).
+func Prepare() error {
+	if err := procSetProcessDpiAwarenessContext.Find(); err != nil {
+		return fmt.Errorf("SetProcessDpiAwarenessContext: %w (Windows 10 1703 or later)", err)
+	}
+	r, _, e := procSetProcessDpiAwarenessContext.Call(perMonitorV2)
+	if r == 0 {
+		return fmt.Errorf("SetProcessDpiAwarenessContext: %w", e)
+	}
+	return nil
+}
+
+// winInjector runs every call on ONE OS thread that it never leaves (the
+// thread's desktop is what SendInput writes to). It owns no window and no
+// hook, or SetThreadDesktop fails.
+type winInjector struct {
+	calls    chan func()
+	desk     uintptr
+	name     string // the desktop the thread is attached to
+	approved string // the desktop the applier approved; nothing is sent elsewhere
+	dpiOK    bool
+}
+
+// New starts the injector's thread. It attaches to nothing until the applier
+// approves a desktop.
+func New() (input.Injector, error) {
+	w := &winInjector{calls: make(chan func())}
+	go func() {
+		runtime.LockOSThread() // for life: the thread's desktop changes
+		for f := range w.calls {
+			f()
+		}
+	}()
+	var err error
+	w.do(func() {
+		if procSetThreadDpiAwarenessContext.Find() == nil {
+			procSetThreadDpiAwarenessContext.Call(perMonitorV2)
+		}
+		if procGetThreadDpiAwarenessContext.Find() == nil && procGetAwarenessFromDpiAwarenessContext.Find() == nil {
+			c, _, _ := procGetThreadDpiAwarenessContext.Call()
+			a, _, _ := procGetAwarenessFromDpiAwarenessContext.Call(c)
+			w.dpiOK = a == dpiAwarePerMonitor
+		}
+		_, err = w.inputName()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *winInjector) do(f func()) {
+	done := make(chan struct{})
+	w.calls <- func() { defer close(done); f() }
+	<-done
+}
+
+// openInput: a handle to the input desktop and its name (the caller closes
+// the handle or keeps it).
+func openInput() (uintptr, string, error) {
+	h, _, e := procOpenInputDesktop.Call(0, 0, winabi.GENERIC_ALL)
+	if h == 0 {
+		return 0, "", fmt.Errorf("OpenInputDesktop: %w", e)
+	}
+	var buf [256]uint16
+	var need uint32
+	if r, _, e := procGetUserObjectInformationW.Call(h, uoiName, uintptr(unsafe.Pointer(&buf[0])), unsafe.Sizeof(buf), uintptr(unsafe.Pointer(&need))); r == 0 {
+		procCloseDesktop.Call(h)
+		return 0, "", fmt.Errorf("GetUserObjectInformation: %w", e)
+	}
+	return h, syscall.UTF16ToString(buf[:]), nil
+}
+
+// inputName READS the input desktop's name; it never attaches (on the
+// injector's thread).
+func (w *winInjector) inputName() (string, error) {
+	h, name, err := openInput()
+	if err != nil {
+		return "", err
+	}
+	procCloseDesktop.Call(h)
+	return name, nil
+}
+
+// attach: put the thread on the input desktop, but only if its name is want
+// (on the injector's thread).
+func (w *winInjector) attach(want string) error {
+	h, name, err := openInput()
+	if err != nil {
+		return err
+	}
+	if name != want {
+		procCloseDesktop.Call(h)
+		return input.ErrDesktopChanged
+	}
+	if r, _, e := procSetThreadDesktop.Call(h); r == 0 {
+		procCloseDesktop.Call(h)
+		return fmt.Errorf("SetThreadDesktop(%s): %w", name, e)
+	}
+	if w.desk != 0 {
+		procCloseDesktop.Call(w.desk)
+	}
+	w.desk, w.name = h, name
+	return nil
+}
+
+// Desktop: the input desktop's name, read without attaching ("" = unknown:
+// the applier refuses input). A desktop change therefore leaves the thread on
+// the old desktop, and the applier's key-ups go there.
+func (w *winInjector) Desktop() string {
+	var n string
+	w.do(func() {
+		n, _ = w.inputName()
+	})
+	return n
+}
+
+// Approve: attach to the input desktop if it is desk, and send nowhere else
+// until the next Approve.
+func (w *winInjector) Approve(desk string) error {
+	var err error
+	w.do(func() {
+		w.approved = ""
+		if w.desk != 0 && w.name == desk {
+			if n, e := w.inputName(); e != nil || n != desk {
+				err = input.ErrDesktopChanged
+				return
+			}
+		} else if err = w.attach(desk); err != nil {
+			return
+		}
+		w.approved = desk
+	})
+	return err
+}
+
+// send: SendInput through input.Deliver: a short insert is followed by a look
+// at the input desktop; on another desktop than the approved one nothing more
+// is sent; on the same one, ONLY the rest is sent, once.
+func (w *winInjector) send(in []winabi.INPUT) error {
+	var err error
+	w.do(func() {
+		if w.approved == "" || w.name != w.approved {
+			err = &input.InsertError{N: 0, M: len(in), Changed: true}
+			return
+		}
+		err = input.Deliver(in, w.approved,
+			func(rest []winabi.INPUT) int {
+				n, _, _ := procSendInput.Call(uintptr(len(rest)), uintptr(unsafe.Pointer(&rest[0])), unsafe.Sizeof(rest[0]))
+				return int(n)
+			},
+			func() string { n, _ := w.inputName(); return n },
+			func() error { return w.attach(w.approved) })
+	})
+	return err
+}
+
+func keyInput(scan uint16, flags uint32) winabi.INPUT {
+	var in winabi.INPUT
+	in.Type = inputKeyboard
+	ki := (*winabi.KEYBDINPUT)(unsafe.Pointer(&in.Mi))
+	ki.WScan, ki.DwFlags = scan, flags
+	return in
+}
+
+// Key: a scan code, so the PC's own active layout makes the character
+// (Greek or English, dead keys and AltGr as on a keyboard plugged in).
+func (w *winInjector) Key(scan uint16, ext, down bool) error {
+	f := uint32(keyScancode)
+	if ext {
+		f |= keyExtended
+	}
+	if !down {
+		f |= keyUp
+	}
+	return w.send([]winabi.INPUT{keyInput(scan, f)})
+}
+
+// Text: Unicode units typed as they are, whatever the PC's layout (a phone's
+// keyboard, an IME, "Type text"). Never used for a key that has a code.
+func (w *winInjector) Text(units []uint16) error {
+	in := make([]winabi.INPUT, 0, 2*len(units))
+	for _, u := range units {
+		in = append(in, keyInput(u, keyUnicode), keyInput(u, keyUnicode|keyUp))
+	}
+	return w.send(in)
+}
+
+func mouse(flags uint32, data int32, nx, ny int32) winabi.INPUT {
+	var in winabi.INPUT
+	in.Type = inputMouse
+	in.Mi.Dx, in.Mi.Dy, in.Mi.MouseData, in.Mi.DwFlags = nx, ny, uint32(data), flags
+	return in
+}
+
+const at = mMove | mAbsolute | mVirtual
+
+func (w *winInjector) Move(nx, ny int32) error { return w.send([]winabi.INPUT{mouse(at, 0, nx, ny)}) }
+
+func (w *winInjector) Button(b byte, down, move bool, nx, ny int32) error {
+	var f uint32
+	var data int32
+	switch b {
+	case input.BtnLeft:
+		f = pick(down, mLeftDown, mLeftUp)
+	case input.BtnRight:
+		f = pick(down, mRightDown, mRightUp)
+	case input.BtnMiddle:
+		f = pick(down, mMiddleDown, mMiddleUp)
+	case input.BtnX1, input.BtnX2:
+		f = pick(down, mXDown, mXUp)
+		data = int32(b - input.BtnX1 + 1) // XBUTTON1 = 1, XBUTTON2 = 2
+	default:
+		return fmt.Errorf("button %d", b)
+	}
+	if move {
+		f |= at
+	}
+	return w.send([]winabi.INPUT{mouse(f, data, nx, ny)})
+}
+
+// Wheel: dy > 0 scrolls up (away from the user), dx > 0 right, in 1/120
+// notch units (the page converts the browser's deltas to that).
+func (w *winInjector) Wheel(dy, dx int16, nx, ny int32) error {
+	in := []winabi.INPUT{mouse(at, 0, nx, ny)}
+	if dy != 0 {
+		in = append(in, mouse(mWheel, int32(dy), 0, 0))
+	}
+	if dx != 0 {
+		in = append(in, mouse(mHWheel, int32(dx), 0, 0))
+	}
+	return w.send(in)
+}
+
+func pick(c bool, a, b uint32) uint32 {
+	if c {
+		return a
+	}
+	return b
+}
+
+func metric(i uintptr) int32 { r, _, _ := procGetSystemMetrics.Call(i); return int32(r) }
+
+// Geometry: the captured output is the primary monitor at (0,0) (both capture
+// paths take it), the virtual screen spans every monitor. Physical pixels
+// only when the thread is per-monitor DPI aware.
+func (w *winInjector) Geometry() (out, virt input.Rect, ok bool) {
+	w.do(func() {
+		if !w.dpiOK {
+			return
+		}
+		out = input.Rect{W: metric(smCXScreen), H: metric(smCYScreen)}
+		virt = input.Rect{Left: metric(smXVirtualScreen), Top: metric(smYVirtualScreen), W: metric(smCXVirtualScreen), H: metric(smCYVirtualScreen)}
+		ok = out.W > 0 && out.H > 0 && virt.W > 1 && virt.H > 1
+	})
+	return
+}
+
+// Layout: the LANGID of the keyboard layout of the foreground window's
+// thread: the layout the PC's user is typing with now.
+func (w *winInjector) Layout() uint16 {
+	var lang uint16
+	w.do(func() {
+		hw, _, _ := procGetForegroundWindow.Call()
+		if hw == 0 {
+			return
+		}
+		tid, _, _ := procGetWindowThreadProcessId.Call(hw, 0)
+		hkl, _, _ := procGetKeyboardLayout.Call(tid)
+		lang = uint16(hkl & 0xFFFF)
+	})
+	return lang
+}

@@ -119,14 +119,24 @@ func Place(mon, work Rect, tb Rect, edge int, w, h, margin int32) Rect {
 // Unfold; folded otherwise. Nothing the technician does reaches it: the
 // notice has no channel, and a click (the PC's mouse, which the technician
 // may hold) can only OPEN it.
-type Fold struct{ until time.Time }
+type Fold struct {
+	For   time.Duration // 0 = UnfoldFor
+	until time.Time
+}
+
+func (f *Fold) opensFor() time.Duration {
+	if f.For > 0 {
+		return f.For
+	}
+	return UnfoldFor
+}
 
 // Start: a new notice begins open (a new technician, new rights, something
 // that arrived: the service starts a new process for each).
-func (f *Fold) Start(now time.Time) { f.until = now.Add(UnfoldFor) }
+func (f *Fold) Start(now time.Time) { f.until = now.Add(f.opensFor()) }
 
-// Unfold: a click on the notice, folded or open: open for UnfoldFor from now.
-func (f *Fold) Unfold(now time.Time) { f.until = now.Add(UnfoldFor) }
+// Unfold: a click on the notice, folded or open: open for its time from now.
+func (f *Fold) Unfold(now time.Time) { f.until = now.Add(f.opensFor()) }
 
 func (f *Fold) Open(now time.Time) bool { return now.Before(f.until) }
 

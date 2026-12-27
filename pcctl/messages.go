@@ -67,6 +67,9 @@ type Hello struct {
 	Input  string `json:"input"`
 	Gen    uint16 `json:"gen"`
 	Notice string `json:"notice"` // what the notice did: shown | no_user | failed | not_in_this_build
+	// Outputs: 1 when this PC lists its screens (InputState.Out) and shows another one when asked
+	// (package input, KindOutput). Absent: one screen, the main one, as before.
+	Outputs int `json:"outputs,omitempty"`
 }
 
 // InputState is the PC's word about input, sent when it changes.
@@ -76,6 +79,20 @@ type InputState struct {
 	Gen     uint16 `json:"gen"`
 	Layout  string `json:"layout"` // the PC's keyboard layout, e.g. "EL 0408"
 	SAS     string `json:"sas"`    // the PC's software Ctrl+Alt+Del policy, as read: unset|none|services|ease|services_and_ease|unknown
+	// Hold: after a change of the input desktop (to Windows' secure screen or back), "wait" while
+	// nothing is applied, then "click" while keys and typed text wait for a click on the picture;
+	// "" otherwise (input.HoldWord). Secure stays true during "wait" only.
+	Hold string `json:"hold,omitempty"`
+	// W, H: the size of the picture clicks are mapped to under Gen (the encoded picture). They
+	// change when the screen changes resolution and the session goes on. 0 = not said.
+	W int `json:"w,omitempty"`
+	H int `json:"h,omitempty"`
+	// Out: the PC's screens, which one the picture shows and from which RTP timestamp, as one word
+	// (package screens, Text: numbers only, at most screens.MaxText characters). It rides THIS
+	// message so that a generation and the screen it belongs to can never arrive apart. Absent:
+	// not said (one screen, or a PC that does not list them). A reader that does not know the
+	// field ignores it; with it the whole message stays under 512 bytes (a test holds that).
+	Out string `json:"out,omitempty"`
 }
 
 func (s InputState) Marshal() []byte { b, _ := json.Marshal(s); return b }

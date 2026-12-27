@@ -76,7 +76,8 @@ func hostStart(exe string, args []string, launch Launch, logf func(string, ...an
 			// The default's fallback. The child starts at A on the
 			// user's desktop; said and counted, never silent.
 			desktopFallbacks.Add(1)
-			logf("encoder host: private desktop not made (%v): this child runs at low (level A, on the user's desktop)", err)
+			// on a goroutine: a log that blocks must not hold the capture thread in "starting the child"
+			go logf("encoder host: private desktop not made (%v): this child runs at low (level A, on the user's desktop)", err)
 			level, desk = TokenLow, nil
 		case err != nil:
 			return fail(fmt.Errorf("private desktop: %w", err))

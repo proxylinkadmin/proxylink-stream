@@ -60,7 +60,9 @@ const Pending Result = 0
 //
 //	stopped -> no key (a grant with no input right) -> the PC's MAC ->
 //	sequence -> body -> channel -> right of the kind -> expiry -> cap ->
-//	desktop -> scan code / picture generation / geometry -> inject
+//	desktop (Default, or a secure desktop the streamer allows) -> the hold
+//	after a desktop change (SecureSettle, then keys wait for a click) ->
+//	scan code / picture generation / geometry -> inject
 type Applier struct {
 	key     []byte
 	session [16]byte
@@ -77,23 +79,193 @@ type Applier struct {
 	gen     uint16
 	desk    string
 	stopped bool
-	notes   []Ack // releases the PC made by itself, for the key log
-	partial [2]int
+
+	// The input desktops besides "Default" that input may reach (the
+	// streamer sets them; empty = Default only), when the input
+	// desktop last changed, and whether the last message was handled on one.
+	secure    map[string]bool
+	changedAt time.Time
+	onSecure  bool
+	// The hold after a desktop change (only where secure desktops are
+	// allowed): needClick = keys and typed text wait for a click or a wheel
+	// turn that names the current picture generation; fresh = the first
+	// look at the desktop has not been taken yet (Begin); holdMoved = the hold's
+	// word changed since TakeHoldChange; lastWord = what Tick last saw.
+	needClick bool
+	picWait   bool // the caller: the page's picture is not of the input desktop yet (WaitPicture)
+	fresh     bool
+	holdMoved bool
+	lastWord  string
+	// The screen the picture is of, from the first change of screen on
+	// (BeginSwitch, SetScreen). Until then it is "not said": the injector's
+	// own word is used, exactly as before a PC could show more than its main
+	// screen, and a session that never changes screen never leaves that path.
+	scr        screenHeld
+	switching  bool      // a change of screen was asked for and its first picture has not come (BeginSwitch)
+	switchAt   time.Time // when it was asked
+	switchedAt time.Time // when the last asked change's first picture came (or the wait for it was given up)
+	onDesk     bool      // the last message met a desktop that is not "Default"
+	notes      []Ack     // releases the PC made by itself, for the key log
+	partial    [2]int
 
 	Counts map[Result]uint64
 	Moves  uint64 // moves applied (not acknowledged one by one)
+	// SecureApplied: messages applied on a secure desktop (keys, typed
+	// text, clicks and wheel turns; moves not counted), for the session's
+	// statistics.
+	SecureApplied uint64
 }
 
 // NewApplier: key is the input key opened from the grant (nil for a grant
 // without an input or clipboard right: then nothing ever passes).
 func NewApplier(session [16]byte, key []byte, rights byte, picW, picH int, inj Injector, expiry func() time.Time) *Applier {
 	a := &Applier{key: key, session: session, rights: rights, picW: picW, picH: picH, inj: inj, expiry: expiry,
-		lim: NewLimiter(), held: map[Key]time.Time{}, buttons: map[byte]bool{}, gen: 1, Counts: map[Result]uint64{}}
+		lim: NewLimiter(), held: map[Key]time.Time{}, buttons: map[byte]bool{}, gen: 1, Counts: map[Result]uint64{},
+		fresh: true}
 	if inj != nil {
 		a.desk = inj.Desktop()
 	}
 	return a
 }
+
+// SecureSettle: after the input desktop changes (to a secure one: sign-in,
+// the Ctrl+Alt+Del menu, a UAC prompt; or back from one), all input is
+// refused this long. It is only the floor of the hold: after it, keys and
+// typed text still wait for a click (below).
+//
+// Why a click and not only a time: keys carry no picture generation, and a
+// key may arrive late for ordinary reasons (a lost packet waits for its
+// retransmission, and everything behind it waits too; the new picture is the
+// largest frame on the slowest link). A burst typed for a window on the
+// user's desktop while a prompt comes up would otherwise land in the prompt
+// (an Enter there approves an elevation nobody saw), and the rest of a
+// password typed into the sign-in box would land in whatever window has the
+// focus once it closes. A button or wheel message travels on the same
+// ordered channel as the keys and names the picture generation, so when one
+// naming the CURRENT generation has been applied, every key behind it was
+// sent after the page knew of the change. Moves travel on their own channel
+// and never count.
+const SecureSettle = time.Second
+
+// AllowSecureDesktops: the input desktops besides "Default" that keys, typed
+// text and the pointer may reach ("Winlogon"). Ctrl+Alt+Del and the
+// clipboard are never applied there. Called once, before the first Apply;
+// with no names the Applier keeps to Default only.
+func (a *Applier) AllowSecureDesktops(names ...string) {
+	for _, n := range names {
+		if n == "" || n == "Default" {
+			continue
+		}
+		if a.secure == nil {
+			a.secure = map[string]bool{}
+		}
+		a.secure[n] = true
+	}
+}
+
+// InputAllowedOn: whether input (keys, text, pointer) may reach desktop d
+// at all (the settle time aside).
+func (a *Applier) InputAllowedOn(d string) bool { return d == "Default" || (d != "" && a.secure[d]) }
+
+// holds: the hold applies (a build that types on a secure desktop). Without
+// it the Applier keeps to Default only, as before secure desktops.
+func (a *Applier) holds() bool { return a.secure != nil }
+
+// Begin: the first look at the input desktop, before the first message. A
+// session that STARTS on a secure desktop starts in the hold (a reconnect
+// while a prompt came up in the gap must not get the keys still being typed).
+// Apply and Tick call it too when the caller did not.
+func (a *Applier) Begin(now time.Time) {
+	if !a.fresh {
+		return
+	}
+	a.fresh = false
+	if a.holds() && a.desk != "Default" {
+		a.changedAt = now
+		a.needClick = true
+		a.holdMoved = true
+	}
+}
+
+// Settling: the input desktop changed less than SecureSettle ago, or the
+// caller says the picture is not of the new desktop yet (WaitPicture), in a
+// build that types on a secure desktop; all input is refused until then.
+func (a *Applier) Settling(now time.Time) bool {
+	return a.holds() && !a.changedAt.IsZero() && (now.Sub(a.changedAt) < SecureSettle || a.picWait)
+}
+
+// WaitPicture: the caller says whether the picture the page is sent is still
+// not one of the input desktop (after a change of it, the capture has not yet
+// handed out a picture of the new desktop: the encoder then sends the old
+// desktop's picture again). While it is on, the hold stays in its settle
+// whatever the time says: nothing is applied and the word stays HoldWait, so
+// the page is never asked for a click on a picture of the old desktop.
+// Returns true when it changed.
+func (a *Applier) WaitPicture(on bool) bool {
+	if a.picWait == on {
+		return false
+	}
+	a.picWait = on
+	return true
+}
+
+// WaitsForPicture: WaitPicture is on.
+func (a *Applier) WaitsForPicture() bool { return a.picWait }
+
+// SettleEnds: when the current settle time ends (zero when there is none),
+// so the caller can tell the page at that moment and not a tick later. It is
+// the floor only: WaitPicture can hold the settle past it.
+func (a *Applier) SettleEnds() time.Time {
+	if !a.holds() || a.changedAt.IsZero() {
+		return time.Time{}
+	}
+	return a.changedAt.Add(SecureSettle)
+}
+
+// WaitsForClick: keys and typed text are refused until a click or a wheel
+// turn naming the current generation is applied.
+func (a *Applier) WaitsForClick() bool { return a.holds() && a.needClick }
+
+// Holding: inside the hold (the settle time, or waiting for the click).
+func (a *Applier) Holding(now time.Time) bool { return a.Settling(now) || a.WaitsForClick() }
+
+// Hold word values for the page (InputState.Hold).
+const (
+	HoldWait  = "wait"  // the settle time: nothing is applied
+	HoldClick = "click" // keys and typed text wait for a click on the picture
+)
+
+// HoldWord: "" (no hold), HoldWait or HoldClick. "" also where input may not
+// reach the input desktop at all (a screen saver, a desktop the build does not
+// type on): a click there would be refused, so the page must not ask for one.
+func (a *Applier) HoldWord(now time.Time) string {
+	if !a.InputAllowedOn(a.desk) {
+		return ""
+	}
+	switch {
+	case a.Settling(now):
+		return HoldWait
+	case a.WaitsForClick():
+		return HoldClick
+	}
+	return ""
+}
+
+// TakeHoldChange: the hold began or a click ended it since the last call
+// (the caller tells the page; the end of the settle time is SettleEnds).
+func (a *Applier) TakeHoldChange() bool {
+	h := a.holdMoved
+	a.holdMoved = false
+	return h
+}
+
+// OnSecureDesktop: the last message Apply handled met an input desktop that
+// is not "Default", or came inside the hold after a desktop change (applied
+// there, or refused because of it). The key log marks every key and typed
+// text of such a message as a password field: in the hold they are the rest
+// of what was being typed into the secure screen, or the first keys aimed at
+// it.
+func (a *Applier) OnSecureDesktop() bool { return a.onSecure }
 
 // Gen: the picture generation clicks must name. It starts at 1 and moves on
 // every change of the input desktop.
@@ -128,12 +300,17 @@ func Header(fwd []byte) (byte, uint64) {
 func (a *Applier) Apply(fwd []byte, now time.Time) (ch byte, seq uint64, res Result, ev Event) {
 	ch, seq = Header(fwd)
 	a.partial = [2]int{}
+	a.onSecure = false
+	a.onDesk = false
 	res, ev = a.apply(fwd, now)
 	if res != Pending {
 		if ev.Kind == KindMove && res == Applied {
 			a.Moves++
 		} else {
 			a.Counts[res]++
+			if res == Applied && a.onDesk {
+				a.SecureApplied++
+			}
 		}
 	}
 	return
@@ -188,12 +365,52 @@ func (a *Applier) apply(fwd []byte, now time.Time) (Result, Event) {
 	if a.inj == nil {
 		return NotInThisBuild, ev
 	}
-	if a.checkDesktop() != "Default" {
-		// Lock screen, sign-in, UAC: viewed, never typed into, and the
-		// clipboard is never used there.
+	d := a.checkDesktop(now)
+	a.onDesk = d != "Default"
+	a.onSecure = a.onDesk || a.Holding(now)
+	if ev.Kind == KindOutput {
+		// Another screen: it reaches no desktop (the capture changes, nothing
+		// is typed or clicked), so it is allowed on a secure desktop and in a
+		// hold. The caller looks the id up in the PC's list and starts it
+		// (BeginSwitch); not while one is on its way, nor right after one.
+		if a.switching || (!a.switchedAt.IsZero() && now.Sub(a.switchedAt) < SwitchGap) {
+			return Busy, ev
+		}
+		return Pending, ev
+	}
+	// A secure desktop while another screen than the main one is shown: the
+	// sign-in, lock and consent screens are drawn on the main screen, so a
+	// click on the picture would end the hold for a prompt nobody is looking
+	// at. Nothing but Ctrl+Alt+Del is applied there until the main screen is
+	// the one shown.
+	if a.onDesk && a.scr.set && !a.scr.main && ev.Kind != KindSAS {
 		return SecureDesktop, ev
 	}
-	if a.inj.Approve("Default") != nil {
+	// Sign-in, the Ctrl+Alt+Del menu, UAC on the secure desktop: typed into
+	// only where AllowSecureDesktops names it, never the clipboard. After any
+	// change of the input desktop (towards a secure one or away from it):
+	// nothing in the first SecureSettle, then keys and typed text only after
+	// a click or a wheel turn naming the current generation.
+	if a.onDesk && !a.InputAllowedOn(d) {
+		return SecureDesktop, ev
+	}
+	if a.Settling(now) {
+		return SecureDesktop, ev
+	}
+	// The clipboard: never on a secure desktop, and never inside the hold on
+	// the user's desktop either. Until the click, the technician may still be
+	// looking at the picture of the sign-in box or the prompt: a paste meant
+	// for it (a password) must not land on the user's clipboard, and the
+	// user's clipboard is not read for somebody who has not seen the desktop.
+	if (a.onDesk || a.WaitsForClick()) && (ev.Kind == KindClipPut || ev.Kind == KindClipGet) {
+		return SecureDesktop, ev
+	}
+	// Ctrl+Alt+Del is allowed there: the lock screen that asks for it is
+	// itself on the secure desktop, and it approves nothing.
+	if (ev.Kind == KindKey || ev.Kind == KindText) && a.WaitsForClick() {
+		return SecureDesktop, ev
+	}
+	if a.inj.Approve(d) != nil {
 		return SecureDesktop, ev // it changed between the look and the attach
 	}
 	switch ev.Kind {
@@ -223,9 +440,29 @@ func (a *Applier) apply(fwd []byte, now time.Time) (Result, Event) {
 	if ev.Gen != a.gen {
 		return StaleGen, ev
 	}
-	out, virt, ok := a.inj.Geometry()
-	if !ok {
-		return NotDPIAware, ev
+	var out, virt Rect
+	var ok bool
+	if !a.scr.set {
+		out, virt, ok = a.inj.Geometry()
+		if !ok {
+			return NotDPIAware, ev
+		}
+	} else {
+		// The picture's own screen, and only while Windows' screens are what
+		// the capture counted when it said so: a click in flight while a
+		// monitor goes away must not be mapped with a rectangle that now
+		// means another screen (ScreenMoved: the generation it names is the
+		// right one). Nothing is remembered about this check: the
+		// live numbers are read for every event, so it is true again the
+		// moment Windows and the capture agree again.
+		var mon int
+		if _, virt, mon, ok = geometryOf(a.inj); !ok {
+			return NotDPIAware, ev
+		}
+		if a.scr.none || virt != a.scr.virt || (mon >= 0 && mon != a.scr.monitors) {
+			return ScreenMoved, ev
+		}
+		out = a.scr.out
 	}
 	nx, ny, ok := Absolute(ev.X, ev.Y, a.picW, a.picH, out, virt)
 	if !ok {
@@ -249,6 +486,15 @@ func (a *Applier) apply(fwd []byte, now time.Time) (Result, Event) {
 	if e != nil {
 		return a.failed(e), ev
 	}
+	if a.needClick && (ev.Kind == KindWheel || (ev.Kind == KindButton && ev.Down)) {
+		// A button press or wheel turn on the ordered channel, naming the
+		// current generation (checked above): keys behind it were sent after
+		// the page knew of the change. A move never counts (its channel is
+		// unordered), nor a button-up: the page sends ups by itself (window
+		// blur, page hidden) for a button held through the change.
+		a.needClick = false
+		a.holdMoved = true
+	}
 	return Applied, ev
 }
 
@@ -269,12 +515,18 @@ func (a *Applier) failed(err error) Result {
 // checkDesktop: a change of the input desktop releases everything held (a
 // held Shift must not leak into the sign-in screen) and moves the generation
 // on (a click aimed at the old picture never lands on the new one).
-func (a *Applier) checkDesktop() string {
+func (a *Applier) checkDesktop(now time.Time) string {
 	if a.inj == nil {
 		return ""
 	}
+	a.Begin(now)
 	d := a.inj.Desktop()
 	if d != a.desk {
+		a.changedAt = now
+		if a.holds() {
+			a.needClick = true // the hold: see SecureSettle
+			a.holdMoved = true
+		}
 		// The injector is still attached to the OLD desktop (Desktop only
 		// reads), so these key-ups go where the keys went down; if the old
 		// desktop no longer takes input, Deliver sends nothing to the new one.
@@ -286,6 +538,176 @@ func (a *Applier) checkDesktop() string {
 		}
 	}
 	return d
+}
+
+// Resize: the picture the page sees now has another size (the screen changed resolution and the
+// session goes on). Clicks are mapped with the new size from here, the generation moves on (a click
+// aimed at the old picture is refused as stale, never mapped to the new one), and every held mouse
+// button is let go (its up would name the old generation and be refused, leaving it down). Held keys
+// stay held: typing goes on. Returns false when the size is the one already in use.
+func (a *Applier) Resize(w, h int) bool {
+	if w == a.picW && h == a.picH {
+		return false
+	}
+	a.picW, a.picH = w, h
+	if a.scr.set && !a.scr.none {
+		// The same screen at another size. The PICTURE's size is written, which
+		// is the screen's size less at most one odd row or column: enough for
+		// the "picture not larger than its screen" check until SeeScreen says
+		// the rectangle exactly. Its place is not touched.
+		a.scr.out.W, a.scr.out.H = int32(w), int32(h)
+	}
+	a.dropButtons()
+	a.gen++
+	if a.gen == 0 {
+		a.gen = 1
+	}
+	return true
+}
+
+// dropButtons: every held mouse button is let go where the pointer is.
+func (a *Applier) dropButtons() {
+	if a.inj == nil || a.stopped {
+		return
+	}
+	n := 0
+	for b := byte(BtnLeft); b <= BtnX2; b++ {
+		if a.buttons[b] {
+			_ = a.inj.Button(b, false, false, 0, 0)
+			delete(a.buttons, b)
+			n++
+		}
+	}
+	if n > 0 {
+		a.notes = append(a.notes, ReleaseAck(ReasonScreenSize, nil))
+	}
+}
+
+// ---- more than one screen ----------------------------------------------------------------------
+
+// SwitchGap: after an asked change of screen showed its first picture, the
+// next one is refused (Busy) this long. Each change is a new encoder and a
+// whole key frame.
+const SwitchGap = 2 * time.Second
+
+// SwitchWait: an asked change of screen whose first picture has not come
+// after this long is given up by the caller (SwitchOverdue, GiveUpSwitch), so
+// a capture that never answers cannot hold the pointer for the rest of a
+// session.
+const SwitchWait = 5 * time.Second
+
+// Screen is the screen the picture is of, as the capture said it, with
+// Windows' own numbers as the capture read them at that moment.
+type Screen struct {
+	Out      Rect // its rectangle on the desktop, physical pixels
+	Main     bool // it is the main screen
+	Monitors int  // how many monitors Windows counted
+	Virt     Rect // the rectangle of all screens together (the virtual screen)
+}
+
+type screenHeld struct {
+	set      bool // a change of screen happened in this session: the picture's screen is the capture's word
+	none     bool // no rectangle to map with (between an asked change and its first picture)
+	out      Rect
+	main     bool
+	virt     Rect
+	monitors int
+}
+
+// screenGeometer: an injector that reads the virtual screen and the monitor
+// count in one call (the Windows one does: one trip to its thread per pointer
+// event, not two). Another injector is asked Geometry, and Monitors when it
+// has it; one that cannot count monitors is taken as never changing (-1).
+type screenGeometer interface {
+	ScreenGeometry() (out, virt Rect, monitors int, ok bool)
+}
+
+func geometryOf(inj Injector) (out, virt Rect, monitors int, ok bool) {
+	if g, is := inj.(screenGeometer); is {
+		return g.ScreenGeometry()
+	}
+	out, virt, ok = inj.Geometry()
+	monitors = -1
+	if m, is := inj.(interface{ Monitors() int }); is {
+		monitors = m.Monitors()
+	}
+	return
+}
+
+func (a *Applier) take(s Screen) {
+	a.scr = screenHeld{set: true, out: s.Out, main: s.Main, virt: s.Virt, monitors: s.Monitors}
+}
+
+// SeeScreen: Windows' screens changed and the picture is still of the same
+// screen at the same place (a monitor added beside it, its size said exactly).
+// The capture's new numbers are taken; no generation moves. Before the first
+// change of screen in a session this does nothing (the injector's own word is
+// in use), and so it does while an asked change is on its way.
+func (a *Applier) SeeScreen(s Screen) {
+	if a.scr.set && !a.scr.none {
+		a.take(s)
+	}
+}
+
+// BeginSwitch: another screen was asked for and the capture starts on it.
+// From here no click, move or wheel is mapped (ScreenMoved) until SetScreen: the
+// picture on the way is not of the screen the rectangle names. Inside the
+// settle time after a change of the input desktop the settle starts again.
+func (a *Applier) BeginSwitch(now time.Time) {
+	if !a.scr.set {
+		a.scr.main = true // every session starts on the main screen
+	}
+	a.switching, a.switchAt = true, now
+	a.scr.set, a.scr.none = true, true
+	if a.holds() && !a.changedAt.IsZero() && now.Sub(a.changedAt) < SecureSettle {
+		a.changedAt = now
+		a.holdMoved = true
+	}
+}
+
+// Switching: an asked change of screen is on its way.
+func (a *Applier) Switching() bool { return a.switching }
+
+// SwitchOverdue: an asked change has waited longer than SwitchWait for its
+// first picture.
+func (a *Applier) SwitchOverdue(now time.Time) bool {
+	return a.switching && now.Sub(a.switchAt) > SwitchWait
+}
+
+// GiveUpSwitch: the asked change is over without a picture. Another screen
+// may be asked for again (after SwitchGap); the pointer stays unmapped until
+// the capture says which screen the picture is of (SetScreen: the caller asks
+// it for the main screen).
+func (a *Applier) GiveUpSwitch(now time.Time) {
+	if a.switching {
+		a.switching, a.switchedAt = false, now
+	}
+}
+
+// SetScreen: the picture is of this screen from its next frame on (the
+// capture's first picture of it is in hand and nothing of it was encoded
+// yet). The picture size is w x h, the generation moves on, held mouse
+// buttons are let go (keys stay: typing goes on wherever the focus is), and
+// an asked change is over.
+func (a *Applier) SetScreen(s Screen, w, h int, now time.Time) {
+	a.picW, a.picH = w, h
+	a.dropButtons()
+	a.gen++
+	if a.gen == 0 {
+		a.gen = 1
+	}
+	a.take(s)
+	if a.switching {
+		a.switching, a.switchedAt = false, now
+	}
+}
+
+// HiddenSecure: on desktop d input is dropped because the screen shown is not
+// the main one (where Windows draws its secure screens). A desktop that could
+// not be read ("") counts as not the user's, as it does when a message is
+// applied.
+func (a *Applier) HiddenSecure(d string) bool {
+	return d != "Default" && a.scr.set && !a.scr.main
 }
 
 // Tick: once a second from the same goroutine. Releases a key held past
@@ -306,8 +728,13 @@ func (a *Applier) Tick(now time.Time) bool {
 		}
 	}
 	g := a.gen
-	a.checkDesktop()
-	return g != a.gen
+	a.checkDesktop(now)
+	// The page's state also changes when the hold's word does (the settle
+	// time ends, a click ended the wait).
+	w := a.HoldWord(now)
+	changed := g != a.gen || w != a.lastWord
+	a.lastWord = w
+	return changed
 }
 
 // Held: how many keys and buttons the PC holds down for this session.

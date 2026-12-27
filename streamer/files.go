@@ -21,7 +21,12 @@ import (
 // xfer.Worker. Every frame is checked by the worker and again by the service;
 // the worker refuses a connection whose first frame names any other
 // session. A connection that drops while the session lasts is dialled again
-// (500 ms, doubling to 5 s).
+// (500 ms, doubling to 5 s). A connection the server closed before it named
+// the session (it was not paired: the page closed its files channel, which
+// for the product's ingest is for the rest of the session, or the session
+// was not running yet) is dialled again more slowly, doubling up to 30 s: each
+// such dial costs the server a handshake and counts against the tunnel's
+// reconnect allowance there.
 //
 // How the session ends decides an upload's part (by a TYPED cause,
 // never by the text of an error): a rights change, a renew the worker
@@ -38,6 +43,9 @@ const (
 	filesDead       = 15 * time.Second
 	filesBackoffMin = 500 * time.Millisecond
 	filesBackoffMax = 5 * time.Second
+	// filesUnpairedMax: the longest wait after a connection the server never
+	// paired (no Hello).
+	filesUnpairedMax = 30 * time.Second
 	// filesEndWait: how long run waits for the files worker's last abort
 	// before it tells the service the session ended.
 	filesEndWait = 20 * time.Second
@@ -48,7 +56,9 @@ type FilesStats struct {
 	Dials     uint64 `json:"dials"`
 	Connected uint64 `json:"connected"`
 	Ended     uint64 `json:"ended"`
-	LastEnd   string `json:"last_end,omitempty"`
+	// Unpaired: connections the server closed before it named the session.
+	Unpaired uint64 `json:"unpaired,omitempty"`
+	LastEnd  string `json:"last_end,omitempty"`
 	// LockWord: the files gate's last word (Default, session-locked,
 	// session-lock-unknown, or another desktop's name), as the worker read it
 	// (the capture's "desktop" is not this word)
@@ -56,9 +66,9 @@ type FilesStats struct {
 }
 
 type filesCounters struct {
-	dials, connected, ended atomic.Uint64
-	last                    atomic.Value // string
-	lockWord                atomic.Value // string: filesDesktop's last answer
+	dials, connected, ended, unpaired atomic.Uint64
+	last                              atomic.Value // string
+	lockWord                          atomic.Value // string: filesDesktop's last answer
 }
 
 func (x *sess) filesWanted() bool {
@@ -95,9 +105,10 @@ func (x *sess) filesDesktop() string {
 func (x *sess) filesLoop() {
 	defer close(x.filesDone)
 	wait := filesBackoffMin
+	unpaired := time.Duration(0)
 	for x.ctx.Err() == nil {
 		x.fc.dials.Add(1)
-		err := x.filesOnce()
+		named, err := x.filesOnce()
 		x.fc.ended.Add(1)
 		if err != nil {
 			x.fc.last.Store(trim(err.Error(), 120))
@@ -105,11 +116,25 @@ func (x *sess) filesLoop() {
 		if x.ctx.Err() != nil {
 			return
 		}
-		x.a.logf("session %x: files connection: %v; again in %s", x.start.Session[:4], err, wait)
+		if named {
+			unpaired = 0
+		} else {
+			x.fc.unpaired.Add(1)
+			if unpaired == 0 {
+				unpaired = filesBackoffMin
+			} else if unpaired *= 2; unpaired > filesUnpairedMax {
+				unpaired = filesUnpairedMax
+			}
+		}
+		next := wait
+		if unpaired > next {
+			next = unpaired
+		}
+		x.a.logf("session %x: files connection: %v; again in %s", x.start.Session[:4], err, next)
 		select {
 		case <-x.ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-time.After(next):
 		}
 		if wait *= 2; wait > filesBackoffMax {
 			wait = filesBackoffMax
@@ -117,22 +142,26 @@ func (x *sess) filesLoop() {
 	}
 }
 
-func (x *sess) filesOnce() error {
+// filesOnce: one files connection, until it ends. named: the server paired it
+// with this session (its Hello came).
+func (x *sess) filesOnce() (named bool, err error) {
 	cfg := x.a.cfg
 	c, err := cfg.Dial(x.ctx, cfg.Server.String())
 	if err != nil {
-		return err
+		return false, err
 	}
 	fc, err := pcctl.ConnectFiles(c, cfg.Device, cfg.Priv, cfg.RelayPub)
 	if err != nil {
 		c.Close()
-		return err
+		return false, err
 	}
 	x.fc.connected.Add(1)
 	fc.SetDeadAfter(filesDead)
-	w := &xfer.Worker{Conn: fc, Svc: cfg.Files, GrantPub: cfg.GrantPub, Device: cfg.Device, Link: x.start.Link,
-		Session: x.start.Session, Rights: x.gs.rightsNow(), InputKey: x.key, ListSeq: &x.listSeq, Live: x.filesLive, Desktop: x.filesDesktop,
-		LockGrace: cfg.FilesLockGrace, Logf: x.a.logf}
+	// Link: the link the verified START grant named (x.link). In the product the server's Start
+	// names none (0), and every transfer the ProxyLink server signs names the service's id.
+	w := &xfer.Worker{Conn: fc, Svc: cfg.Files, GrantPub: cfg.GrantPub, Device: cfg.Device, Link: x.link,
+		Session: x.start.Session, Rights: x.gs.rightsNow(), InputKey: x.key, ListSeq: &x.listSeq, Spent: &x.filesSpent, Live: x.filesLive, Desktop: x.filesDesktop,
+		Held: x.inputHeld.Load, Shown: x.sentFrames, LockGrace: cfg.FilesLockGrace, Logf: x.a.logf}
 	wctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stop := make(chan struct{})
@@ -147,14 +176,15 @@ func (x *sess) filesOnce() error {
 			cancel()
 		}
 	}()
-	return w.Run(wctx)
+	err = w.Run(wctx)
+	return w.Named(), err
 }
 
 func (x *sess) filesStats() *FilesStats {
 	if !x.filesWanted() {
 		return nil
 	}
-	st := &FilesStats{Dials: x.fc.dials.Load(), Connected: x.fc.connected.Load(), Ended: x.fc.ended.Load()}
+	st := &FilesStats{Dials: x.fc.dials.Load(), Connected: x.fc.connected.Load(), Ended: x.fc.ended.Load(), Unpaired: x.fc.unpaired.Load()}
 	if s, ok := x.fc.last.Load().(string); ok {
 		st.LastEnd = s
 	}

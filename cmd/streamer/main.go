@@ -35,6 +35,7 @@
 package main
 
 import (
+	"github.com/proxylinkadmin/proxylink-stream/awake"
 	"github.com/proxylinkadmin/proxylink-stream/capture"
 	"github.com/proxylinkadmin/proxylink-stream/framelog"
 	"github.com/proxylinkadmin/proxylink-stream/xfer"
@@ -59,6 +60,7 @@ import (
 
 	"github.com/proxylinkadmin/proxylink-stream/crashlog"
 	"github.com/proxylinkadmin/proxylink-stream/devkey"
+	"github.com/proxylinkadmin/proxylink-stream/doing"
 	"github.com/proxylinkadmin/proxylink-stream/enchost"
 	"github.com/proxylinkadmin/proxylink-stream/grant"
 	"github.com/proxylinkadmin/proxylink-stream/inject"
@@ -92,6 +94,10 @@ func main() {
 		usage()
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	if supportBuild { // the program of one Remote Support session: its own few verbs, none of these
+		supportMain(cmd, args)
+		return
+	}
 	switch cmd {
 	case "install":
 		install(args)
@@ -153,6 +159,21 @@ func main() {
 		}
 		_ = xfer.ServeHelper(os.Stdin, os.Stdout, fs)
 		os.Exit(0)
+	case "files-action":
+		// Files: ONE rename or delete, as the USER, asked by the SERVICE
+		// on stdin and answered on stdout (xfer/act.go)
+		fs := xfer.PlatformActFS()
+		if fs == nil {
+			os.Exit(2)
+		}
+		if xfer.ServeAction(os.Stdin, os.Stdout, fs) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case xfer.RecycleVerb:
+		// started by files-action only: the one call to the shell; the exit code
+		// is what the shell said
+		os.Exit(xfer.RecycleCaller(os.Args[2:]))
 	case "worker":
 		st := devkey.Store{Dir: defaultStore()}
 		lg, lf := openLogFile(st, "worker.log")
@@ -459,7 +480,16 @@ func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(conte
 	} else if err != nil {
 		relayPub = enrol(ctx, st, lg, server, cfg.Device, priv)
 	}
-	o := cfg.Options
+	runAgent(ctx, st, lg, dial, svc, cfg.Options, func(c *streamer.Config) {
+		c.Server, c.Device, c.Priv, c.RelayPub, c.GrantPub, c.Product = server, cfg.Device, priv, relayPub, grantPub, product
+		c.OnSession = func(on bool) error { return writeSessionState(st, on) }
+	})
+}
+
+// runAgent: the worker's body once it knows who it is. o: the worker options. who: sets the server, the
+// device, the keys and the mode; the screen, the encoders and the input are the same for every mode.
+func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(context.Context, string) (net.Conn, error), svc streamer.PCService,
+	o map[string]string, who func(*streamer.Config)) {
 	n := func(k string, def int) int {
 		if v, err := strconv.Atoi(o[k]); err == nil {
 			return v
@@ -524,28 +554,42 @@ func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(conte
 		soft := mfo
 		soft.SoftwareOnly = true
 		return enchost.New(c, enchost.Config{Spawn: hostSpawn, Opt: mfo, Logf: lg.Printf, Breaker: hostBreaker,
-			Fallback: func(c media.EncoderConfig) (media.Encoder, error) { return mfh264.New(c, soft) }})
+			Fallback: func(c media.EncoderConfig) (media.Encoder, error) { return mfh264.New(c, soft) }, FallbackDoing: mfh264.Doing})
 	}
 	var lastEnc media.Encoder
 	var lastScreen *screen.Source
+	// The lines NewSource and NewEncoder write on the capture thread: the watchdog sees a blocked log as
+	// a log, not as an open that hangs.
+	var openAt doing.Mark
+	openLogf := openAt.Log(lg.Printf)
+	var nudge func() error
+	if inject.Available {
+		nudge = inject.Nudge
+	}
 	acfg := streamer.Config{
-		Server: server, Device: cfg.Device, Priv: priv, RelayPub: relayPub, GrantPub: grantPub, Product: product,
-		OnSession: func(on bool) error { return writeSessionState(st, on) },
-		FPS:       fps, StartBps: n("start", 1500) * 1000, MinBps: n("min", 150) * 1000, MaxBps: n("max", 4000) * 1000,
+		FPS: fps, StartBps: n("start", 1500) * 1000, MinBps: n("min", 150) * 1000, MaxBps: n("max", 4000) * 1000,
 		RefreshPeriod: n("refresh", 60), KeyMaxBytes: n("keymax", 30000), PacerBurst: n("burst", 3),
 		Logf: lg.Printf, Dial: dial, Frames: frameLog(st, o["frame_log"] == "1", lg),
 		Service: svc, FilesDesktop: capture.FilesDesktopName, // the session's lock state AND the input desktop
+		SourceDoing:  doing.Latest(capture.Doing, openAt.Get),
+		EncoderDoing: doing.Latest(enchost.Doing, mfh264.Doing, openAt.Get),
 		NewSource: func() (streamer.FrameSource, error) {
 			if m, ok := strings.CutPrefix(capt, "synth-"); ok {
 				return synth.NewSource(sw, sh, fps, m), nil
 			}
-			s, err := screen.Open(capt, 0)
+			// Only here, so only after a grant verified: the display is on while a technician is
+			// connected, and Windows may switch it off again when the session closes the source.
+			openAt.Set("waking the display")
+			s, err := screen.Open(capt, 0, func() func() { return awake.Hold(openLogf, lg.Printf, nudge) })
 			if err != nil {
 				return nil, err
 			}
 			lastScreen = s
 			x := s.Stats()
-			lg.Printf("capture: path %s, desktop %q, adapter %q, in system memory %v, last error %q", x.Path, x.Desktop, x.Adapter, x.InSystemMemory, x.LastError)
+			openLogf("capture: path %s, desktop %q, adapter %q, in system memory %v, last error %q", x.Path, x.Desktop, x.Adapter, x.InSystemMemory, x.LastError)
+			if v := s.Screen(); v.OK {
+				openLogf("capture: %d screens listed (Windows counts %d monitors), screen %d shown, the main one: %v", len(v.List), v.Monitors, v.Shown, v.Main)
+			}
 			return s, nil
 		},
 		NewEncoder: func(pref byte, c media.EncoderConfig) (media.Encoder, error) {
@@ -565,19 +609,25 @@ func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(conte
 				e, err = openH264(c)
 			default: // auto: H.264 from Media Foundation, else the built-in VP8
 				if e, err = openH264(c); err != nil {
-					lg.Printf("encoder: no usable H.264 (%v); built-in VP8", err)
+					openLogf("encoder: no usable H.264 (%v); built-in VP8", err)
 					e, err = vp8enc.New(c)
 				}
 			}
 			if err == nil {
 				lastEnc = e
-				lg.Printf("encoder: %s %dx%d@%d (server asked %d)", e.Name(), c.W, c.H, c.FPS, pref)
+				openLogf("encoder: %s %dx%d@%d (server asked %d)", e.Name(), c.W, c.H, c.FPS, pref)
 			}
 			return e, err
 		},
 	}
+	who(&acfg)
+	if acfg.Product != nil {
+		acfg.HasConsole = capture.HasConsole // a support worker's is set by streamer.New
+	}
 	if inject.Available {
 		acfg.NewInjector = inject.New
+		acfg.ClipSeq = inject.ClipSequence // the proof that a Ctrl+C copied (never the clipboard's content)
+		acfg.SecureDesktops = inject.SecureDesktops
 	}
 	if keyprobe.Available { // the key log's field: is the focused element a password field (20 ms)
 		kp := keyprobe.New(keyprobe.Windows, keyprobe.Limit)
@@ -588,9 +638,9 @@ func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(conte
 		acfg.Files = filesClient
 	}
 	// Device signals (packages pcready, pcstatus): what this PC says of itself in every
-	// keep-alive. Product installs only; the three checks read no pixel of the screen.
+	// keep-alive. Product installs and support sessions; the three checks read no pixel of the screen.
 	var ready *pcready.Tracker
-	if product != nil {
+	if acfg.Product != nil || acfg.Support != nil {
 		ready = pcready.New(readyChecks(svc, acfg.NewEncoder, fps, acfg.StartBps))
 		ready.Logf = lg.Printf
 		// A proved session also clears the service's count of hung workers
@@ -603,6 +653,29 @@ func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(conte
 	if err != nil {
 		lg.Fatal(err)
 	}
+	// The console went to another session: what this worker holds is let go and its session ends in good
+	// order, then the process ends. The service ends it if that takes longer (winsvc.LeaveWait).
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	if c, ok := svc.(interface{ Leave() <-chan struct{} }); ok {
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.Leave():
+			}
+			lg.Printf("worker: the console went to another session: leaving")
+			a.Leave(winsvc.LeaveWait)
+			stop()
+			// The end is said and the keys are up. What may still take seconds while Windows changes the
+			// console is the graphics libraries' own shutdown, and nobody needs it: this process goes now.
+			time.Sleep(leaveTidy)
+			lg.Printf("worker: left (without waiting for the rest)")
+			if p, err := os.FindProcess(os.Getpid()); err == nil {
+				_ = p.Kill()
+			}
+		}()
+	}
 	if ready != nil {
 		ready.Busy = a.InSession
 		go ready.Run(ctx)
@@ -611,7 +684,7 @@ func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(conte
 	if inject.Available {
 		build = "input"
 	}
-	lg.Printf("streamer (%s, shape B): dials %s as %q; listens on nothing", build, server, cfg.Device)
+	lg.Printf("streamer (%s, shape B): dials %s as %q; listens on nothing", build, acfg.Server, acfg.Device)
 	go func() {
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
@@ -648,6 +721,9 @@ func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(conte
 	}()
 	_ = a.Run(ctx)
 }
+
+// leaveTidy: what the agent gets to return by itself once Leave is through (the status file's last write).
+const leaveTidy = 200 * time.Millisecond
 
 // readyChecks: pcready's three questions on a real PC.
 //   - Service: the service's own answer on the worker's pipe (how many times in a row the worker ended quickly, its

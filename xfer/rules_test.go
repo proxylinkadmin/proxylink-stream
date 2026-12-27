@@ -155,7 +155,6 @@ func FuzzHelperAnswer(f *testing.F) {
 			}()
 			return r2, w1, func() { r1.Close(); w2.Close() }, nil
 		}}
-		s.used = map[uint64]bool{}
 		res, body := s.helperDoUpTo(HList, []byte{0, 0}, int(budget))
 		if len(body) > int(budget) || (res != OK && body != nil) || !res.Valid() {
 			t.Fatalf("%v with %d bytes over a budget of %d", res, len(body), budget)
@@ -236,11 +235,14 @@ func TestOnlyTheHelperTouchesFiles(t *testing.T) {
 		"os.MkdirAll", "os.Open", "CreateFile", "MoveFileEx", "DeleteFile", "SetFileInformationByHandle", "os.ReadFile"}
 	files, _ := filepath.Glob("*.go")
 	for _, fn := range files {
-		if strings.HasSuffix(fn, "_test.go") || fn == "fs_windows.go" {
+		if strings.HasSuffix(fn, "_test.go") || fn == "fs_windows.go" || fn == "act_windows.go" { // the second has its own guard (act_test.go)
 			continue
 		}
 		b, _ := os.ReadFile(fn)
 		for _, c := range calls {
+			if fn == "recycle_windows.go" && c == "CreateFile" {
+				continue // one, the caller's look at the shell's path (act_test.go holds it to that)
+			}
 			if strings.Contains(string(b), c+"(") {
 				t.Errorf("%s names %s", fn, c)
 			}

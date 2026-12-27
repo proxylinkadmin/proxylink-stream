@@ -165,13 +165,15 @@ type secureInj struct{ recInj }
 
 func (s *secureInj) Desktop() string { return "Winlogon" }
 
-// The secure desktop (sign-in, UAC, lock): nothing is typed there and no field is named, whatever
-// the probe said.
-func TestTheSecureDesktopNamesNoField(t *testing.T) {
+// The secure desktop (sign-in, UAC, lock) where this build types nothing: nothing is typed there,
+// the probe is not asked, and every key or text there is a password field (the key log's
+// rule b: a dot, never the key), refused or not.
+func TestTheSecureDesktopIsAlwaysAPasswordField(t *testing.T) {
 	r := newLoopRig(t)
 	si := &secureInj{}
 	r.x.a.cfg.NewInjector = func() (input.Injector, error) { return si, nil }
-	r.x.a.cfg.KeyField = &fakeProbe{inj: &si.recInj, answer: keyfield.Clear}
+	fp := &fakeProbe{inj: &si.recInj, answer: keyfield.Clear}
+	r.x.a.cfg.KeyField = fp
 	go r.x.inputLoop(320, 180, r.done)
 	r.x.inputCh <- r.fwd(t, key(0x1E, true))
 	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindText, Units: []uint16{'x'}})
@@ -180,9 +182,14 @@ func TestTheSecureDesktopNamesNoField(t *testing.T) {
 	<-r.done
 	for _, a := range acks {
 		plain, f := keyfield.Split(a)
-		if f != keyfield.NotKnown || plain.Result != input.SecureDesktop {
+		if f != keyfield.Secret || plain.Result != input.SecureDesktop {
 			t.Fatalf("secure desktop: %v %v", plain.Result, f)
 		}
+	}
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	if len(fp.asked) != 0 {
+		t.Fatalf("the probe was asked on the secure desktop %d times", len(fp.asked))
 	}
 }
 

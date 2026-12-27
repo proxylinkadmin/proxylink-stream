@@ -92,17 +92,32 @@ func TestBackoffDoublesToOneMinute(t *testing.T) {
 	}
 }
 
-// A failed start keeps retrying with backoff and never gives up (no process
-// ran, nothing to be noisy about but the log line).
-func TestStartFailuresNeverGiveUp(t *testing.T) {
+// Failed starts: 2 s doubling to 1 min, 5 min from the tenth on, never the end. Quick ends have a wait of
+// their own: a start that works does not shorten it.
+func TestStartFailuresGetSlowAndNeverGiveUp(t *testing.T) {
 	p := NewRestartPolicy()
 	now := time.Unix(1_800_000_000, 0)
-	for i := 0; i < 100; i++ {
-		if w := p.StartFailed(now); w > time.Minute {
-			t.Fatalf("wait %s", w)
+	want := []time.Duration{2, 4, 8, 16, 32, 60, 60, 60, 60, 300, 300, 300}
+	for i, w := range want {
+		if got := p.StartFailed(now); got != w*time.Second || p.GaveUp() || p.MayStart(now.Add(got-1)) || !p.MayStart(now.Add(got)) {
+			t.Fatalf("failed start %d: wait %s, want %ds", i+1, got, w)
 		}
 	}
-	if p.GaveUp() {
-		t.Fatal("gave up on start failures")
+	p.SessionChanged(now)
+	if p.MayStart(now.Add(time.Minute-1)) || !p.MayStart(now.Add(time.Minute)) {
+		t.Fatal("another session: the wait is not 1 minute")
+	}
+	p.SessionChanged(now.Add(30 * time.Second))
+	if !p.MayStart(now.Add(time.Minute)) {
+		t.Fatal("one more change made the wait longer")
+	}
+	p.Started()
+	if got := p.StartFailed(now); got != p.Min {
+		t.Fatalf("after a start that worked: %s", got)
+	}
+	p.Ended(now, 0)
+	p.Started()
+	if got, _ := p.Ended(now, 0); got != 2*p.Min {
+		t.Fatalf("the second quick end waits %s: a start that worked shortened it", got)
 	}
 }

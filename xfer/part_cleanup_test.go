@@ -551,8 +551,8 @@ func TestTransferTimeoutAbortsAtTheService(t *testing.T) {
 	rg := newRig(t)
 	svc := &recSvc{ans: map[byte]Result{TTransfer: Busy, TAbort: NotActive}}
 	w := &Worker{Conn: nullConn{}, Svc: svc, GrantPub: rg.gpub, Device: device, Link: rg.link, Session: rg.sid,
-		Rights: rg.rights, used: map[uint64]bool{}}
-	w.transfer(context.Background(), rg.tr(21, Up, "t.bin", 10).Sign(rg.gpriv))
+		Rights: rg.rights, Spent: &SpentIDs{}}
+	w.transfer(context.Background(), rg.tr(21, Up, "t.bin", 10).Sign(rg.gpriv), time.Now())
 	if string(svc.asked) != string([]byte{TTransfer, TAbort}) || binary.BigEndian.Uint64(svc.abort) != 21 || svc.abort[8] != AbortDelete {
 		t.Fatalf("asked %q, abort %v", svc.asked, svc.abort)
 	}
@@ -728,7 +728,7 @@ func TestSubfolderOnAShareIsANetworkPath(t *testing.T) {
 	rg.fs.Mkdir(dl + `\n`)
 	rg.fs.Aliases[dl+`\n`] = `\\evil\share`
 	h := &helperState{fs: rg.fs}
-	if r, _ := h.list(KnownDownloads + `\n`); r != NetworkPath {
+	if r, _ := h.listing(KnownDownloads + `\n`); r != NetworkPath {
 		t.Fatalf("a listing through a junction to a share: %v", r)
 	}
 	if r := h.openDown(KnownDownloads+`\n`, "a.txt", 1); r != NetworkPath {

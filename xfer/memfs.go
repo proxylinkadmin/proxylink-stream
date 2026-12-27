@@ -48,7 +48,22 @@ type MemFS struct {
 	// WriteDelay (tests only): when set, each part write waits this
 	// long first (a busy disk; the upload's ack waits for the write).
 	WriteDelay func() time.Duration
-	nextID     uint64
+	// Tags: a reparse tag on a folder or file (lower-case
+	// path): a name surrogate (0xA0000003 a junction, 0xA000000C a symbolic
+	// link) is a link, any other (OneDrive's 0x9000001A ...) a plain folder.
+	// An Aliases entry that is no 8.3 name is a link too.
+	Tags map[string]uint32
+	// Blind (tests): the placeholder mode could not be set, as when
+	// Windows refuses it: no entry and no handle shows a cloud tag.
+	Blind bool
+	// Recall: entries whose data is not on the disk (lower-case path).
+	Recall map[string]bool
+	// MadeFinalForTest: what a folder MakeDir made says its final path is (a
+	// swap between the create and the check, which MemFS cannot make).
+	MadeFinalForTest func(string) string
+	// Act: what the renames, the deletes and the drives need (memact.go).
+	Act    MemAct
+	nextID uint64
 
 	files map[string]*memFile // key: lower(final path)
 	dirs  map[string]string   // lower(final path) -> as created
@@ -59,6 +74,19 @@ type Volume struct {
 	Free   uint64
 	Total  uint64
 	Remote bool
+	// Serial: the volume's serial number (0: one made of its letter). NoSerial: it has none.
+	Serial   uint32
+	NoSerial bool
+}
+
+func (v *Volume) serial(k string) uint32 {
+	switch {
+	case v.NoSerial:
+		return 0
+	case v.Serial != 0:
+		return v.Serial
+	}
+	return memVolume(k)
 }
 
 type memFile struct {
@@ -69,11 +97,31 @@ type memFile struct {
 	reparse bool
 	hidden  bool
 	id      uint64
+	// links: other names of the same file (hard links), beyond its own
+	links int
+	// record: what the FOLDER still says of it (Stale); nil: the truth
+	record *memRecord
+}
+
+type memRecord struct {
+	size int64
+	mod  time.Time
+}
+
+// Stale writes b into an existing file as through another of its hard links: the
+// folder's record keeps the old size and time.
+func (m *MemFS) Stale(p string, b []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f := m.files[strings.ToLower(p)]
+	f.record = &memRecord{int64(len(f.data)), f.mod}
+	f.data, f.mod = append([]byte{}, b...), f.mod.Add(time.Hour)
 }
 
 func NewMemFS() *MemFS {
 	m := &MemFS{Volumes: map[byte]*Volume{}, Aliases: map[string]string{}, KnownF: map[string]string{},
-		ShortNames: map[string]bool{}, files: map[string]*memFile{}, dirs: map[string]string{}}
+		ShortNames: map[string]bool{}, files: map[string]*memFile{}, dirs: map[string]string{},
+		Tags: map[string]uint32{}, Recall: map[string]bool{}}
 	return m
 }
 
@@ -107,6 +155,16 @@ func (m *MemFS) MarkReparse(p string) {
 	defer m.mu.Unlock()
 	if f := m.files[strings.ToLower(p)]; f != nil {
 		f.reparse = true
+	}
+}
+
+// HardLink gives an existing file n more names elsewhere (setup only: a hard
+// link planted by another local user).
+func (m *MemFS) HardLink(p string, n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if f := m.files[strings.ToLower(p)]; f != nil {
+		f.links = n
 	}
 }
 
@@ -229,6 +287,28 @@ func (d *memDir) FinalPath() (string, error) {
 	}
 	return d.path, nil
 }
+
+// Synced: the handle's folder carries a cloud-files tag
+// (Tags, as on Windows the handle's own tag).
+func (d *memDir) Synced() bool {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.Blind || isCloudTag(d.m.Tags[strings.ToLower(d.path)])
+}
+
+// SyncedUnknown: as on Windows when the expose call is refused.
+func (d *memDir) SyncedUnknown() bool {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.Blind
+}
+
+func (d *memDir) Unfilled() bool {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.Act.Unfilled[strings.ToLower(d.path)]
+}
+func (d *memDir) Volume() uint32     { return d.vol.serial(strings.ToLower(d.path)) }
 func (d *memDir) Remote() bool       { return d.vol.Remote }
 func (d *memDir) FileSystem() string { return d.vol.FS }
 func (d *memDir) Free() (uint64, uint64, error) {
@@ -314,7 +394,7 @@ func (d *memDir) OpenPart(name string, size int64) (PartFile, error) {
 	if f == nil {
 		return nil, ErrNotFound
 	}
-	if f.reparse {
+	if f.reparse || f.links != 0 {
 		return nil, ErrDenied
 	}
 	if int64(len(f.data)) < size {
@@ -328,9 +408,15 @@ func (d *memDir) OpenRead(name string) (ReadFile, int64, error) {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	p, _ := d.m.leaf(d.path, name, true) // a download follows a link, as CreateFile does
+	if d.m.Act.Used[strings.ToLower(p)] {
+		return nil, 0, ErrInUse
+	}
 	f := d.m.files[strings.ToLower(p)]
 	if f == nil {
 		return nil, 0, ErrNotFound
+	}
+	if f.links != 0 {
+		return nil, 0, ErrDenied // a file with a second name (a hard link)
 	}
 	if !d.m.NoFinalCheckForTest && !strings.EqualFold(f.path, d.path+`\`+name) {
 		return nil, 0, ErrDenied // the opened file is not this folder's entry of that name
@@ -365,15 +451,40 @@ func (d *memDir) List(max int) ([]Entry, int, error) {
 	defer d.m.mu.Unlock()
 	var es []Entry
 	pre := strings.ToLower(d.path) + `\`
+	link := func(k string) bool {
+		t := d.m.Tags[k]
+		return t != 0 && isNameSurrogate(t)
+	}
+	synced := func(k string) bool { return !d.m.Blind && isCloudTag(d.m.Tags[k]) }
+	seen := map[string]bool{}
 	for k, f := range d.m.files {
 		if strings.HasPrefix(k, pre) && !strings.Contains(k[len(pre):], `\`) {
-			es = append(es, Entry{Name: f.path[len(pre):], Size: int64(len(f.data)), Modified: f.mod})
+			said := memRecord{int64(len(f.data)), f.mod}
+			if f.record != nil {
+				said = *f.record
+			}
+			es = append(es, Entry{Name: f.path[len(pre):], Size: said.size, Modified: said.mod, Link: link(k), Cloud: d.m.Recall[k], Synced: synced(k),
+				Written: decimal(winTime(said.mod)), ID: decimal(ItemFileID(d.vol.FS, uint32(f.id>>32), uint32(f.id)))})
+			seen[k] = true
 		}
 	}
 	for k, p := range d.m.dirs {
 		if strings.HasPrefix(k, pre) && len(k) > len(pre) && !strings.Contains(k[len(pre):], `\`) {
-			es = append(es, Entry{Name: p[len(pre):], Dir: true})
+			_, alias := d.m.Aliases[p]
+			alias = alias && !d.m.ShortNames[k]
+			id := d.m.dirID(k)
+			es = append(es, Entry{Name: p[len(pre):], Dir: true, Link: link(k) || alias, Cloud: d.m.Recall[k], Synced: synced(k),
+				ID: decimal(ItemFileID(d.vol.FS, uint32(id>>32), uint32(id)))})
+			seen[k] = true
 		}
+	}
+	for a, t := range d.m.Aliases { // a junction or symbolic link in this folder
+		k := strings.ToLower(a)
+		if seen[k] || d.m.ShortNames[k] || !strings.HasPrefix(k, pre) || strings.Contains(k[len(pre):], `\`) {
+			continue
+		}
+		_, dir := d.m.dirs[strings.ToLower(t)]
+		es = append(es, Entry{Name: a[len(pre):], Dir: dir, Link: true})
 	}
 	sort.Slice(es, func(i, j int) bool { return es[i].Name < es[j].Name })
 	if len(es) > max {
@@ -382,7 +493,92 @@ func (d *memDir) List(max int) ([]Entry, int, error) {
 	return es, 0, nil
 }
 
+func (d *memDir) ReadItem(name string) (ItemInfo, error) {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	f := d.m.files[strings.ToLower(d.path+`\`+name)]
+	if f == nil {
+		return ItemInfo{}, ErrNotFound
+	}
+	return ItemInfo{High: uint32(f.id >> 32), Low: uint32(f.id), Size: uint64(len(f.data)), Written: winTime(f.mod)}, nil
+}
+
 func (d *memDir) Close() {}
+
+// OpenChild: relative, never followed.
+func (d *memDir) OpenChild(name string) (Dir, Child, error) {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	p, link := d.m.leaf(d.path, name, false)
+	k := strings.ToLower(p)
+	if t := d.m.Tags[k]; link || t != 0 && isNameSurrogate(t) {
+		return nil, Child{Kind: ChildLink}, nil
+	}
+	if q, ok := d.m.dirs[k]; ok {
+		q = strings.TrimRight(q, `\`)
+		return &memDir{m: d.m, path: q, vol: d.vol}, Child{Kind: ChildFolder, RealName: q[strings.LastIndexByte(q, '\\')+1:]}, nil
+	}
+	if _, ok := d.m.files[k]; ok {
+		return nil, Child{Kind: ChildFile}, nil
+	}
+	return nil, Child{}, ErrNotFound
+}
+
+// MakeDir: one level, relative, create-new; a link or any entry under the
+// name is ErrExists (never followed, nothing made).
+func (d *memDir) MakeDir(name string) (MadeDir, error) {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	if !d.writable() {
+		return nil, ErrDenied
+	}
+	p, link := d.m.leaf(d.path, name, false)
+	k := strings.ToLower(p)
+	_, f := d.m.files[k]
+	_, dir := d.m.dirs[k]
+	if link || f || dir {
+		return nil, ErrExists
+	}
+	np := d.path + `\` + name
+	d.m.dirs[strings.ToLower(np)] = np
+	return &memMade{memDir{m: d.m, path: np, vol: d.vol}}, nil
+}
+
+type memMade struct{ memDir }
+
+func (m *memMade) FinalPath() (string, error) {
+	if f := m.m.MadeFinalForTest; f != nil {
+		return f(m.path), nil
+	}
+	return m.memDir.FinalPath()
+}
+
+// Undo: only while empty, by the folder this handle made.
+func (m *memMade) Undo() error {
+	m.m.mu.Lock()
+	defer m.m.mu.Unlock()
+	pre := strings.ToLower(m.path) + `\`
+	for k := range m.m.files {
+		if strings.HasPrefix(k, pre) {
+			return ErrDenied // the folder is not empty
+		}
+	}
+	for k := range m.m.dirs {
+		if strings.HasPrefix(k, pre) {
+			return ErrDenied
+		}
+	}
+	delete(m.m.dirs, strings.ToLower(m.path))
+	return nil
+}
+
+// Has: a folder exists at p (assertions).
+func (m *MemFS) Has(p string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.dirs[strings.ToLower(p)]
+	return ok
+}
 
 // memPart: a part by its own handle (the memFile itself, wherever its name).
 type memPart struct {
@@ -469,6 +665,9 @@ func (h *memPart) Rename(to string, replace bool) error {
 	_, exists := m.files[kt]
 	if (exists || link) && !replace {
 		return ErrExists
+	}
+	if m.Act.Used[kt] {
+		return ErrDenied // code 5, not 32
 	}
 	if link {
 		delete(m.Aliases, tp) // replacing a link replaces the link, never its target

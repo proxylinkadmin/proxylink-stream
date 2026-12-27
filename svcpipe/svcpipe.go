@@ -22,6 +22,7 @@
 //	'Q' the SAS policy word
 //	'P' clipboard put (UTF-16 BE)
 //	'G' clipboard get
+//	                                     'L' leave (no id, no payload, never answered)
 //
 // service -> helper                  helper -> service
 //
@@ -45,6 +46,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/proxylinkadmin/proxylink-stream/grant"
@@ -66,6 +68,7 @@ const (
 	THealth    = 'H' // device signals: the restart policy's quick ends in a row and the healthy mark (health.go)
 	TProved    = 'V' // a session sent frames and ended clean: the count of hung workers is forgotten (health.go)
 	TAnswer    = 'a'
+	TLeave     = 'L'             // service -> worker, unasked: the console has gone to another session; let go, say the end, exit (Server.Leave in support mode)
 	AnswerWait = 8 * time.Second // the worker's wait for the service
 	HelperWait = 5 * time.Second // the service's wait for the helper
 	SASEvery   = 5 * time.Second
@@ -124,20 +127,34 @@ type Client struct {
 	Wait    time.Duration
 	Dropped uint64 // answers with an id nobody waits for (late ones)
 
-	mu   sync.Mutex
-	w    io.Writer
-	ans  chan []byte
-	dead chan struct{}
+	mu    sync.Mutex
+	w     io.Writer
+	ans   chan []byte
+	dead  chan struct{}
+	letGo atomic.Pointer[func()] // support mode only (OnLetGo)
+	leave chan struct{}          // closed by the service's TLeave
 }
 
 // NewClient reads answers on its own goroutine (an anonymous pipe has no
 // deadlines); a frame of a type it does not expect ends the client.
 func NewClient(r io.Reader, w io.Writer) *Client {
-	c := &Client{w: w, ans: make(chan []byte, 4), dead: make(chan struct{})}
+	c := &Client{w: w, ans: make(chan []byte, 4), dead: make(chan struct{}), leave: make(chan struct{})}
 	go func() {
 		defer close(c.dead)
+		told := false
 		for {
 			typ, p, err := ReadFrame(r, MaxPayload)
+			if f := c.letGo.Load(); err == nil && f != nil && typ == TLetGo && len(p) == 4 {
+				go c.letGoNow(*f, p)
+				continue
+			}
+			if err == nil && typ == TLeave && len(p) == 0 {
+				if !told {
+					told = true
+					close(c.leave)
+				}
+				continue
+			}
 			if err != nil || typ != TAnswer || len(p) < 5 {
 				return
 			}
@@ -149,6 +166,9 @@ func NewClient(r io.Reader, w io.Writer) *Client {
 	}()
 	return c
 }
+
+// Leave is closed once the service said that this worker's session has lost the console.
+func (c *Client) Leave() <-chan struct{} { return c.leave }
 
 // newID: a random, non-zero request id.
 func newID() uint32 {
@@ -294,6 +314,9 @@ type Server struct {
 	// grant is then the product's PLSG text (package plsg), checked against THIS tunnel and THIS
 	// device key's fingerprint; the older binary grant is refused.
 	Product *Product
+	// Support (support.go): non-nil in the temporary service of a Remote Support session. Every grant
+	// is then a PLSS2 text (package plss) and nothing else is taken. Never beside Product.
+	Support *Support
 	Logf    func(string, ...any)
 	Now     func() time.Time
 	// Health (device signals, health.go): the restart policy's quick ends in a row as the service counts them NOW
@@ -324,6 +347,7 @@ type Server struct {
 	help    *helper
 	starts  int                                  // helper starts in this session
 	issued  map[[grant.NonceLen]byte]issuedNonce // product: nonces this service minted, not yet used
+	going   letGo                                // support mode only (support.go)
 
 	Counts struct {
 		SASSent, SASRefusedPolicy, SASRefusedRate, SASRefusedRight, SASRefusedExpired, HelperStarts, HelperKilled, NoticeFailed uint64
@@ -355,6 +379,7 @@ func (s *Server) logf(f string, a ...any) {
 // the session started (notice, helper) is ended.
 func (s *Server) Serve(r io.Reader, w io.Writer) error {
 	defer s.endSession(false) // the pipe closed: a drop; the server's cleaner takes what is left
+	s.going.begin(w)
 	for {
 		typ, p, err := ReadFrame(r, MaxPayload)
 		if err != nil {
@@ -363,9 +388,13 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 		if len(p) < 4 {
 			return ErrFrame // no id to answer: the worker is not ours
 		}
+		if typ == TLetGo && s.Support != nil {
+			s.going.done(p) // an answer itself: nothing is said back
+			continue
+		}
 		res, out := s.Handle(typ, p[4:])
 		a := append(append(append([]byte{}, p[:4]...), byte(res)), out...)
-		if err := WriteFrame(w, TAnswer, a); err != nil {
+		if err := s.going.write(TAnswer, a); err != nil {
 			return err
 		}
 	}
@@ -373,6 +402,9 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 
 // Handle one request (exported for the tests).
 func (s *Server) Handle(typ byte, p []byte) (input.Result, []byte) {
+	if res, out, mine := s.supportHandle(typ, p); mine {
+		return res, out
+	}
 	switch typ {
 	case TNonce:
 		return s.issueNonce(p)
@@ -412,7 +444,9 @@ func (s *Server) Handle(typ byte, p []byte) (input.Result, []byte) {
 		if r := s.allowed(grant.ClipFromPC); r != input.Applied {
 			return r, nil
 		}
-		return s.helperDo(TClipGet, nil, 2*input.MaxClipUnits)
+		// Reading the signed-in user's clipboard is the more invasive direction: a get that
+		// was answered opens the notice again, at most once per its unfold time, as a put does.
+		return s.nudgedOn(s.helperDo(TClipGet, nil, 2*input.MaxClipUnits))
 	}
 	return input.BadBody, nil
 }
@@ -435,6 +469,9 @@ func (s *Server) notice(p []byte) (input.Result, []byte) {
 	}
 	dev := string(p[o+1 : o+1+dl])
 	wire := p[o+1+dl:]
+	if s.Support != nil {
+		return s.noticeSupport(n, box, dev, wire)
+	}
 	if s.Product != nil {
 		return s.noticeProduct(n, box, dev, wire)
 	}
@@ -479,6 +516,9 @@ func (s *Server) notice(p []byte) (input.Result, []byte) {
 // validity; it cannot make one. A worker that never forwards a renew leaves
 // the record to lapse at the old expiry + Skew.
 func (s *Server) renew(p []byte) (input.Result, []byte) {
+	if s.Support != nil {
+		return s.renewSupport(p)
+	}
 	if s.Product != nil {
 		return s.renewProduct(p)
 	}
@@ -592,6 +632,15 @@ func (s *Server) sas() (input.Result, []byte) {
 	s.Counts.SASSent++
 	s.mu.Unlock()
 	return input.Applied, nil
+}
+
+// nudgedOn: the notice opens again when the helper answered; its body is
+// passed on as it came, unread.
+func (s *Server) nudgedOn(res input.Result, body []byte) (input.Result, []byte) {
+	if res == input.Applied {
+		s.nudge()
+	}
+	return res, body
 }
 
 // nudge: the notice opens again for something that arrived, at most once

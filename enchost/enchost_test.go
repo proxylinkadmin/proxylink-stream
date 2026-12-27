@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/proxylinkadmin/proxylink-stream/doing"
 	"github.com/proxylinkadmin/proxylink-stream/media"
 )
 
@@ -751,6 +752,79 @@ func TestCopyLinesCapsAndCuts(t *testing.T) {
 	for _, s := range got {
 		if len(s) > 1024 {
 			t.Fatalf("a line of %d bytes", len(s))
+		}
+	}
+}
+
+// What the watchdog hears of a Client. The software encoder that takes over is
+// opened by many calls; until it is there FallbackDoing says which. And the client's own lines, written
+// on the capture thread, are said to be log writes.
+func TestDoingWhileTheFallbackOpensAndWhileTheLogBlocks(t *testing.T) {
+	say := func(f func() (string, time.Time)) string { w, _ := f(); return w }
+	for _, mid := range []bool{false, true} {
+		g := &rig{}
+		mode := modeOpenFail
+		if mid {
+			mode = modeCrashAt3
+		}
+		c := g.config(mode, nil)
+		var mf doing.Mark
+		inOpen, goOn := make(chan struct{}), make(chan struct{})
+		inLog, logGo := make(chan struct{}), make(chan struct{})
+		plain := c.Fallback
+		c.Fallback = func(ec media.EncoderConfig) (media.Encoder, error) {
+			mf.Set("mf MFTEnumEx")
+			close(inOpen)
+			<-goOn
+			return plain(ec)
+		}
+		c.FallbackDoing = mf.Get
+		c.Logf = func(f string, a ...any) {
+			if strings.Contains(fmt.Sprintf(f, a...), "goes on with the software encoder") {
+				close(inLog)
+				<-logGo
+			}
+		}
+		word := Doing // New has not returned the client yet
+		done := make(chan error, 1)
+		if mid {
+			x, err := New(cfg, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w := say(Doing); w != "" {
+				t.Fatalf("New returned and its word is still there: %q", w)
+			}
+			defer x.Close()
+			word = x.Doing
+			go func() {
+				var err error
+				for i := 1; i <= 3 && err == nil; i++ {
+					_, err = x.Encode(pic(byte(i)))
+				}
+				done <- err
+			}()
+		} else {
+			go func() {
+				x, err := New(cfg, c)
+				if err == nil {
+					x.Close()
+				}
+				done <- err
+			}()
+		}
+		<-inLog
+		if w := say(word); w != doing.LogWrite {
+			t.Errorf("mid-session %v, the log blocks: %q", mid, w)
+		}
+		close(logGo)
+		<-inOpen
+		if w := say(word); w != "mf MFTEnumEx" {
+			t.Errorf("mid-session %v, the fallback opens: %q", mid, w)
+		}
+		close(goOn)
+		if err := <-done; err != nil {
+			t.Fatal(err)
 		}
 	}
 }

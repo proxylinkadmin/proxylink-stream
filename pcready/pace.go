@@ -23,9 +23,13 @@ import (
 // what is built here, on purpose: a `ready` that is taken back never waits, so a `ready` and its
 // retraction can fall inside 10 s of each other, and every other change waits 35 s, not 10.)
 //
+// One exception: the FIRST `ready` of a connection is not held. A new worker connects before its checks
+// have run, so its first word is "not known yet"; holding the `ready` that follows a second or two later
+// kept every new worker unusable for 35 s, over the page's whole reconnect budget (15 s).
+//
 // With this gap a connection changes its word at most 2 times in any minute by its own choice
-// (first word included) plus one `ready` taken back after each: 4 in the worst minute, under
-// ingest's 6.
+// (first word included) plus one `ready` taken back after each, and once in its life one more: 5 in
+// the worst minute, under ingest's 6.
 const ChangeGap = 35 * time.Second
 
 // Pacer decides, for ONE control connection, which word a keep-alive carries now. Not safe for
@@ -33,6 +37,7 @@ const ChangeGap = 35 * time.Second
 //
 //   - The first word of a connection is said as it is.
 //   - A word that takes `ready` back is said at once, always.
+//   - The first ready word of a connection is said at once.
 //   - A ready word that changes in anything else (the count, the mark) before the gap is over is
 //     said as NOT ready with the new numbers: never a `ready` beside numbers that are no longer
 //     true.
@@ -42,6 +47,7 @@ type Pacer struct {
 	Gap time.Duration // 0 = ChangeGap
 
 	have bool
+	was  bool // a ready word was said on this connection
 	last pcstatus.Word
 	at   time.Time // the last change said
 }
@@ -53,14 +59,15 @@ func (p *Pacer) Next(now time.Time, want pcstatus.Word) (say pcstatus.Word, agai
 		gap = ChangeGap
 	}
 	if !p.have {
-		p.have, p.last, p.at = true, want, now
+		p.have, p.was, p.last, p.at = true, want.Ready, want, now
 		return want, 0
 	}
 	if want == p.last {
 		return want, 0
 	}
 	since := now.Sub(p.at)
-	if since >= gap {
+	if since >= gap || (want.Ready && !p.was) {
+		p.was = p.was || want.Ready
 		p.last, p.at = want, now
 		return want, 0
 	}

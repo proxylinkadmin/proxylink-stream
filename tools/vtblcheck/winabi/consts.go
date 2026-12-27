@@ -57,6 +57,33 @@ const (
 	ES_PASSWORD          = 0x20
 	CLSCTX_INPROC_SERVER = 1
 
+	// The shell's file operation.
+	E_ABORT                        = 0x80004004
+	E_NOINTERFACE                  = 0x80004002
+	E_POINTER                      = 0x80004003
+	FOF_SILENT                     = 0x4
+	FOF_NOCONFIRMATION             = 0x10
+	FOF_ALLOWUNDO                  = 0x40
+	FOF_NOCONFIRMMKDIR             = 0x200
+	FOF_NOERRORUI                  = 0x400
+	FOF_NO_CONNECTED_ELEMENTS      = 0x2000
+	FOF_WANTNUKEWARNING            = 0x4000
+	FOFX_RECYCLEONDELETE           = 0x00080000
+	FOFX_EARLYFAILURE              = 0x00100000
+	TSF_DELETE_RECYCLE_IF_POSSIBLE = 0x80
+	SIGDN_NORMALDISPLAY            = 0
+	SIGDN_DESKTOPABSOLUTEPARSING   = 0x80028000
+	SIGDN_FILESYSPATH              = 0x80058000
+	COINIT_APARTMENTTHREADED       = 2
+	COINIT_DISABLE_OLE1DDE         = 4
+
+	// File ids and rename by handle.
+	FILE_ID_TYPE_64        = 0  //c: FileIdType
+	FILE_ID_TYPE_128       = 2  //c: ExtendedFileIdType
+	FILE_ID_INFO_CLASS     = 18 //c: FileIdInfo
+	FILE_RENAME_INFO_CLASS = 3  //c: FileRenameInfo
+	FSCTL_SET_SPARSE       = 0x000900C4
+
 	// COM.
 	COINIT_MULTITHREADED = 0
 	RPC_E_CHANGED_MODE   = 0x80010106

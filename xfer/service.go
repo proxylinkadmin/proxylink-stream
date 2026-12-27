@@ -11,6 +11,7 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,16 @@ import (
 // (a quarantined helper costs the transfer, never the picture). The
 // helper is started on the first files request of a session and at most once
 // more (never in a loop).
+//
+// Slow is not broken. Opening, listing, reading, deleting and the final hash
+// can wait on the disk or on a file that is not on it yet (OneDrive's
+// online-only files are fetched when they are opened or read; a folder there
+// is filled in when it is first listed), so those answers get SlowWait, and
+// the final hash more for a large file. A helper that misses even that is
+// ended like any other, but a start lost to slowness alone is given back,
+// at most MaxSlowRestarts times in a session: one slow folder must not end
+// Files for the rest of the session, and a helper that keeps hanging still
+// cannot be started in a loop.
 type Service struct {
 	GrantPub ed25519.PublicKey
 	Device   string
@@ -44,26 +55,84 @@ type Service struct {
 	// its stdout, stdin and a function that ends it. ErrNoUser when nobody is
 	// signed in.
 	StartHelper func() (io.ReadCloser, io.WriteCloser, func(), error)
-	HelperWait  time.Duration // 0 = 5 s
-	Logf        func(string, ...any)
+	// HelperWait: how long the helper may take to read a request, and to answer
+	// a write or an abort (0 = 5 s). SlowWait: how long it may take to answer
+	// an open, a listing, a read or a delete (0 = DefaultSlowWait).
+	HelperWait time.Duration
+	SlowWait   time.Duration
+	// User (optional): the console user's identity now (a SID), "" when nobody
+	// is signed in. The first helper of a session binds the session's files to
+	// that user; while another user is at the console the session's files are
+	// refused (a transfer signed while one user was signed in never lands in
+	// another user's folders). nil: no check (the tests).
+	User func() (string, error)
+	// StartActor starts the one-shot process of ONE rename or delete
+	// (ServeAction) with the token of user (a SID; "": no User is set): its
+	// stdout, stdin and a function that ends it and everything it started.
+	// ErrNoUser when nobody is signed in, ErrOtherUser when somebody else is.
+	// nil: an action is helper_failed.
+	StartActor func(user string) (io.ReadCloser, io.WriteCloser, func(), error)
+	Logf       func(string, ...any)
+	// actionMax: tests only (0 = ActionRunMax).
+	actionMax time.Duration
+
+	// viewMu: requests are answered side by side since the actions, and one that
+	// read the old session must not reset the new one (current).
+	viewMu sync.Mutex
 
 	mu      sync.Mutex
 	session [16]byte
-	used    map[uint64]bool // transfer ids seen in this session (one use)
+	spent   SpentIDs // transfer ids seen in this session (one use); End does not forget them
 	up      *active
+	// upTaken: a request that takes the up slot is being handed over, or a rename
+	// or a delete runs. It outlives the session: the action does.
+	upTaken bool
 	down    *active
 	help    *fhelper
 	starts  int
+	// slowEnds: helpers of this session ended only because an answer was late
+	// (each gives its start back, at most MaxSlowRestarts)
+	slowEnds int
+	// user: the console user this session's files are bound to ("" until the
+	// first helper started)
+	user string
 	// kept: the parts this session's drops kept (AbortKeep). A revoke end
 	// deletes them too (the files connection can close, and the worker
 	// abort as a drop, before the session's revoke reaches either side).
 	kept []Part
-	hmu  sync.Mutex // one helper request at a time
+	// listed: for each folder this session listed (listedKey), the serial number of
+	// the volume it was on at the last list. An action must be on that volume (act.go,
+	// compare): the same path may lead to another USB stick now.
+	listed map[string]uint32
+	// one helper request at a time: a semaphore, so End can give up waiting
+	// for a slow request and end the helper instead (lockHelper)
+	hsemOnce sync.Once
+	hsem     chan struct{}
 
 	Counts struct {
 		Refused, Started, Done, HelperStarts, HelperKilled, Lists, Removed, EndDeleted uint64
+		// SlowEnds: helpers ended because an answer did not come within its
+		// (slow) wait; OtherUser: requests refused because another user was at
+		// the console
+		SlowEnds, OtherUser uint64
+		// Folders: make-folder requests the helper answered (Dir 3)
+		Folders uint64
+		// Actions: renames and deletes handed to their process
+		Actions uint64
 	}
 }
+
+const (
+	// DefaultSlowWait: an open, a listing, a read or a delete (Service.SlowWait).
+	DefaultSlowWait = 60 * time.Second
+	// FinishRate: the slowest disk the final hash of an upload is allowed for,
+	// in bytes a second: a commit's answer gets SlowWait plus its size at this
+	// rate (1 GiB: about 2 minutes more).
+	FinishRate = 8 << 20
+	// MaxSlowRestarts: helpers a session may start again after one was ended
+	// only for being slow (beside the two starts every session has).
+	MaxSlowRestarts = 4
+)
 
 // SessionView: what the service registered.
 type SessionView struct {
@@ -75,6 +144,9 @@ type SessionView struct {
 
 // ErrNoUser: nobody is signed in at the console (no files then).
 var ErrNoUser = errors.New("xfer: nobody is signed in at the console")
+
+// ErrOtherUser: not the user this session's files are bound to.
+var ErrOtherUser = errors.New("xfer: another user is signed in at the console")
 
 type active struct {
 	t       Transfer
@@ -90,58 +162,157 @@ func (s *Service) wait() time.Duration {
 	return 5 * time.Second
 }
 
+func (s *Service) slowWait() time.Duration {
+	if s.SlowWait > 0 {
+		return s.SlowWait
+	}
+	return DefaultSlowWait
+}
+
+// answerWait: how long the helper may take to answer op.
+func (s *Service) answerWait(op byte) time.Duration {
+	switch op {
+	case HOpen, HOpenDown, HList, HRead, HClean, HFinish:
+		return s.slowWait()
+	case HMkdir: // an action's clock
+		return min(s.slowWait(), ActionRunMax)
+	}
+	return s.wait()
+}
+
+// finishWait: the answer to the final hash of an upload of size bytes.
+func (s *Service) finishWait(size uint64) time.Duration {
+	return s.slowWait() + time.Duration(size/FinishRate)*time.Second
+}
+
+func (s *Service) sem() chan struct{} {
+	s.hsemOnce.Do(func() { s.hsem = make(chan struct{}, 1) })
+	return s.hsem
+}
+
+// lockHelper: the helper is ours for one request. d > 0: give up after d.
+func (s *Service) lockHelper(d time.Duration) bool {
+	if d <= 0 {
+		s.sem() <- struct{}{}
+		return true
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case s.sem() <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+func (s *Service) unlockHelper() { <-s.sem() }
+
 func (s *Service) logf(f string, a ...any) {
 	if s.Logf != nil {
 		s.Logf(f, a...)
 	}
 }
 
-// Serve answers the worker's files pipe until it ends.
+// Serve answers the worker's files pipe until it ends: one request after the
+// other, but a rename or a delete beside them, so a slow one holds up neither a
+// download's reads nor an abort nor the session's end. Requests are taken off the
+// pipe at once and their time noted: an action that waited here counts it. Only with
+// maxActs renames and deletes unanswered is nothing more read, so a worker that sends
+// them and reads no answers fills its own pipe and not this process.
 func (s *Service) Serve(r io.Reader, w io.Writer) error {
 	defer s.End(false)
-	for {
-		typ, p, err := readPipe(r, MaxPipe)
-		if err != nil {
-			return err
+	var wmu sync.Mutex
+	answer := func(q pipeRequest) error {
+		res, out := s.handle(q.typ, q.p[4:], q.came)
+		a := append(append(append([]byte{}, q.p[:4]...), byte(res)), out...)
+		wmu.Lock()
+		defer wmu.Unlock()
+		return writePipe(w, TAnswer, a)
+	}
+	reqs, done, acts := make(chan pipeRequest, 8), make(chan struct{}), make(chan struct{}, maxActs)
+	defer close(done)
+	var end error // read only after reqs is closed
+	go func() {
+		defer close(reqs)
+		for {
+			typ, p, err := readPipe(r, MaxPipe)
+			if err == nil && len(p) < 4 {
+				err = ErrPipe
+			}
+			if err != nil {
+				end = err
+				return
+			}
+			q := pipeRequest{typ, p, time.Now()}
+			if typ == TAct {
+				select {
+				case acts <- struct{}{}:
+				case <-done:
+					return
+				}
+				go func() { answer(q); <-acts }() // the up slot lets one run at a time
+				continue
+			}
+			select {
+			case reqs <- q:
+			case <-done:
+				return
+			}
 		}
-		if len(p) < 4 {
-			return ErrPipe
-		}
-		res, out := s.Handle(typ, p[4:])
-		a := append(append(append([]byte{}, p[:4]...), byte(res)), out...)
-		if err := writePipe(w, TAnswer, a); err != nil {
+	}()
+	for q := range reqs {
+		if err := answer(q); err != nil {
 			return err
 		}
 	}
+	return end
 }
 
-// live: the registered session, if it names files and has not run out;
-// a change of session forgets every transfer of the old one.
-func (s *Service) live() (SessionView, Result) {
+// maxActs: one that runs and three that are being refused.
+const maxActs = 4
+
+type pipeRequest struct {
+	typ  byte
+	p    []byte
+	came time.Time
+}
+
+// current: the registered session, whatever its rights; a change of session
+// forgets every transfer of the old one.
+func (s *Service) current() (SessionView, bool) {
+	s.viewMu.Lock()
+	defer s.viewMu.Unlock()
 	v, ok := s.View()
 	if !ok {
-		return v, NoRight
+		return v, false
 	}
 	s.mu.Lock()
 	if v.Session != s.session {
 		s.resetLocked(v.Session)
 	}
 	s.mu.Unlock()
+	return v, true
+}
+
+// usable: the session names files and has not run out.
+func (v SessionView) usable() Result {
 	if !FilesAllowed(v.Rights) {
-		return v, NoRight
+		return NoRight
 	}
 	if !v.Live {
-		return v, Expired
+		return Expired
 	}
-	return v, OK
+	return OK
 }
 
 func (s *Service) resetLocked(sid [16]byte) {
-	s.session, s.used, s.up, s.down, s.starts, s.kept = sid, map[uint64]bool{}, nil, nil, 0, nil
+	s.session, s.up, s.down, s.starts, s.kept, s.listed = sid, nil, nil, 0, nil, nil
 	if s.help != nil {
 		go s.help.kill()
 		s.help = nil
 	}
+	s.slowEnds, s.user = 0, ""
 }
 
 // End: the session ended (svcpipe's endSession, or the pipe closed). revoke:
@@ -158,6 +329,15 @@ func (s *Service) End(revoke bool) {
 	up, kept := s.up, s.kept
 	s.up, s.down, s.kept = nil, nil, nil
 	s.mu.Unlock()
+	// A request still in flight (a slow listing, a read of a file being
+	// fetched) is not waited for longer than a plain request: the helper is
+	// ended, which ends that request, and what it held is left for the ProxyLink server's
+	// clean list.
+	if !s.lockHelper(s.wait()) {
+		s.dropHelperNow("the session ended while a request was still waiting for it")
+		s.lockHelper(0)
+	}
+	s.unlockHelper()
 	if up != nil && (revoke || up.next == 0) {
 		if s.helperDoExisting(HAbort, []byte{Up, AbortDelete}) == OK {
 			s.mu.Lock()
@@ -176,7 +356,8 @@ func (s *Service) End(revoke bool) {
 	}
 	s.mu.Lock()
 	h := s.help
-	s.help, s.up, s.down, s.used, s.starts, s.kept = nil, nil, nil, map[uint64]bool{}, 0, nil
+	s.help, s.up, s.down, s.starts, s.kept, s.listed = nil, nil, nil, 0, nil, nil
+	s.slowEnds, s.user = 0, ""
 	s.session = [16]byte{}
 	s.mu.Unlock()
 	if h != nil {
@@ -205,8 +386,25 @@ func (s *Service) refuse(r Result) (Result, []byte) {
 }
 
 // Handle one worker request (exported for the tests).
-func (s *Service) Handle(typ byte, p []byte) (Result, []byte) {
-	v, r := s.live()
+func (s *Service) Handle(typ byte, p []byte) (Result, []byte) { return s.handle(typ, p, time.Now()) }
+
+// handle: came is when the request came off the pipe.
+func (s *Service) handle(typ byte, p []byte, came time.Time) (Result, []byte) {
+	v, ok := s.current()
+	switch typ {
+	case TTransfer: // it looks at the id before the grant (gate.go)
+		return s.transfer(v, ok, typ, p, came)
+	case TMkdir, TAct:
+		if len(p) < 4 {
+			return s.refuse(BadFrame)
+		}
+		held := time.Duration(binary.BigEndian.Uint32(p)) * time.Millisecond
+		return s.transfer(v, ok, typ, p[4:], came.Add(-held))
+	}
+	r := NoRight
+	if ok {
+		r = v.usable()
+	}
 	if r != OK {
 		if typ == TAbort { // stopping is always allowed
 			return s.abort(p)
@@ -214,8 +412,6 @@ func (s *Service) Handle(typ byte, p []byte) (Result, []byte) {
 		return s.refuse(r)
 	}
 	switch typ {
-	case TTransfer:
-		return s.transfer(v, p)
 	case TWrite:
 		return s.write(p)
 	case TCommit:
@@ -227,14 +423,16 @@ func (s *Service) Handle(typ byte, p []byte) (Result, []byte) {
 	case TAbort:
 		return s.abort(p)
 	case TList:
-		return s.list(p)
+		return s.list(v, p)
 	case TClean:
 		return s.clean(v, p)
 	}
 	return s.refuse(BadFrame)
 }
 
-func (s *Service) transfer(v SessionView, p []byte) (Result, []byte) {
+// transfer: registered is false when no session is (v is then empty). came: when
+// the worker took its frame off the connection.
+func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, came time.Time) (Result, []byte) {
 	t, err := ParseTransfer(s.GrantPub, p)
 	if err != nil {
 		if errors.Is(err, ErrAuth) {
@@ -242,28 +440,81 @@ func (s *Service) transfer(v SessionView, p []byte) (Result, []byte) {
 		}
 		return s.refuse(BadFrame)
 	}
-	if err := t.Check(s.Device, v.Link, v.Session); err != nil {
-		if errors.Is(err, ErrNotThis) {
-			return s.refuse(NotThis)
+	if isAct(t.Dir) != (typ == TAct) || typ == TMkdir && t.Dir != MakeFolder {
+		return s.refuse(BadFrame) // an action never sits in the requests' queue, and nothing else skips it
+	}
+	if !registered {
+		// the session ended: an id that acted in it is still replayed
+		if t.Device == s.Device && !s.spent.Take(t.Session, t.ID) {
+			return s.refuse(Replayed)
 		}
-		return s.refuse(Fields)
+		return s.refuse(NoRight)
 	}
-	s.mu.Lock()
-	if s.used[t.ID] {
-		s.mu.Unlock()
-		return s.refuse(Replayed)
-	}
-	s.used[t.ID] = true // used even when refused below: one try per signature
 	slot := &s.up
 	if t.Dir == Down {
 		slot = &s.down
 	}
-	if *slot != nil {
+	took, user := false, ""
+	defer func() {
+		if took {
+			s.mu.Lock()
+			s.upTaken = false
+			s.mu.Unlock()
+		}
+	}()
+	// used even when refused: one try per signature
+	if r := deliver(&s.spent, t, sameAnswer(t, s.Device, v.Link, v.Session), v.usable, func() Result {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if *slot != nil || t.Dir != Down && s.upTaken {
+			return Busy // one upload and one download at a time
+		}
+		if t.Dir != Down {
+			s.upTaken, took = true, true
+		}
+		return OK
+	}, func() Result {
+		if !isAct(t.Dir) {
+			return OK // ensureHelper looks, when it starts one
+		}
+		r := s.sameUser()
+		s.mu.Lock()
+		user = s.user
 		s.mu.Unlock()
-		return s.refuse(Busy) // one upload and one download at a time
+		return r
+	}, func() Result { return heldTooLong(t.Dir, came) }); r != OK {
+		return s.refuse(r)
 	}
-	s.mu.Unlock()
 
+	if isAct(t.Dir) {
+		s.mu.Lock()
+		s.Counts.Actions++
+		listed := uint32(0)
+		if s.session == v.Session {
+			listed = s.listed[listedKey(t.Folder)]
+		}
+		s.mu.Unlock()
+		return s.act(t, listed, user, came), nil
+	}
+
+	base := t.Folder[:t.Base] // "" without a batch; Check held it a whole-component prefix
+	if t.Dir == MakeFolder {
+		// one folder level, by the helper as the user: no data,
+		// no part, nothing held; the up slot stays free for the next request
+		// and the helper's own one-up rule refuses it beside an open upload.
+		// The time it was held is looked at again right before it is handed over:
+		// the helper may have had to be started.
+		res, _ := s.helperDoUpToFor(HMkdir, appendStr(appendStr(appendStr(nil, t.Folder), t.Name), base), 0, s.answerWait(HMkdir),
+			func() Result { return heldTooLong(t.Dir, came) })
+		s.mu.Lock()
+		if s.session != v.Session {
+			s.mu.Unlock()
+			return s.refuse(SessionEnded)
+		}
+		s.Counts.Folders++
+		s.mu.Unlock()
+		return res, nil
+	}
 	var req []byte
 	op := byte(HOpen)
 	if t.Dir == Up {
@@ -271,6 +522,7 @@ func (s *Service) transfer(v SessionView, p []byte) (Result, []byte) {
 		req = binary.BigEndian.AppendUint64(req, t.Size)
 		req = binary.BigEndian.AppendUint64(req, t.Offset)
 		req = append(req, b2b(t.Replace))
+		req = appendStr(req, base)
 	} else {
 		op = HOpenDown
 		req = appendStr(appendStr(nil, t.Folder), t.Name)
@@ -379,7 +631,7 @@ func (s *Service) commit(v SessionView, p []byte) (Result, []byte) {
 		}
 	}
 	req := append(append([]byte{}, c.SHA256[:]...), b2b(a.t.Replace))
-	res, _ := s.helperDo(HFinish, req, 0)
+	res, _ := s.helperDoFor(HFinish, req, 0, s.finishWait(a.t.Size))
 	s.drop(a)
 	if res != OK {
 		if res == Removed {
@@ -489,16 +741,39 @@ func (s *Service) abort(p []byte) (Result, []byte) {
 
 // list: never signed (names only, no contents, under a files grant);
 // the WORKER checked the browser's MAC on it. The answer is the helper's
-// bytes, copied, within ListBudget.
-func (s *Service) list(p []byte) (Result, []byte) {
-	if CheckFolder(string(p)) != "" {
+// bytes, copied, within ListBudget. Only the volume's number before them is
+// read, and stays here.
+func (s *Service) list(v SessionView, p []byte) (Result, []byte) {
+	if CheckListFolder(string(p)) != "" {
 		return s.refuse(Fields)
 	}
 	s.mu.Lock()
 	s.Counts.Lists++
 	s.mu.Unlock()
-	return s.helperDoUpTo(HList, appendStr(nil, string(p)), ListBudget)
+	res, b := s.helperDoUpTo(HList, appendStr(nil, string(p)), listHead+ListBudget)
+	if res != OK {
+		return res, nil
+	}
+	if len(b) < listHead {
+		s.dropHelperNow("a listing without its volume")
+		return HelperFailed, nil
+	}
+	s.mu.Lock()
+	if s.session == v.Session {
+		if s.listed == nil || len(s.listed) >= maxListed {
+			s.listed = map[string]uint32{} // what is forgotten is refused until it is listed again
+		}
+		s.listed[listedKey(string(p))] = binary.BigEndian.Uint32(b)
+	}
+	s.mu.Unlock()
+	return OK, b[listHead:]
 }
+
+// maxListed: the folders whose volume a session remembers.
+const maxListed = 4096
+
+// listedKey: a folder as the page names it, in the list and in what is signed.
+func listedKey(folder string) string { return strings.ToLower(strings.TrimRight(folder, `\`)) }
 
 func (s *Service) clean(v SessionView, p []byte) (Result, []byte) {
 	c, err := ParseClean(s.GrantPub, p)
@@ -517,6 +792,80 @@ func (s *Service) clean(v SessionView, p []byte) (Result, []byte) {
 		out = append(out, byte(r))
 	}
 	return OK, out
+}
+
+// ---- a rename or a delete ----------------------------------------------------
+
+// act hands t to its own process and waits for its one answer, outside the
+// helper's lock and outside the requests' queue. From here on no word of the
+// service's own is said but helper_failed: not when the
+// grant runs out, not when the session ends, which does not end the action
+// either. The answer must be one that process may give; anything else, or none
+// within ActionRunMax, is helper_failed, and the process is ended.
+//
+// "From here on" is the moment the request is written. Starting the process has no
+// limit of its own (a slow disk, security software), so the clocks are looked at
+// again when it is there, as for a make-folder: too late, and it is ended with
+// nothing written (busy).
+func (s *Service) act(t Transfer, listed uint32, user string, came time.Time) Result {
+	if s.StartActor == nil {
+		return HelperFailed
+	}
+	most := ActionRunMax
+	if s.actionMax > 0 {
+		most = s.actionMax
+	}
+	late := time.NewTimer(most)
+	defer late.Stop()
+	out, in, end, err := s.StartActor(user)
+	switch {
+	case errors.Is(err, ErrNoUser): // nothing was handed over
+		return NoUser
+	case errors.Is(err, ErrOtherUser):
+		return SessionEnded
+	case err != nil:
+		s.logf("service: files action: %v", err)
+		return HelperFailed
+	}
+	defer func() {
+		end()
+		in.Close()
+		out.Close()
+	}()
+	select {
+	case <-late.C:
+		s.logf("service: files action: its process took too long to start")
+		return Busy
+	default:
+	}
+	if r := heldTooLong(t.Dir, came); r != OK {
+		return r
+	}
+	id := newID()
+	got := make(chan Result, 1)
+	go func() {
+		if writePipe(in, HAct, append(binary.BigEndian.AppendUint32(nil, id), actRequest(t, listed)...)) != nil {
+			got <- HelperFailed
+			return
+		}
+		typ, p, err := readPipe(out, 5)
+		if err != nil || typ != TAnswer || len(p) != 5 || binary.BigEndian.Uint32(p) != id {
+			got <- HelperFailed
+			return
+		}
+		got <- Result(p[4])
+	}()
+	select {
+	case r := <-got:
+		switch ActionWordWhen(t.Dir, t.Flags&FlagPermanent != 0, r.String()) {
+		case SaysAfter, SaysBoth:
+			return r
+		}
+		return HelperFailed
+	case <-late.C:
+		s.logf("service: files action ended: no answer in time")
+		return HelperFailed
+	}
 }
 
 // ---- the helper -------------------------------------------------------------
@@ -557,7 +906,11 @@ func newID() uint32 {
 
 // helperDo: one request whose answer body must be EXACTLY budget bytes.
 func (s *Service) helperDo(op byte, payload []byte, budget int) (Result, []byte) {
-	res, body := s.helperDoUpTo(op, payload, budget)
+	return s.helperDoFor(op, payload, budget, s.answerWait(op))
+}
+
+func (s *Service) helperDoFor(op byte, payload []byte, budget int, wait time.Duration) (Result, []byte) {
+	res, body := s.helperDoUpToFor(op, payload, budget, wait)
 	if res == OK && len(body) != budget {
 		s.dropHelperNow("an answer of another length than asked")
 		return HelperFailed, nil
@@ -567,14 +920,26 @@ func (s *Service) helperDo(op byte, payload []byte, budget int) (Result, []byte)
 
 // helperDoUpTo: one request to the helper and its answer, the same rules: the
 // request read within the wait, an answer naming the id just sent, a known
-// result byte, at most budget body bytes, within the wait. Anything else ends
-// the helper. The body is copied, never read.
+// result byte, at most budget body bytes, within the answer's wait (slow for
+// what can wait on the disk, answerWait). Anything else ends the helper. The
+// body is copied, never read.
 func (s *Service) helperDoUpTo(op byte, payload []byte, budget int) (Result, []byte) {
-	s.hmu.Lock()
-	defer s.hmu.Unlock()
+	return s.helperDoUpToFor(op, payload, budget, s.answerWait(op))
+}
+
+// last (optional): one more look when the helper is there and free, right before
+// the request is written; not ok: nothing is written.
+func (s *Service) helperDoUpToFor(op byte, payload []byte, budget int, answer time.Duration, last ...func() Result) (Result, []byte) {
+	s.lockHelper(0)
+	defer s.unlockHelper()
 	h, res := s.ensureHelper()
 	if h == nil {
 		return res, nil
+	}
+	for _, look := range last {
+		if r := look(); r != OK {
+			return r, nil
+		}
 	}
 	id := newID()
 	req := append(binary.BigEndian.AppendUint32(nil, id), payload...)
@@ -609,8 +974,8 @@ func (s *Service) helperDoUpTo(op byte, payload []byte, budget int) (Result, []b
 	case <-h.dead:
 		s.dropHelper(h, "it ended")
 		return HelperFailed, nil
-	case <-time.After(s.wait()):
-		s.dropHelper(h, "no answer in time")
+	case <-time.After(answer):
+		s.dropSlowHelper(h)
 		return HelperFailed, nil
 	}
 }
@@ -622,7 +987,15 @@ func (s *Service) ensureHelper() (*fhelper, Result) {
 		s.mu.Unlock()
 		return h, OK
 	}
-	if s.starts >= 2 {
+	s.mu.Unlock()
+	// a new helper: only for the user this session's files are bound to (a
+	// helper runs as the user who was signed in when it started, and ends with
+	// that user's sign-out, so the start is where a change of user shows)
+	if r := s.sameUser(); r != OK {
+		return nil, r
+	}
+	s.mu.Lock()
+	if s.starts >= 2+min(s.slowEnds, MaxSlowRestarts) {
 		s.mu.Unlock()
 		return nil, HelperFailed
 	}
@@ -643,7 +1016,7 @@ func (s *Service) ensureHelper() (*fhelper, Result) {
 		for {
 			// one frame read ahead at most, into a channel nobody reads
 			// unasked: a flooding helper blocks itself, then is ended.
-			typ, p, err := readPipe(out, ListBudget+5)
+			typ, p, err := readPipe(out, maxAnswer)
 			if err != nil {
 				return
 			}
@@ -673,6 +1046,51 @@ func (s *Service) dropHelper(h *fhelper, why string) {
 	s.mu.Unlock()
 	s.logf("service: files helper ended: %s", why)
 	h.kill()
+}
+
+// dropSlowHelper: the helper did not answer within the answer's wait. It is
+// ended like any other, and its start is given back (MaxSlowRestarts).
+func (s *Service) dropSlowHelper(h *fhelper) {
+	s.mu.Lock()
+	if s.help == h {
+		s.slowEnds++
+		s.Counts.SlowEnds++
+	}
+	s.mu.Unlock()
+	s.dropHelper(h, "no answer in time")
+}
+
+// sameUser: OK while no user is bound yet, or the bound user is the one at the
+// console now. Another user refuses (session_ended), nobody refuses (no_user).
+// The first answer binds the session.
+func (s *Service) sameUser() Result {
+	if s.User == nil {
+		return OK
+	}
+	u, err := s.User()
+	if err != nil {
+		if errors.Is(err, ErrNoUser) {
+			return NoUser
+		}
+		return HelperFailed
+	}
+	if u == "" {
+		return NoUser
+	}
+	s.mu.Lock()
+	if s.user == "" {
+		s.user = u
+	}
+	other := s.user != u
+	if other {
+		s.Counts.OtherUser++
+		s.up, s.down = nil, nil
+	}
+	s.mu.Unlock()
+	if other {
+		return SessionEnded
+	}
+	return OK
 }
 
 func (s *Service) dropHelperNow(why string) {

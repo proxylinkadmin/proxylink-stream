@@ -1,0 +1,35 @@
+{
+    "about": "Every byte string the stream's grant key signs begins with exactly one of these; none is the beginning of another. `hex` is the same bytes.",
+    "labels": [
+        {
+            "name": "grant",
+            "first_bytes": "PLSG1\n",
+            "hex": "504c5347310a"
+        },
+        {
+            "name": "grant_input",
+            "first_bytes": "PLSG2\n",
+            "hex": "504c5347320a"
+        },
+        {
+            "name": "grant_support",
+            "first_bytes": "PLSS2\n",
+            "hex": "504c5353320a"
+        },
+        {
+            "name": "transfer",
+            "first_bytes": "proxylink-stream-transfer-v1\u0000",
+            "hex": "70726f78796c696e6b2d73747265616d2d7472616e736665722d763100"
+        },
+        {
+            "name": "commit",
+            "first_bytes": "proxylink-stream-commit-v1\u0000",
+            "hex": "70726f78796c696e6b2d73747265616d2d636f6d6d69742d763100"
+        },
+        {
+            "name": "clean",
+            "first_bytes": "proxylink-stream-clean-v1\u0000",
+            "hex": "70726f78796c696e6b2d73747265616d2d636c65616e2d763100"
+        }
+    ]
+}

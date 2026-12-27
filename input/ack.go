@@ -36,10 +36,12 @@ const (
 	ReasonNarrowed      = 4 // reserved: no longer sent (a renew with other rights ends the session)
 	ReasonServerRelease = 5 // ingest's release (the session is ending, or the page's heartbeat lapsed)
 	ReasonStopped       = 6 // the session stopped
+	ReasonScreenSize    = 7 // the screen changed size: held mouse buttons are let go
 )
 
 var reasonWords = map[byte]string{ReasonDesktopChange: "desktop_change", ReasonHeld30s: "held_30s",
-	ReasonGrantExpired: "grant_expired", ReasonNarrowed: "narrowed", ReasonServerRelease: "server_release", ReasonStopped: "stopped"}
+	ReasonGrantExpired: "grant_expired", ReasonNarrowed: "narrowed", ReasonServerRelease: "server_release", ReasonStopped: "stopped",
+	ReasonScreenSize: "screen_size"}
 
 // ReasonWord: the key log's word for a release reason.
 func ReasonWord(r byte) string {
@@ -86,13 +88,34 @@ func ParseAcks(b []byte) []Ack {
 
 // ClipText: the PC's clipboard text for one 'g' (PC -> ingest -> page):
 //
-//	seq(8) | units (UTF-16 BE) | tag(16)
+//	seq(8) | copyKey(8) | flags(1) | units (UTF-16 BE) | tag(16)
 //
-// tag = HMAC-SHA256(input key, "PLCB1" | session(16) | seq(8) | units)[:16].
+// tag = HMAC-SHA256(input key, "PLCB2" | session(16) | seq(8) | copyKey(8) | flags(1) | units)[:16]
 // The text goes onto the TECHNICIAN's clipboard and into their
 // own terminal, so the page shows it only when the tag checks: ingest and the
 // edge hold no input key and cannot make one (pastejacking).
-const clipLabel = "PLCB1"
+//
+// copyKey is the get's own CopyKey (0 for a plain get). ClipChanged in flags
+// is the PC's word that its clipboard sequence number changed after it applied
+// that key-down: the technician's Ctrl+C really copied.
+// Without ClipChanged, a get with a copy key carries NO units: the PC's older
+// clipboard is not sent on that path at all. The label is not the first
+// shape's "PLCB1", so a page that knows only that never takes this one.
+const clipLabel = "PLCB2"
+
+// ClipChanged: flags bit, the clipboard changed after the copy key went down.
+const ClipChanged = 1
+
+// ClipHeadLen: seq, copyKey and flags before the units.
+const ClipHeadLen = 8 + 8 + 1
+
+// ClipAnswer: one decoded ClipText.
+type ClipAnswer struct {
+	Seq, CopyKey uint64
+	Flags        byte
+	Units        []uint16
+	Tag          []byte
+}
 
 func clipTag(key []byte, session [16]byte, body []byte) []byte {
 	m := hmac.New(sha256.New, key)
@@ -102,33 +125,37 @@ func clipTag(key []byte, session [16]byte, body []byte) []byte {
 	return m.Sum(nil)[:TagPC]
 }
 
-func AppendClipText(key []byte, session [16]byte, seq uint64, units []uint16) []byte {
+func clipBody(seq, copyKey uint64, flags byte, units []uint16) []byte {
 	b := binary.BigEndian.AppendUint64(nil, seq)
+	b = binary.BigEndian.AppendUint64(b, copyKey)
+	b = append(b, flags)
 	for _, u := range units {
 		b = binary.BigEndian.AppendUint16(b, u)
 	}
+	return b
+}
+
+func AppendClipText(key []byte, session [16]byte, seq, copyKey uint64, flags byte, units []uint16) []byte {
+	b := clipBody(seq, copyKey, flags, units)
 	return append(b, clipTag(key, session, b)...)
 }
 
 // ParseClipText: ingest's reading (the shape only; it cannot check the tag).
-func ParseClipText(b []byte) (seq uint64, units []uint16, tag []byte, ok bool) {
-	if len(b) < 8+TagPC || (len(b)-8-TagPC)%2 != 0 || (len(b)-8-TagPC)/2 > MaxClipUnits {
-		return 0, nil, nil, false
+func ParseClipText(b []byte) (ClipAnswer, bool) {
+	n := len(b) - ClipHeadLen - TagPC
+	if n < 0 || n%2 != 0 || n/2 > MaxClipUnits || b[16]&^ClipChanged != 0 {
+		return ClipAnswer{}, false
 	}
-	body := b[:len(b)-TagPC]
-	u := make([]uint16, (len(body)-8)/2)
-	for i := range u {
-		u[i] = binary.BigEndian.Uint16(body[8+2*i:])
+	a := ClipAnswer{Seq: binary.BigEndian.Uint64(b), CopyKey: binary.BigEndian.Uint64(b[8:]), Flags: b[16],
+		Units: make([]uint16, n/2), Tag: b[len(b)-TagPC:]}
+	for i := range a.Units {
+		a.Units[i] = binary.BigEndian.Uint16(b[ClipHeadLen+2*i:])
 	}
-	return binary.BigEndian.Uint64(b), u, b[len(b)-TagPC:], true
+	return a, true
 }
 
 // CheckClipText: the page's check (the page does it in JavaScript; this Go
 // copy is the tests').
-func CheckClipText(key []byte, session [16]byte, seq uint64, units []uint16, tag []byte) bool {
-	b := binary.BigEndian.AppendUint64(nil, seq)
-	for _, u := range units {
-		b = binary.BigEndian.AppendUint16(b, u)
-	}
-	return len(tag) == TagPC && hmac.Equal(tag, clipTag(key, session, b))
+func CheckClipText(key []byte, session [16]byte, a ClipAnswer) bool {
+	return len(a.Tag) == TagPC && hmac.Equal(a.Tag, clipTag(key, session, clipBody(a.Seq, a.CopyKey, a.Flags, a.Units)))
 }

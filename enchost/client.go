@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/proxylinkadmin/proxylink-stream/doing"
 	"github.com/proxylinkadmin/proxylink-stream/media"
 )
 
@@ -39,7 +40,9 @@ type Config struct {
 	// fails (Microsoft's software H.264 encoder: synchronous, no threads of
 	// its own, 0 crashes in every run so far).
 	Fallback func(media.EncoderConfig) (media.Encoder, error)
-	Logf     func(string, ...any)
+	// FallbackDoing: the call Fallback is in while it has not returned (package doing); nil = unknown.
+	FallbackDoing doing.Func
+	Logf          func(string, ...any)
 	// Breaker is shared by every session of one worker; nil = none.
 	Breaker *Breaker
 
@@ -187,6 +190,8 @@ type Client struct {
 	cfg  media.EncoderConfig
 	c    Config
 	name string
+	at   doing.Mark           // what the thread that calls New, Encode or Close waits for, where no encoder says
+	say  func(string, ...any) // c.Logf on that thread; the goroutines use c.Logf itself
 
 	// the child, while it encodes
 	proc    Proc
@@ -234,6 +239,9 @@ func New(cfg media.EncoderConfig, c Config) (*Client, error) {
 		return nil, errors.New("enchost: no fallback encoder")
 	}
 	x := &Client{cfg: cfg, c: c}
+	x.say = x.at.Log(c.Logf)
+	opening.Store(x)
+	defer opening.CompareAndSwap(x, nil)
 	x.curBps.Store(int64(cfg.BitrateBps))
 	if !c.Breaker.Open() {
 		if err := x.toSoftware("the encoder host failed too often in this worker's life"); err != nil {
@@ -243,7 +251,7 @@ func New(cfg media.EncoderConfig, c Config) (*Client, error) {
 	}
 	if err := x.start(); err != nil {
 		if c.Breaker.Fail() {
-			c.Logf("encoder host: %d failures in this worker's life; software only until the worker restarts", c.Breaker.limit())
+			x.say("encoder host: %d failures in this worker's life; software only until the worker restarts", c.Breaker.limit())
 		}
 		if err := x.toSoftware(err.Error()); err != nil {
 			return nil, err
@@ -254,6 +262,7 @@ func New(cfg media.EncoderConfig, c Config) (*Client, error) {
 
 func (x *Client) start() error {
 	t0 := time.Now()
+	x.at.Set("encoder host: starting the child")
 	p, err := x.c.Spawn()
 	if err != nil {
 		return fmt.Errorf("start: %w", err)
@@ -272,6 +281,7 @@ func (x *Client) start() error {
 		return fmt.Errorf("options: %w", err)
 	}
 	ob, _ := json.Marshal(Open{Cfg: x.cfg, Opt: opt})
+	x.at.Set("encoder host: waiting for the child to open its encoder")
 	r, err := x.ask(msg(MsgOpen, ob), x.c.OpenTimeout, MsgOpened)
 	if err != nil {
 		x.kill("open: " + err.Error())
@@ -295,7 +305,7 @@ func (x *Client) start() error {
 	x.st.InChild, x.st.Pid, x.st.ChildName = true, p.Pid(), x.name
 	x.st.OpenMs = time.Since(t0).Milliseconds()
 	x.mu.Unlock()
-	x.c.Logf("encoder host: pid %d encodes (%s), opened in %d ms", p.Pid(), x.name, time.Since(t0).Milliseconds())
+	x.say("encoder host: pid %d encodes (%s), opened in %d ms", p.Pid(), x.name, time.Since(t0).Milliseconds())
 	return nil
 }
 
@@ -466,7 +476,8 @@ func (x *Client) toSoftware(why string) error {
 	x.mu.Lock()
 	x.st.FellBack, x.st.FellBackWhy = true, trimText(why)
 	x.mu.Unlock()
-	x.c.Logf("encoder host: %s; this session goes on with the software encoder in the worker", why)
+	x.say("encoder host: %s; this session goes on with the software encoder in the worker", why)
+	x.at.Set("opening the software encoder")
 	s, err := x.c.Fallback(cfg)
 	if err != nil {
 		return fmt.Errorf("enchost: the child failed (%s) and so did the fallback: %w", why, err)
@@ -481,6 +492,28 @@ func (x *Client) software() media.Encoder {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	return x.soft
+}
+
+// Doing: what the calling thread is in (package doing): the software encoder in the worker once it took
+// over, and also while it is being opened; before that the child's start and its first answer. While the
+// child encodes there is no word: every wait for its picture has its own limit.
+func (x *Client) Doing() (string, time.Time) {
+	soft := x.c.FallbackDoing
+	if s := x.software(); s != nil {
+		soft = func() (string, time.Time) { return doing.Of(s) }
+	}
+	return doing.Latest(x.at.Get, soft)()
+}
+
+// opening: the client New has not returned yet.
+var opening atomic.Pointer[Client]
+
+// Doing: Client.Doing for the client that New has not returned yet, "" when there is none.
+func Doing() (string, time.Time) {
+	if x := opening.Load(); x != nil {
+		return x.Doing()
+	}
+	return "", time.Time{}
 }
 
 func (x *Client) Codec() media.Codec {
@@ -549,7 +582,7 @@ func (x *Client) Encode(f *media.Frame) (*media.EncodedFrame, error) {
 	if err != nil {
 		x.kill("frame: " + err.Error())
 		if x.c.Breaker.Fail() {
-			x.c.Logf("encoder host: %d failures in this worker's life; software only until the worker restarts", x.c.Breaker.limit())
+			x.say("encoder host: %d failures in this worker's life; software only until the worker restarts", x.c.Breaker.limit())
 		}
 		if err := x.toSoftware("frame " + fmt.Sprint(x.seq) + ": " + err.Error()); err != nil {
 			return nil, err

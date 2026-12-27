@@ -26,7 +26,7 @@ import (
 	"github.com/proxylinkadmin/proxylink-stream/keyfield"
 )
 
-// Limit: how long the input loop waits for an answer (keylog-rules-report, PC requirement 2).
+// Limit: how long the input loop waits for an answer.
 const Limit = 20 * time.Millisecond
 
 // Reader: one look at the focused element, on the probe's own OS thread. It returns NotKnown on

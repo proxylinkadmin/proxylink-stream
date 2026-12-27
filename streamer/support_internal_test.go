@@ -1,0 +1,341 @@
+// Copyright (C) 2026 Filippos Iliadis (ProxyLink)
+// SPDX-License-Identifier: GPL-3.0-only
+
+package streamer
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/proxylinkadmin/proxylink-stream/grant"
+	"github.com/proxylinkadmin/proxylink-stream/input"
+	"github.com/proxylinkadmin/proxylink-stream/media"
+	"github.com/proxylinkadmin/proxylink-stream/pcctl"
+	"github.com/proxylinkadmin/proxylink-stream/plsg"
+	"github.com/proxylinkadmin/proxylink-stream/screens"
+	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
+	"github.com/proxylinkadmin/proxylink-stream/xfer"
+)
+
+func supportConfig(console func() uint32) Config {
+	return Config{Server: netip.MustParseAddrPort("10.100.0.1:47901"), Device: "s157", Priv: ed25519.NewKeyFromSeed(make([]byte, 32)),
+		RelayPub: make([]byte, 32), GrantPub: make([]byte, 32),
+		Support: &Support{ID: 157, Session: 1, Console: console, Redial: func() time.Duration { return time.Millisecond }, Link: func(byte) error { return nil }}}
+}
+
+// Every row of the app's fixture, as the WORKER meets it (its one door for grants).
+func TestSupportWorkerTakesTheFixtureRowByRow(t *testing.T) {
+	type row struct {
+		Name, Why, Text, Signature string
+		After                      *string
+	}
+	var f struct {
+		GrantPublic   string `json:"grant_public"`
+		Session       string
+		PCPublic      string `json:"pc_public"`
+		BoxPrivate    string `json:"box_private"`
+		InputKey      string `json:"input_key"`
+		Accepted      []row
+		Refused       []row
+		RefusedShapes []row `json:"refused_shapes"`
+	}
+	b, err := os.ReadFile("../plss/testdata/plss-grants.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	unhex := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	box, err := ecdh.X25519().NewPrivateKey(unhex(f.BoxPrivate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, _ := plsg.ParseSessionID(f.Session)
+	// only the public half of the fixture's key is known: the worker's key is public there too
+	priv := append(make([]byte, 32), unhex(f.PCPublic)...)
+	verify := func(r row) (*Agent, checked, error) {
+		a := &Agent{cfg: supportConfig(func() uint32 { return 1 })}
+		a.cfg.Priv, a.cfg.GrantPub = priv, unhex(f.GrantPublic)
+		pd := &pending{start: pcctl.Start{Session: sid}, at: time.Now(), box: box, boxP: [32]byte(box.PublicKey().Bytes())}
+		for _, l := range strings.Split(r.Text, "\n") {
+			if v, ok := strings.CutPrefix(l, "nonce="); ok {
+				copy(pd.nonce[:], unhex(v))
+			}
+		}
+		want := grant.Start
+		if r.After != nil {
+			want = grant.Renew
+		}
+		g, err := a.verify(pd, append([]byte(r.Text), unhex(r.Signature)...), want, 0)
+		return a, g, err
+	}
+	for _, r := range f.Accepted {
+		a, g, err := verify(r)
+		if err != nil || g.Rights != grant.View|grant.Input || a.link.now() != 0 {
+			t.Fatalf("%s: %v rights %v link %x", r.Name, err, g.Rights, a.link.now())
+		}
+		if r.After == nil {
+			if k, err := g.open(box); err != nil || hex.EncodeToString(k) != f.InputKey {
+				t.Fatalf("the input key: %v", err)
+			}
+		}
+	}
+	rows := append(f.Refused, f.RefusedShapes...)
+	if len(rows) < 11 {
+		t.Fatal("the fixture is empty")
+	}
+	for _, r := range rows {
+		if a, _, err := verify(r); err == nil || a.link.now() != svcpipe.LinkRefused {
+			t.Errorf("%s: err %v, link %x", r.Name, err, a.link.now())
+		}
+	}
+}
+
+// countInj counts every call that would reach Windows.
+type countInj struct {
+	recInj
+	n atomic.Int32
+}
+
+func (r *countInj) add() error                                  { r.n.Add(1); return nil }
+func (r *countInj) count() int                                  { return int(r.n.Load()) }
+func (r *countInj) Approve(string) error                        { return r.add() }
+func (r *countInj) Key(uint16, bool, bool) error                { return r.add() }
+func (r *countInj) Text([]uint16) error                         { return r.add() }
+func (r *countInj) Move(int32, int32) error                     { return r.add() }
+func (r *countInj) Button(byte, bool, bool, int32, int32) error { return r.add() }
+func (r *countInj) Wheel(int16, int16, int32, int32) error      { return r.add() }
+
+type namedSource struct {
+	n      int
+	during func() // runs while a picture is being taken
+	closed bool
+	empty  bool
+}
+
+func (*namedSource) Name() string     { return "test" }
+func (*namedSource) Size() (int, int) { return 64, 64 }
+func (s *namedSource) Next(time.Duration) (*media.Frame, error) {
+	s.n++
+	if s.during != nil {
+		s.during()
+	}
+	if s.empty {
+		return nil, nil // nothing new: the last picture would be sent again
+	}
+	return &media.Frame{W: 64, H: 64}, nil
+}
+func (s *namedSource) Close() error         { s.closed = true; return nil }
+func (*namedSource) CaptureDesktop() string { return "Winlogon" }
+
+type screensSource struct{ namedSource }
+
+func (*screensSource) Screen() screens.View { return screens.View{} }
+func (*screensSource) Want(uint8, uint32)   {}
+
+type noFiles struct{}
+
+func (noFiles) Ask(byte, []byte) (r xfer.Result, b []byte) { return }
+
+// The console is asked for before every input and around every picture. Nothing told the worker that it
+// moved: the answer is simply another one at the next call.
+func TestSupportInputAndPictureStopTheMomentTheConsoleMoves(t *testing.T) {
+	var console atomic.Uint32
+	console.Store(1)
+	rec := &countInj{}
+	src := &namedSource{}
+	c := supportConfig(console.Load)
+	c.NewInjector = func() (input.Injector, error) { return rec, nil }
+	c.NewSource = func() (FrameSource, error) { return src, nil }
+	a, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inj, _ := a.cfg.NewInjector()
+	every := map[string]func() error{
+		"approve": func() error { return inj.Approve("Default") },
+		"key":     func() error { return inj.Key(30, false, true) },
+		"key up":  func() error { return inj.Key(30, false, false) },
+		"text":    func() error { return inj.Text([]uint16{65}) },
+		"move":    func() error { return inj.Move(1, 1) },
+		"button":  func() error { return inj.Button(0, true, true, 1, 1) },
+		"wheel":   func() error { return inj.Wheel(1, 0, 1, 1) },
+	}
+	for name, f := range every {
+		console.Store(1)
+		if err := f(); err != nil {
+			t.Fatalf("%s in the pinned session: %v", name, err)
+		}
+		n := rec.count()
+		console.Store(2) // one call later
+		if err := f(); !errors.Is(err, ErrConsoleMoved) || rec.count() != n {
+			t.Errorf("%s after the console moved: %v, %d calls reached Windows", name, err, rec.count()-n)
+		}
+	}
+	if d := inj.Desktop(); d != "" {
+		t.Errorf("the desktop of another session: %q", d)
+	}
+	console.Store(1)
+	s, err := a.cfg.NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := s.Next(0); f == nil || err != nil {
+		t.Fatal("no picture in the pinned session")
+	}
+	if d, ok := s.(desktopNamer); !ok || d.CaptureDesktop() != "Winlogon" {
+		t.Error("the real source's desktop is not passed on")
+	}
+	console.Store(2)
+	if f, err := s.Next(0); f != nil || !errors.Is(err, ErrConsoleMoved) || src.n != 1 {
+		t.Errorf("a picture after the console moved: %v %v", f, err)
+	}
+	if _, err := a.cfg.NewSource(); !errors.Is(err, ErrConsoleMoved) {
+		t.Errorf("a capture opened in another session: %v", err)
+	}
+	console.Store(0xFFFFFFFF)
+	if inj.Key(30, false, true) == nil {
+		t.Error("input while no session has the console")
+	}
+}
+
+// The console moves WHILE a picture is taken: it may already be the other session's, so it goes nowhere.
+func TestSupportPictureTakenWhileTheConsoleMovesIsThrownAway(t *testing.T) {
+	for _, empty := range []bool{false, true} {
+		var console atomic.Uint32
+		console.Store(1)
+		src := &namedSource{empty: empty}
+		c := supportConfig(console.Load)
+		c.NewSource = func() (FrameSource, error) { return src, nil }
+		a, err := New(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := a.cfg.NewSource()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Next(0); err != nil {
+			t.Fatal(err)
+		}
+		src.during = func() { console.Store(2) }
+		if f, err := s.Next(0); f != nil || !errors.Is(err, ErrConsoleMoved) || src.n != 2 {
+			t.Errorf("nothing new %v: picture %v, %v after %d captures", empty, f != nil, err, src.n)
+		}
+	}
+}
+
+// The same through the session's own input loop.
+func TestSupportInputLoopRefusesWithNoNotification(t *testing.T) {
+	var console atomic.Uint32
+	console.Store(1)
+	r := newLoopRig(t)
+	c := supportConfig(console.Load)
+	c.NewInjector = r.x.a.cfg.NewInjector
+	if err := c.setSupport(); err != nil {
+		t.Fatal(err)
+	}
+	r.x.a.cfg = c
+	go r.x.inputLoop(1920, 1080, r.done)
+	r.x.inputCh <- r.keyDown(0)
+	wait := func(what string, f func() bool) {
+		t.Helper()
+		for i := 0; !f(); i++ {
+			if i > 200 {
+				t.Fatalf("%s: %v", what, r.results())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	wait("the first key", func() bool { return r.results()[input.Applied] == 1 })
+	n := r.inj.Downs()
+	console.Store(2)
+	r.x.inputCh <- r.keyDown(1)
+	wait("the second key's answer", func() bool { m := r.results(); return len(m) == 2 && m[input.Applied] == 1 })
+	if got := r.inj.Downs(); got != n {
+		t.Fatalf("%d calls reached Windows after the console moved", got-n)
+	}
+	r.x.cancel(nil)
+	<-r.done
+}
+
+// Whatever the caller set: no files, no clipboard proof, no list of screens, and never beside Product.
+func TestSupportTakesAwayWhatItNeverHas(t *testing.T) {
+	c := supportConfig(func() uint32 { return 1 })
+	c.ClipSeq = func() uint32 { return 7 }
+	c.OnSession = func(bool) error { return errors.New("a store") }
+	c.FilesDesktop = func() string { return "Default" }
+	c.Files = noFiles{}
+	c.NewSource = func() (FrameSource, error) { return &screensSource{}, nil }
+	c.NoticeOptional = true
+	a, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.cfg.Files != nil || a.cfg.ClipSeq != nil || a.cfg.OnSession != nil || a.cfg.FilesDesktop != nil || a.cfg.NoticeOptional {
+		t.Fatal("something of a managed PC is left")
+	}
+	src, _ := a.cfg.NewSource()
+	if _, is := src.(ScreenSource); is {
+		t.Fatal("a support session would list its screens")
+	}
+	c.Product = &Product{Tunnel: 157}
+	if _, err := New(c); err == nil {
+		t.Fatal("managed and support in one worker")
+	}
+	c.Product, c.Device = nil, "t157"
+	if _, err := New(c); err == nil {
+		t.Fatal("a tunnel's device id")
+	}
+}
+
+// The link word: said when it changed, said again when it was not heard, the newest only.
+func TestLinkWordIsSaidUntilHeard(t *testing.T) {
+	l := linkState{poke: make(chan struct{}, 1)}
+	heard := make(chan byte, 8)
+	var fails atomic.Int32
+	fails.Store(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l.set(svcpipe.LinkUp, true)
+	go l.run(ctx, func(w byte) error {
+		if fails.Add(-1) >= 0 {
+			return errors.New("busy")
+		}
+		heard <- w
+		return nil
+	})
+	next := func() byte {
+		select {
+		case w := <-heard:
+			return w
+		case <-time.After(5 * time.Second):
+			t.Fatal("not said")
+			return 0
+		}
+	}
+	if w := next(); w != svcpipe.LinkUp {
+		t.Fatalf("%x", w)
+	}
+	l.set(svcpipe.LinkUp, false)
+	if w := next(); w != 0 {
+		t.Fatalf("%x", w)
+	}
+}

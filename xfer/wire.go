@@ -50,6 +50,29 @@ const (
 	ExistsUnderAnotherName
 	UploadPlace
 	ExplorerFile
+	// folders. Appended at the END:
+	// the list is numbered and an existing number never moves.
+	NotAFolder    // a file is in the way of the folder to make
+	FolderIsALink // a junction or a symbolic link (a name surrogate) is: never written through
+	PathTooLong   // the resolved path would pass 247 (a folder) or 259 (a file) UTF-16 units
+	FolderLeft    // a folder WE made landed where it may not and could not be removed (not empty): it stays
+	// the hold after a secure desktop has its OWN
+	// word (it was locked), so the page can say the one true thing: a click
+	// the PC applies ends it. A write is not started; the batch pauses.
+	// ONLY together with the deploy order of the folder words: an ingest
+	// that does not know this number reads it as a malformed answer.
+	WaitingForClick
+	// Files parity. the ProxyLink server, the page and
+	// ingest know them BEFORE a PC release that says one is on any list:
+	// InUse also replaces Denied on today's uploads and downloads.
+	NotAsListed     // 40: the item is not the one that was listed; nothing was done
+	InUse           // 41: another program has the file open; nothing was done
+	FolderNotEmpty  // 42: a permanent delete, or a first-step one, of a folder that is not empty; nothing was done
+	NoRecycleBin    // 43: the bin is off or missing, or Windows asked and was stopped; nothing was done
+	DeletedNotInBin // 44: a delete to the bin: the item is GONE and is not in the bin
+	// what trials of the bin on Windows 11 added
+	TooBigForBin        // 45: a delete to the bin: as large as the bin's limit or larger; Windows was not asked, nothing was done
+	FolderPartlyDeleted // 46: RESERVED: a full folder was stopped on its way to the bin; some of what was in it is gone
 	resultCount
 )
 
@@ -58,7 +81,11 @@ var resultWords = [...]string{"ok", "no_right", "expired", "bad_auth", "not_this
 	"disk_full", "differs", "removed_by_security_software", "not_found", "denied", "size_changed", "helper_failed",
 	"too_big", "bad_order", "not_active", "aborted", "locked_too_long", "session_ended", "bad_mac", "bad_frame",
 	"list_capped", "revoked", "exists_under_another_name",
-	"upload_place", "explorer_file"}
+	"upload_place", "explorer_file",
+	"not_a_folder", "folder_is_a_link", "path_too_long_for_windows", "folder_made_not_removed",
+	"waiting_for_click",
+	"not_as_listed", "in_use", "folder_not_empty", "no_recycle_bin", "deleted_not_in_bin",
+	"too_big_for_bin", "folder_partly_deleted"}
 
 func (r Result) String() string {
 	if int(r) < len(resultWords) {
@@ -83,12 +110,16 @@ const (
 	// SERVICE enforces it, the helper's own cap of MaxEntries is a courtesy).
 	ListBudget = 512 * 1024
 	MaxEntries = 2000
+	// listHead: what stands before the helper's listing on its pipe: the serial number
+	// of the volume (4), for the service, which takes it off (Service.list).
+	listHead  = 4
+	maxAnswer = 5 + listHead + ListBudget
 )
 
 var ErrPipe = errors.New("xfer: bad pipe frame")
 
 func writePipe(w io.Writer, typ byte, p []byte) error {
-	if len(p) > MaxPipe && typ != TAnswer || len(p) > ListBudget+5 {
+	if len(p) > MaxPipe && typ != TAnswer || len(p) > maxAnswer {
 		return ErrPipe
 	}
 	b := make([]byte, 5, 5+len(p))
@@ -116,6 +147,8 @@ func readPipe(r io.Reader, max int) (byte, []byte, error) {
 // Pipe request types. worker -> service, each payload id(4) | ...:
 //
 //	'T' signed transfer                      -> result
+//	'M' held(4, ms) signed transfer          -> result (a make-folder, with how long the worker held it)
+//	'X' held(4, ms) signed transfer          -> result (a rename or a delete: answered OUT OF ORDER, by its id)
 //	'W' transfer(8) offset(8) data           -> result (upload block written)
 //	'C' signed commit                        -> result
 //	'R' transfer(8) offset(8) n(4)           -> result | exactly the bytes (download)
@@ -126,14 +159,20 @@ func readPipe(r io.Reader, max int) (byte, []byte, error) {
 //
 // service -> helper, each payload id(4) | ...:
 //
-//	'O' folder(2+) name(2+) size(8) offset(8) replace(1)   open an upload
+//	'O' folder(2+) name(2+) size(8) offset(8) replace(1) base(2+)   open an upload (base: "" = none)
+//	'M' folder(2+) name(2+) base(2+)                        make one folder level (Dir 3)
 //	'W' offset(8) data                                      write
 //	'F' sha256(32) replace(1)                               finish: re-open, hash, rename
 //	'X' direction(1) mode(1)                                abort (closes; mode 1 deletes an upload's part)
 //	'D' folder(2+) name(2+) size(8)                         open a download
 //	'R' offset(8) n(4)                                      read
-//	'L' folder(2+)                                          list
+//	'L' folder(2+)                                          list -> volume(4) and the listing
 //	'K' folder(2+) name(2+)                                 delete one old part
+//
+// service -> the one-shot process of a rename or a delete (act.go), id(4) | ...:
+//
+//	'Z' direction(1) flags(1) kind(1) size(8) written(8) id(8) listed(4) new(2+) folder(2+) name(2+)
+//	    listed: the volume the folder was on when this session listed it, 0: it was not
 //
 // every answer: 'a' id(4) | result(1) | body
 const (
@@ -145,6 +184,8 @@ const (
 	TAbort    = 'A'
 	TList     = 'L'
 	TClean    = 'K'
+	TMkdir    = 'M'
+	TAct      = 'X'
 	TAnswer   = 'a'
 
 	HOpen     = 'O'
@@ -155,6 +196,8 @@ const (
 	HRead     = 'R'
 	HList     = 'L'
 	HClean    = 'K'
+	HMkdir    = 'M'
+	HAct      = 'Z'
 
 	AbortDelete byte = 1
 	AbortKeep   byte = 2

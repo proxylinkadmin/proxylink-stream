@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/proxylinkadmin/proxylink-stream/doing"
 	"github.com/proxylinkadmin/proxylink-stream/media"
 	"github.com/proxylinkadmin/proxylink-stream/tools/vtblcheck/winabi"
 )
@@ -51,6 +52,16 @@ const (
 )
 
 func hrIs(r uintptr, code uint32) bool { return uint32(r) == code }
+
+// mfDoing: the call Media Foundation's one thread (platform, below) is about to make. One for the
+// process, like the thread: an encoder that waits for it sees what holds the thread, whoever's it is.
+var mfDoing doing.Mark
+
+// Doing: package doing. No lock, never waits.
+func (e *Encoder) Doing() (string, time.Time) { return Doing() }
+
+// Doing: the same for an encoder that New has not returned yet.
+func Doing() (string, time.Time) { return mfDoing.Get() }
 
 // ---------------------------------------------------------------- transform
 
@@ -99,6 +110,7 @@ func (m *mft) msg(id uintptr) error {
 	if m.t == nil {
 		return errors.New("no transform")
 	}
+	mfDoing.Set(fmt.Sprintf("mf ProcessMessage %#x", id))
 	return m.t.Do(winabi.IMFTransform_ProcessMessage, id, 0)
 }
 
@@ -111,6 +123,7 @@ func (m *mft) endStreaming() error { return m.msg(winabi.MFT_MESSAGE_NOTIFY_END_
 
 func (m *mft) nextEvent() (typ, status uint32, ok bool, err error) {
 	var ev *winabi.Obj
+	mfDoing.Set("mf GetEvent")
 	r := m.events.Call(winabi.IMFMediaEventGenerator_GetEvent, winabi.MF_EVENT_FLAG_NO_WAIT, uintptr(unsafe.Pointer(&ev)))
 	if hrIs(r, winabi.MF_E_NO_EVENTS_AVAILABLE) {
 		return 0, 0, false, nil
@@ -145,6 +158,7 @@ func (m *mft) shutdown() error {
 		return nil
 	}
 	defer winabi.Release(&sd)
+	mfDoing.Set("mf Shutdown")
 	r := sd.Call(winabi.IMFShutdown_Shutdown)
 	if hrIs(r, winabi.MF_E_SHUTDOWN) {
 		return nil // already shut down
@@ -153,6 +167,7 @@ func (m *mft) shutdown() error {
 }
 
 func (m *mft) release() {
+	mfDoing.Set("mf release of the transform")
 	winabi.Release(&m.events)
 	winabi.Release(&m.codec)
 	winabi.Release(&m.t)
@@ -164,6 +179,7 @@ func (m *mft) shutdownObject() error {
 	if m.act == nil {
 		return nil
 	}
+	mfDoing.Set("mf ShutdownObject")
 	return m.act.Do(winabi.IMFActivate_ShutdownObject)
 }
 
@@ -177,6 +193,7 @@ func (m *mft) setProp(st *Stats, name string, id *winabi.GUID, vt uint16, val ui
 		err = errors.New("the transform has no ICodecAPI")
 	} else {
 		v := winabi.VARIANT{Vt: vt, Val: val}
+		mfDoing.Set("mf ICodecAPI SetValue " + name)
 		r := m.codec.Call(winabi.ICodecAPI_SetValue, uintptr(unsafe.Pointer(id)), uintptr(unsafe.Pointer(&v)))
 		s.Tried, s.HRESULT = true, uint32(r)
 		err = winabi.Check(r)
@@ -232,6 +249,7 @@ func (m *mft) configure(cfg media.EncoderConfig, opt Options, st *Stats) error {
 
 	// Attributes: is it event-driven, and unlock it if so.
 	var attrs *winabi.Obj
+	mfDoing.Set("mf GetAttributes")
 	if m.t.Do(winabi.IMFTransform_GetAttributes, uintptr(unsafe.Pointer(&attrs))) == nil && attrs != nil {
 		var v uint32
 		if attrs.Do(winabi.IMFAttributes_GetUINT32, uintptr(unsafe.Pointer(&winabi.MF_TRANSFORM_ASYNC)), uintptr(unsafe.Pointer(&v))) == nil && v != 0 {
@@ -250,6 +268,7 @@ func (m *mft) configure(cfg media.EncoderConfig, opt Options, st *Stats) error {
 		st.LastError = "hardware transform does not say it is asynchronous; driven synchronously"
 	}
 
+	mfDoing.Set("mf QueryInterface ICodecAPI")
 	m.codec, _ = m.t.QueryInterface(&winabi.IID_ICodecAPI)
 	// Refusals here are recorded, not fatal: encoders differ in what they offer.
 	switch opt.RateMode {
@@ -298,6 +317,7 @@ func (m *mft) configure(cfg media.EncoderConfig, opt Options, st *Stats) error {
 		ir.Value = opt.IntraRefreshValue
 		if m.codec != nil {
 			// IsSupported answers S_OK for yes.
+			mfDoing.Set("mf ICodecAPI IsSupported")
 			ir.Supported = m.codec.Call(winabi.ICodecAPI_IsSupported, uintptr(unsafe.Pointer(&winabi.CODECAPI_AVEncVideoGradualIntraRefresh))) == winabi.S_OK
 		}
 		err := m.setProp(st, "AVEncVideoGradualIntraRefresh", &winabi.CODECAPI_AVEncVideoGradualIntraRefresh, winabi.VT_UI4, uint64(ir.Value))
@@ -307,6 +327,7 @@ func (m *mft) configure(cfg media.EncoderConfig, opt Options, st *Stats) error {
 		}
 	}
 
+	mfDoing.Set("mf MFCreateMediaType")
 	out, err := newMediaType()
 	if err != nil {
 		return err
@@ -321,6 +342,7 @@ func (m *mft) configure(cfg media.EncoderConfig, opt Options, st *Stats) error {
 	// Baseline. Whether an encoder's "Base" stream also sets the constrained
 	// flag browsers ask for in SDP is read from the SPS by the test tools, not here.
 	setU32(out, &winabi.MF_MT_MPEG2_PROFILE, winabi.EAVEncH264VProfile_Base)
+	mfDoing.Set("mf SetOutputType")
 	if err := m.t.Do(winabi.IMFTransform_SetOutputType, 0, uintptr(unsafe.Pointer(out)), 0); err != nil {
 		return fmt.Errorf("SetOutputType(H264 baseline %dx%d@%d): %w", cfg.W, cfg.H, cfg.FPS, err)
 	}
@@ -332,11 +354,13 @@ func (m *mft) configure(cfg media.EncoderConfig, opt Options, st *Stats) error {
 	if err := videoType(in, &winabi.MFVideoFormat_NV12, cfg); err != nil {
 		return fmt.Errorf("input type: %w", err)
 	}
+	mfDoing.Set("mf SetInputType")
 	if err := m.t.Do(winabi.IMFTransform_SetInputType, 0, uintptr(unsafe.Pointer(in)), 0); err != nil {
 		return fmt.Errorf("SetInputType(NV12): %w", err)
 	}
 
 	var si winabi.MFT_OUTPUT_STREAM_INFO
+	mfDoing.Set("mf GetOutputStreamInfo")
 	if err := m.t.Do(winabi.IMFTransform_GetOutputStreamInfo, 0, uintptr(unsafe.Pointer(&si))); err != nil {
 		return fmt.Errorf("GetOutputStreamInfo: %w", err)
 	}
@@ -351,10 +375,12 @@ func (m *mft) configure(cfg media.EncoderConfig, opt Options, st *Stats) error {
 		}
 	}
 	m.loadSeqHeader()
+	mfDoing.Set("mf begin streaming")
 	if err := m.t.Do(winabi.IMFTransform_ProcessMessage, winabi.MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0); err != nil {
 		return fmt.Errorf("begin streaming: %w", err)
 	}
 	m.streaming = true
+	mfDoing.Set("mf start of stream")
 	if err := m.t.Do(winabi.IMFTransform_ProcessMessage, winabi.MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0); err != nil {
 		return fmt.Errorf("start of stream: %w", err)
 	}
@@ -391,6 +417,7 @@ func (m *mft) loadSeqHeader() {
 	}
 	m.seqTries++
 	var ty *winabi.Obj
+	mfDoing.Set("mf GetOutputCurrentType")
 	if m.t.Do(winabi.IMFTransform_GetOutputCurrentType, 0, uintptr(unsafe.Pointer(&ty))) != nil || ty == nil {
 		return
 	}
@@ -509,6 +536,7 @@ func (m *mft) pull(retry bool) (got bool, err error) {
 			ob.PSample = unsafe.Pointer(s)
 		}
 		var status uint32
+		mfDoing.Set("mf ProcessOutput")
 		r := m.t.Call(winabi.IMFTransform_ProcessOutput, 0, 1, uintptr(unsafe.Pointer(&ob)), uintptr(unsafe.Pointer(&status)))
 		if ob.PEvents != nil {
 			ev := (*winabi.Obj)(ob.PEvents)
@@ -560,6 +588,7 @@ func (m *mft) pull(retry bool) (got bool, err error) {
 func (m *mft) pump() error {
 	for {
 		var ev *winabi.Obj
+		mfDoing.Set("mf GetEvent")
 		r := m.events.Call(winabi.IMFMediaEventGenerator_GetEvent, winabi.MF_EVENT_FLAG_NO_WAIT, uintptr(unsafe.Pointer(&ev)))
 		if hrIs(r, winabi.MF_E_NO_EVENTS_AVAILABLE) {
 			return nil
@@ -607,6 +636,7 @@ func (m *mft) encode(f *media.Frame, pts, dur int64) (took bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	mfDoing.Set("mf ProcessInput")
 	r := m.t.Call(winabi.IMFTransform_ProcessInput, 0, uintptr(unsafe.Pointer(s)), 0)
 	if !m.async && hrIs(r, winabi.MF_E_NOTACCEPTING) {
 		// Full: take what it has, then offer the picture once more.
@@ -620,6 +650,7 @@ func (m *mft) encode(f *media.Frame, pts, dur int64) (took bool, err error) {
 				break
 			}
 		}
+		mfDoing.Set("mf ProcessInput")
 		r = m.t.Call(winabi.IMFTransform_ProcessInput, 0, uintptr(unsafe.Pointer(s)), 0)
 	}
 	winabi.Release(&s)
@@ -676,6 +707,7 @@ func openTransform(hw bool, cfg media.EncoderConfig, opt Options, st *Stats) (*m
 	out := winabi.MFT_REGISTER_TYPE_INFO{GuidMajorType: winabi.MFMediaType_Video, GuidSubtype: winabi.MFVideoFormat_H264}
 	var list *[1024]*winabi.Obj
 	var count uint32
+	mfDoing.Set("mf MFTEnumEx")
 	r, _, _ := procMFTEnumEx.Call(uintptr(unsafe.Pointer(&cat)), flags,
 		uintptr(unsafe.Pointer(&in)), uintptr(unsafe.Pointer(&out)),
 		uintptr(unsafe.Pointer(&list)), uintptr(unsafe.Pointer(&count)))
@@ -707,6 +739,7 @@ func openTransform(hw bool, cfg media.EncoderConfig, opt Options, st *Stats) (*m
 			}
 			m := &mft{hw: hw, friendly: name, act: act}
 			act = nil // m owns it now: close() shuts it down and releases it
+			mfDoing.Set("mf ActivateObject " + name)
 			err := m.act.Do(winabi.IMFActivate_ActivateObject, uintptr(unsafe.Pointer(&winabi.IID_IMFTransform)), uintptr(unsafe.Pointer(&m.t)))
 			if err == nil {
 				err = m.configure(cfg, opt, st)
@@ -747,6 +780,7 @@ var mfPlatform struct {
 
 func platform() (chan func(), error) {
 	mfPlatform.once.Do(func() {
+		mfDoing.Set("loading mfplat.dll")
 		if err := mfplat.Load(); err != nil {
 			mfPlatform.err = fmt.Errorf("Media Foundation is not on this Windows: %w", err)
 			return
@@ -756,6 +790,7 @@ func platform() (chan func(), error) {
 		go func() {
 			runtime.LockOSThread() // never unlocked: this thread is Media Foundation's for the life of the process
 			comInit := false
+			mfDoing.Set("CoInitializeEx")
 			r, _, _ := procCoInitializeEx.Call(0, winabi.COINIT_MULTITHREADED)
 			if winabi.Check(r) == nil {
 				comInit = true
@@ -763,6 +798,7 @@ func platform() (chan func(), error) {
 				ready <- fmt.Errorf("CoInitializeEx: %w", winabi.Check(r))
 				return
 			}
+			mfDoing.Set("mf MFStartup")
 			r, _, _ = procMFStartup.Call(winabi.MF_VERSION, winabi.MFSTARTUP_FULL)
 			if err := winabi.Check(r); err != nil {
 				if comInit {
@@ -833,6 +869,9 @@ func New(cfg media.EncoderConfig, opt Options) (*Encoder, error) {
 	if err != nil {
 		return nil, err
 	}
+	// a log that blocks is not a driver that hangs: the teardown's lines have their own word, which the
+	// watchdog does not judge (every line is written on Media Foundation's thread)
+	opt.Logf = mfDoing.Log(opt.Logf)
 	e := &Encoder{cfg: cfg, opt: opt, calls: calls, curBps: int64(cfg.BitrateBps)}
 	if opt.OwnRC {
 		e.rc = newOwnRC(opt.CutCapMs, opt.CutMAD)

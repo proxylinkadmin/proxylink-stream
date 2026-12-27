@@ -8,6 +8,7 @@ package inject
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"syscall"
 	"unsafe"
 
@@ -19,11 +20,20 @@ import (
 
 const Available = true
 
+// SecureDesktops: the input desktops besides "Default" this build types and
+// clicks on: "Winlogon" holds the sign-in box, the lock screen's
+// password box, the Ctrl+Alt+Del menu and a UAC prompt on the secure
+// desktop. The worker is SYSTEM in the console session and already attached
+// there for the picture; the injector's thread attaches the same way. Never
+// a password-protected screen saver's desktop or a name we do not know.
+var SecureDesktops = []string{"Winlogon"}
+
 var (
 	user32                                  = windows.NewLazySystemDLL("user32.dll")
 	procSendInput                           = user32.NewProc("SendInput")
 	procOpenInputDesktop                    = user32.NewProc("OpenInputDesktop")
 	procSetThreadDesktop                    = user32.NewProc("SetThreadDesktop")
+	procGetThreadDesktop                    = user32.NewProc("GetThreadDesktop")
 	procCloseDesktop                        = user32.NewProc("CloseDesktop")
 	procGetUserObjectInformationW           = user32.NewProc("GetUserObjectInformationW")
 	procGetSystemMetrics                    = user32.NewProc("GetSystemMetrics")
@@ -65,8 +75,12 @@ const (
 	smYVirtualScreen  = 77
 	smCXVirtualScreen = 78
 	smCYVirtualScreen = 79
+	smCMonitors       = 80
 
 	uoiName = 2
+	// desktopReadObjects (DESKTOP_READOBJECTS): all a name read needs. Attaching
+	// keeps GENERIC_ALL, the open the capture thread uses, as our tests showed.
+	desktopReadObjects = 0x0001
 	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is the handle value -4.
 	perMonitorV2       = ^uintptr(3)
 	dpiAwarePerMonitor = 2
@@ -97,6 +111,8 @@ type winInjector struct {
 	name     string // the desktop the thread is attached to
 	approved string // the desktop the applier approved; nothing is sent elsewhere
 	dpiOK    bool
+	home     uintptr // the thread's own desktop at the start (not ours to close)
+	closed   bool    // Close ran: every later call does nothing
 }
 
 // New starts the injector's thread. It attaches to nothing until the applier
@@ -104,7 +120,11 @@ type winInjector struct {
 func New() (input.Injector, error) {
 	w := &winInjector{calls: make(chan func())}
 	go func() {
-		runtime.LockOSThread() // for life: the thread's desktop changes
+		// Locked for life and never unlocked: the thread's desktop changes, so
+		// when the goroutine ends (Close) Go ends the thread with it instead of
+		// handing it to other code.
+		runtime.LockOSThread()
+		w.home, _, _ = procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
 		for f := range w.calls {
 			f()
 		}
@@ -128,15 +148,39 @@ func New() (input.Injector, error) {
 }
 
 func (w *winInjector) do(f func()) {
+	if w.closed {
+		return
+	}
 	done := make(chan struct{})
 	w.calls <- func() { defer close(done); f() }
 	<-done
 }
 
-// openInput: a handle to the input desktop and its name (the caller closes
-// the handle or keeps it).
-func openInput() (uintptr, string, error) {
-	h, _, e := procOpenInputDesktop.Call(0, 0, winabi.GENERIC_ALL)
+// Close: the session ended. The thread leaves the desktop it was attached to
+// (possibly the secure one) for its own, the handle is closed, and the
+// thread ends. Called once, from the applier's goroutine, after the last key-up.
+func (w *winInjector) Close() {
+	if w.closed {
+		return
+	}
+	w.do(func() {
+		if w.desk != 0 {
+			if w.home != 0 {
+				procSetThreadDesktop.Call(w.home)
+			}
+			procCloseDesktop.Call(w.desk) // fails harmlessly while the thread still uses it
+			w.desk, w.name = 0, ""
+		}
+		w.approved = ""
+	})
+	w.closed = true
+	close(w.calls)
+}
+
+// openInput: a handle to the input desktop with the given access, and its
+// name (the caller closes the handle or keeps it).
+func openInput(access uintptr) (uintptr, string, error) {
+	h, _, e := procOpenInputDesktop.Call(0, 0, access)
 	if h == 0 {
 		return 0, "", fmt.Errorf("OpenInputDesktop: %w", e)
 	}
@@ -152,7 +196,7 @@ func openInput() (uintptr, string, error) {
 // inputName READS the input desktop's name; it never attaches (on the
 // injector's thread).
 func (w *winInjector) inputName() (string, error) {
-	h, name, err := openInput()
+	h, name, err := openInput(desktopReadObjects)
 	if err != nil {
 		return "", err
 	}
@@ -163,7 +207,7 @@ func (w *winInjector) inputName() (string, error) {
 // attach: put the thread on the input desktop, but only if its name is want
 // (on the injector's thread).
 func (w *winInjector) attach(want string) error {
-	h, name, err := openInput()
+	h, name, err := openInput(winabi.GENERIC_ALL)
 	if err != nil {
 		return err
 	}
@@ -196,6 +240,9 @@ func (w *winInjector) Desktop() string {
 // Approve: attach to the input desktop if it is desk, and send nowhere else
 // until the next Approve.
 func (w *winInjector) Approve(desk string) error {
+	if w.closed {
+		return input.ErrDesktopChanged
+	}
 	var err error
 	w.do(func() {
 		w.approved = ""
@@ -216,6 +263,9 @@ func (w *winInjector) Approve(desk string) error {
 // at the input desktop; on another desktop than the approved one nothing more
 // is sent; on the same one, ONLY the rest is sent, once.
 func (w *winInjector) send(in []winabi.INPUT) error {
+	if w.closed {
+		return &input.InsertError{N: 0, M: len(in), Changed: true}
+	}
 	var err error
 	w.do(func() {
 		if w.approved == "" || w.name != w.approved {
@@ -275,6 +325,25 @@ const at = mMove | mAbsolute | mVirtual
 
 func (w *winInjector) Move(nx, ny int32) error { return w.send([]winabi.INPUT{mouse(at, 0, nx, ny)}) }
 
+// Nudge sends one mouse message that moves nothing and presses nothing: it wakes a display that is off
+// (package awake, when Windows' own way did not). Only on a desktop input may reach.
+func Nudge() error {
+	i, err := New()
+	if err != nil {
+		return err
+	}
+	w := i.(*winInjector)
+	defer w.Close()
+	desk := w.Desktop()
+	if desk != "Default" && !slices.Contains(SecureDesktops, desk) {
+		return fmt.Errorf("the input desktop is %q", desk)
+	}
+	if err := w.Approve(desk); err != nil {
+		return err
+	}
+	return w.send([]winabi.INPUT{mouse(mMove, 0, 0, 0)})
+}
+
 func (w *winInjector) Button(b byte, down, move bool, nx, ny int32) error {
 	var f uint32
 	var data int32
@@ -329,6 +398,23 @@ func (w *winInjector) Geometry() (out, virt input.Rect, ok bool) {
 		}
 		out = input.Rect{W: metric(smCXScreen), H: metric(smCYScreen)}
 		virt = input.Rect{Left: metric(smXVirtualScreen), Top: metric(smYVirtualScreen), W: metric(smCXVirtualScreen), H: metric(smCYVirtualScreen)}
+		ok = out.W > 0 && out.H > 0 && virt.W > 1 && virt.H > 1
+	})
+	return
+}
+
+// ScreenGeometry: Geometry and how many monitors Windows counts now
+// (SM_CMONITORS), read in one trip to the injector's thread. The applier asks
+// it per pointer event once the picture is of a screen the capture named, and
+// compares both with what the capture counted then.
+func (w *winInjector) ScreenGeometry() (out, virt input.Rect, monitors int, ok bool) {
+	w.do(func() {
+		if !w.dpiOK {
+			return
+		}
+		out = input.Rect{W: metric(smCXScreen), H: metric(smCYScreen)}
+		virt = input.Rect{Left: metric(smXVirtualScreen), Top: metric(smYVirtualScreen), W: metric(smCXVirtualScreen), H: metric(smCYVirtualScreen)}
+		monitors = int(metric(smCMonitors))
 		ok = out.W > 0 && out.H > 0 && virt.W > 1 && virt.H > 1
 	})
 	return

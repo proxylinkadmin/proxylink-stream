@@ -35,9 +35,14 @@ import (
 
 const healthLen = 4
 
-// ExitHung: the worker's exit code when a session did not end within the watchdog's limit after
-// it was told to (streamer.Config.OnHung's default). The service reads it (winsvc.WorkerEnded).
+// ExitHung: the worker's exit code when ONE capture or encoder call of a session that was told to
+// end did not return within the watchdog's limit (streamer.Config.OnHung's default). The service
+// counts it (winsvc.WorkerEnded).
 const ExitHung = 3
+
+// ExitStuck: ... when a session did not end within the watchdog's longest limit and no such call was
+// hung (streamer.Config.OnStuck's default). An ordinary end to the service: not counted as a hang.
+const ExitStuck = 4
 
 // MaxHealthy is pcstatus.MaxHealthy (a test holds them equal; svcpipe does not import the word).
 const MaxHealthy = 3600

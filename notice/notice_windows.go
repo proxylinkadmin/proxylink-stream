@@ -27,6 +27,7 @@ package notice
 
 import (
 	"errors"
+	"os"
 	"runtime"
 	"time"
 	"unsafe"
@@ -99,6 +100,7 @@ const (
 	wmNCHitTest         = 0x0084
 	wmSysCommand        = 0x0112
 	wmTimer             = 0x0113
+	wmLButtonDown       = 0x0201
 	wmLButtonUp         = 0x0202
 	wmDpiChanged        = 0x02E0
 	maNoActivate        = 3
@@ -113,6 +115,7 @@ const (
 	hwndTopmost   = ^uintptr(0) // (HWND)-1
 
 	dtLeft        = 0x0
+	dtCenter      = 0x1
 	dtVCenter     = 0x4
 	dtWordBreak   = 0x10
 	dtSingleLine  = 0x20
@@ -212,6 +215,10 @@ type state struct {
 	lit   uintptr
 	hand  uintptr
 	ticks int
+	// a support session's notice only (support.go)
+	end    []uint16 // the button's words; nil = no button
+	button Rect     // where it is now, inside the window
+	press  Press
 }
 
 func toRect(r rect) Rect { return Rect{r.L, r.T, r.R, r.B} }
@@ -307,14 +314,27 @@ func (s *state) layout(now time.Time, raise bool) {
 		_, h1 := measure(dc, s.big, s.text, tw)
 		_, h2 := measure(dc, s.small, s.hint, tw)
 		w, h = pw, pad+h1+pad/2+h2+pad
+		if s.end != nil {
+			h += Scale(ButtonHeightDIP, dpi) + pad/2
+		}
 	} else {
 		pad := Scale(MarkPadDIP, dpi)
 		icon := Scale(MarkIconDIP, dpi)
 		tw, _ := measure(dc, s.big, s.mark, 0)
 		w, h = pad+icon+pad/2+tw+pad, Scale(MarkHeightDIP, dpi)
+		if s.end != nil {
+			w += s.buttonWidth(dc) + Scale(ButtonEdgeDIP, dpi)
+		}
+	}
+	bw := int32(0)
+	if s.end != nil {
+		bw = s.buttonWidth(dc)
 	}
 	procReleaseDC.Call(s.hwnd, dc)
 	r := Place(mon, work, tb, edge, w, h, margin)
+	if s.end != nil {
+		s.button = ButtonAt(s.open, r.W(), r.H(), bw, dpi)
+	}
 	changed := r != s.want
 	s.want = r
 	fl := uintptr(swpNoActivate | swpShowWindow)
@@ -328,6 +348,36 @@ func (s *state) layout(now time.Time, raise bool) {
 	if changed {
 		procInvalidateRect.Call(s.hwnd, 0, 1)
 	}
+}
+
+func (s *state) buttonWidth(dc uintptr) int32 {
+	w, _ := measure(dc, s.big, s.end, 0)
+	return w + 2*Scale(ButtonPadDIP, s.dpi)
+}
+
+// paintButton: dark words on a lit ground, the one thing in the notice that asks to be pressed.
+func (s *state) paintButton(dc uintptr) {
+	r := rect{s.button.L, s.button.T, s.button.R, s.button.B}
+	procFillRect.Call(dc, uintptr(unsafe.Pointer(&r)), s.lit)
+	procSelectObject.Call(dc, s.big)
+	procSetTextColor.Call(dc, colGround)
+	procDrawTextW.Call(dc, uintptr(unsafe.Pointer(&s.end[0])), uintptr(len(s.end)-1), uintptr(unsafe.Pointer(&r)), dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+}
+
+// mouse: the support notice's button. true = this message was the button's and nothing else's.
+func (s *state) mouse(m uint32, l uintptr) bool {
+	on := s.button.Has(int32(int16(l)), int32(int16(l>>16)))
+	switch m {
+	case wmLButtonDown:
+		s.press.Down(on)
+		return on
+	case wmLButtonUp:
+		if s.press.Up(on) {
+			os.Exit(ExitEnd)
+		}
+		return on
+	}
+	return false
 }
 
 func (s *state) eye(dc uintptr, x, y, d int32) {
@@ -362,6 +412,9 @@ func (s *state) paint(h uintptr) {
 		procSelectObject.Call(dc, s.small)
 		procSetTextColor.Call(dc, colMuted)
 		r2 := rect{x, r1.B + pad/2, x + tw, rc.B - pad}
+		if s.end != nil {
+			r2.B = s.button.T - pad/2
+		}
 		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(&s.hint[0])), uintptr(len(s.hint)-1), uintptr(unsafe.Pointer(&r2)), dtLeft|dtWordBreak|dtNoPrefix)
 	} else {
 		pad := Scale(MarkPadDIP, s.dpi)
@@ -369,14 +422,28 @@ func (s *state) paint(h uintptr) {
 		procSelectObject.Call(dc, s.big)
 		procSetTextColor.Call(dc, colLit)
 		r := rect{pad + icon + pad/2, 0, rc.R - pad, rc.B}
+		if s.end != nil {
+			r.R = s.button.L - pad
+		}
 		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(&s.mark[0])), uintptr(len(s.mark)-1), uintptr(unsafe.Pointer(&r)), dtLeft|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
+	}
+	if s.end != nil {
+		s.paintButton(dc)
 	}
 	procEndPaint.Call(h, uintptr(unsafe.Pointer(&ps)))
 }
 
 // Show draws the notice and runs its message loop until the process is ended
 // (by the service's job object). It returns only on an error.
-func Show(text, mark string) error {
+func Show(text, mark string) error { return show(text, mark, Language(), nil) }
+
+// ShowSupport: ... of a support session, in the language the support tool speaks, with the button that
+// ends the session. A press ends this process with ExitEnd.
+func ShowSupport(text, mark, lang string) error {
+	return show(text, mark, lang, utf16(EndLabel(lang)))
+}
+
+func show(text, mark, lang string, end []uint16) error {
 	if text == "" || mark == "" {
 		return errors.New("notice: no text")
 	}
@@ -388,12 +455,18 @@ func Show(text, mark string) error {
 	} else {
 		procSetProcessDPIAware.Call()
 	}
-	s := &state{text: utf16(text), hint: utf16(Hint(Language())), mark: utf16(mark)}
+	s := &state{text: utf16(text), hint: utf16(Hint(lang)), mark: utf16(mark), end: end}
+	if end != nil {
+		s.fold.For = SupportUnfoldFor
+	}
 	s.bg, _, _ = procCreateSolidBrush.Call(colGround)
 	s.lit, _, _ = procCreateSolidBrush.Call(colLit)
 	s.hand, _, _ = procLoadCursorW.Call(0, idcHand)
 	cls, _ := windows.UTF16PtrFromString("ProxyLinkStreamNotice")
 	proc := windows.NewCallback(func(h uintptr, m uint32, w, l uintptr) uintptr {
+		if s.end != nil && s.mouse(m, l) {
+			return 0
+		}
 		switch m {
 		case wmPaint:
 			s.paint(h)

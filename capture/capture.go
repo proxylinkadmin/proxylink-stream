@@ -20,7 +20,10 @@ package capture
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
+	"time"
 
+	"github.com/proxylinkadmin/proxylink-stream/doing"
 	"github.com/proxylinkadmin/proxylink-stream/media"
 )
 
@@ -33,6 +36,7 @@ type Stats struct {
 	ReinitFailures uint64 // attempts to build it again that failed
 	Fallbacks      uint64 // times "auto" left dxgi for gdi
 	Returns        uint64 // times "auto" went back from gdi to dxgi
+	BlackHeld      uint64 // black dxgi pictures that were not handed out (blackwatch.go)
 	W, H           int
 	Desktop        string // name of the desktop the capture thread is attached to ("Default", "Winlogon", ...)
 	Adapter        string // dxgi: the adapter's own description
@@ -53,7 +57,9 @@ var ErrUnsupported = errors.New("capture: only built for Windows")
 // Open starts a capturer.
 //
 //	"" or "auto": dxgi; gdi when dxgi cannot be opened or stays broken for
-//	              5 seconds; from gdi, dxgi is tried again every 10 seconds
+//	              5 seconds, or gives only black where gdi has a picture; from
+//	              gdi, dxgi is tried again every 10 seconds, less often when
+//	              it keeps giving black
 //	"dxgi":       Desktop Duplication only (an error where it does not exist)
 //	"gdi":        BitBlt only
 //
@@ -69,4 +75,25 @@ func Open(prefer string) (Capturer, error) {
 		return nil, fmt.Errorf("capture: unknown path %q (auto, dxgi, gdi)", prefer)
 	}
 	return open(prefer)
+}
+
+// newest: the mark of the capturer opened last (one capture at a time; it holds a few words, no picture).
+var newest atomic.Pointer[doing.Mark]
+
+// Doing: the Windows call the newest capturer's thread is in, also while Open has not returned it yet
+// (package doing). No lock, never waits.
+func Doing() (string, time.Time) { return newest.Load().Get() }
+
+// ErrEnding: Next after Ending.
+var ErrEnding = errors.New("capture: the session is ending")
+
+// Ender is a Capturer that can be told, from any goroutine and while a Next runs, that nobody needs a
+// picture any more: a path that is broken is not opened again, and Next gives ErrEnding.
+type Ender interface{ Ending() }
+
+// Screens is a Capturer that can list the PC's screens and show another one.
+// A capturer starts on the main screen, every time.
+type Screens interface {
+	Screen() View
+	Want(id uint8, seq uint32)
 }

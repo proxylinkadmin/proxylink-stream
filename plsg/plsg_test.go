@@ -83,6 +83,46 @@ func TestStartAndOpen(t *testing.T) {
 	}
 }
 
+// "clipboard" beside input is both clipboard rights (the notice names both); the key opens as
+// for input alone.
+// Files beside input, in the product's order (StreamRights::ALL: screen, input, files, clipboard):
+// the files right, usable (beside input), and the key opens as for input alone.
+func TestFilesBesideInput(t *testing.T) {
+	k := newKit(t)
+	key := bytes.Repeat([]byte{5}, 32)
+	for _, rights := range [][]string{{"screen", "input", "files"}, {"screen", "input", "files", "clipboard"}} {
+		f := k.startInput(t, key)
+		f.Rights = rights
+		g, err := Verify(k.pub(), k.sign(f), k.expect(grant.Start))
+		if err != nil {
+			t.Fatalf("%v: %v", rights, err)
+		}
+		if !g.Rights.Has(grant.Files) || !g.Rights.FilesUsable() || !g.Rights.Has(grant.Input) {
+			t.Fatalf("%v: rights %v", rights, g.Rights)
+		}
+		if got, err := OpenKey(g, k.box); err != nil || !bytes.Equal(got, key) {
+			t.Fatalf("%v: %x %v", rights, got, err)
+		}
+	}
+}
+
+func TestClipboardBesideInput(t *testing.T) {
+	k := newKit(t)
+	key := bytes.Repeat([]byte{9}, 32)
+	f := k.startInput(t, key)
+	f.Rights = []string{"screen", "input", "clipboard"}
+	g, err := Verify(k.pub(), k.sign(f), k.expect(grant.Start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Rights != grant.View|grant.Input|grant.ClipToPC|grant.ClipFromPC {
+		t.Fatalf("rights %v", g.Rights)
+	}
+	if got, err := OpenKey(g, k.box); err != nil || !bytes.Equal(got, key) {
+		t.Fatalf("%x %v", got, err)
+	}
+}
+
 func TestViewOnlyHasNoInputAndNoKey(t *testing.T) {
 	k := newKit(t)
 	g, err := Verify(k.pub(), k.sign(k.fields()), k.expect(grant.Start))
@@ -98,7 +138,7 @@ func TestViewOnlyHasNoInputAndNoKey(t *testing.T) {
 }
 
 // A PLSG2 START whose box is not this session's box key is refused, so
-// ingest swapping the box in the only start grant gets nothing (the residual of finding 1).
+// ingest swapping the box in the only start grant gets nothing.
 func TestRefusesAnotherBox(t *testing.T) {
 	k := newKit(t)
 	other, _ := ecdh.X25519().GenerateKey(rand.Reader)
@@ -170,8 +210,10 @@ func TestRefusals(t *testing.T) {
 	add("expired", nil, func(e Expect) Expect { e.Now = e.IssuedAt.Add(361 * time.Second); return e }, ErrExpired)
 	add("valid too long", func(f *Fields) { f.Valid = 901 }, nil, ErrShape)
 	add("valid 0", func(f *Fields) { f.Valid = 0 }, nil, ErrShape)
-	add("files", func(f *Fields) { f.Rights = []string{"screen", "files"} }, nil, ErrRights)
-	add("clipboard", func(f *Fields) { f.Rights = []string{"screen", "clipboard"} }, nil, ErrRights)
+	add("files without input", func(f *Fields) { f.Rights = []string{"screen", "files"} }, nil, ErrRights)
+	add("files and the clipboard without input", func(f *Fields) { f.Rights = []string{"screen", "files", "clipboard"} }, nil, ErrRights)
+	add("clipboard without input", func(f *Fields) { f.Rights = []string{"screen", "clipboard"} }, nil, ErrRights)
+	add("files after the clipboard", func(f *Fields) { f.Rights = []string{"screen", "input", "clipboard", "files"} }, nil, ErrShape)
 	add("no screen", func(f *Fields) { f.Rights = []string{"input"} }, nil, ErrRights)
 	add("out of order", func(f *Fields) { f.Rights = []string{"input", "screen"} }, nil, ErrShape)
 	add("twice", func(f *Fields) { f.Rights = []string{"screen", "screen"} }, nil, ErrShape)

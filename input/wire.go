@@ -46,13 +46,16 @@ const (
 	KindRelease = 'r' // release every key and button
 	KindSAS     = 's' // Ctrl+Alt+Del (way (a): the PC's policy decides)
 	KindClipPut = 'p' // the technician's text to the PC's clipboard
-	KindClipGet = 'g' // ask for the PC's clipboard text
+	KindClipGet = 'g' // ask for the PC's clipboard text; optionally only if it changed after a copy key
+	KindOutput  = 'o' // show another of the PC's screens (its id, 1..MaxOutputID)
 
 	MaxTextUnits = 256
 	// MaxClipUnits: 12,000 UTF-16 code units (24,000 bytes) so a clipboard
 	// message fits one control frame (pcctl.MaxFrame, 32 KiB) whole. The
 	// clipboard limit of 64 KiB needs chunking: not in this version.
 	MaxClipUnits = 12000
+	// MaxOutputID: the highest id a screen can have (package screens, MaxOutputs).
+	MaxOutputID = 16
 
 	FlagDown     = 1
 	FlagExtended = 2
@@ -74,6 +77,13 @@ type Event struct {
 	Button byte
 	Down   bool // key, button
 	DY, DX int16
+	// CopyKey (clipboard get): 0, or the sequence number on "in" of the technician's own C or X
+	// key-down (his Ctrl+C or Ctrl+X). With it the PC answers with the text ONLY when its clipboard
+	// changed after it applied that key-down, and says which (ClipText, label PLCB2); otherwise it
+	// answers with no text, so the PC's older clipboard never leaves it on that path.
+	CopyKey uint64
+	// Output (KindOutput): the id of the screen to show, as the PC's own list names it.
+	Output byte
 }
 
 func (e Event) KeyDown() bool  { return e.Flags&FlagDown != 0 }
@@ -125,7 +135,16 @@ func Encode(e Event) []byte {
 			b = binary.BigEndian.AppendUint16(b, uint16(e.DY))
 			b = binary.BigEndian.AppendUint16(b, uint16(e.DX))
 		}
-	case KindRelease, KindSAS, KindClipGet:
+	case KindClipGet:
+		if e.CopyKey != 0 {
+			b = binary.BigEndian.AppendUint64(b, e.CopyKey)
+		}
+	case KindOutput:
+		if e.Output < 1 || e.Output > MaxOutputID {
+			return nil
+		}
+		b = append(b, e.Output)
+	case KindRelease, KindSAS:
 	default:
 		return nil
 	}
@@ -192,7 +211,22 @@ func Decode(b []byte) (Event, error) {
 		if e.DY > most || e.DY < -most || e.DX > most || e.DX < -most || (e.DY == 0 && e.DX == 0) {
 			return e, ErrBody
 		}
-	case KindRelease, KindSAS, KindClipGet:
+	case KindClipGet:
+		switch len(p) {
+		case 0:
+		case 8:
+			if e.CopyKey = binary.BigEndian.Uint64(p); e.CopyKey == 0 {
+				return e, ErrBody // "no copy key" is the empty body, never a zero
+			}
+		default:
+			return e, ErrBody
+		}
+	case KindOutput:
+		if len(p) != 1 || p[0] < 1 || p[0] > MaxOutputID {
+			return e, ErrBody
+		}
+		e.Output = p[0]
+	case KindRelease, KindSAS:
 		if len(p) != 0 {
 			return e, ErrBody
 		}

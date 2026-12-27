@@ -83,11 +83,30 @@ const (
 // 0.85 x what the picture delivered when a leg reads congestion, and rises
 // again only toward that proof, at most Rise a second (the picture's own
 // IncreasePerSec, 0 = 8%). It never rises by itself: an earlier rule's 50% a second
-// while the picture used 80% of the cap told 2.1-2.5M on msiLine's 3M uplink,
+// while the picture used 80% of the cap told 2.1-2.5M on a 3M uplink,
 // and its stall froze the picture for 4 s. Never under the
-// configured want (the earlier rule).
+// configured want (the older rule).
+//
+// FREE mode. When the picture's proof is
+// NOT stopped by its own line (ratectl PictureLineStopped false: it was made
+// on a still screen, or it reached Max), it says nothing about the line, and
+// "never rise by itself" kept a screen that began to move mid-upload at the
+// configured want (1.5M, 11 fps on a test PC) for the whole transfer although
+// its legs read quiet. In free mode the cap PROBES the picture's own
+// direction: it rises FreeRise a second (0 = 50%, the controller's probe)
+// while the legs read quiet and the picture uses most of it (FreeUse), and
+// falls to 0.85 x delivered on leg congestion, as before (the controller
+// then marks the line, and the rule above takes over). Never over pictureMax.
+//
+// WHETHER free mode may run is the relay's freeGate
+// (never the whole flow's estimate beside an upload). A free cap rises only
+// on legs that were read (no reading is not quiet), and a reading in the
+// LowMs..HighMs band, while the cap is above what the picture has proven,
+// takes it to 0.85 x delivered like congestion does: the probe stops at its
+// first reading that is not quiet (on proven ground the band holds).
 type PictureCap struct {
-	Rise float64
+	Rise     float64
+	FreeRise float64
 
 	mu   sync.Mutex
 	on   bool
@@ -100,6 +119,37 @@ type PictureCap struct {
 // legOver are the controller's last reading of the legs; used is what the
 // picture delivered.
 func (p *PictureCap) Step(now time.Time, active bool, proven, want, pictureMax, used int, legsQuiet, legOver bool) int {
+	return p.StepFree(now, active, proven, want, pictureMax, used, legsQuiet, legOver, true, !legsQuiet, false)
+}
+
+// Reprobe: the picture's line, found in this transfer, was
+// forgotten (ratectl PicReprobe): the probe starts again from the
+// configured want, never from the old proof at once.
+func (p *PictureCap) Reprobe(want int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.on {
+		p.cap = float64(want)
+	}
+}
+
+// FreeUse: the share of the cap the picture must send for a free
+// cap to rise (an encoder held back by what it is told sends about all of
+// it: the NVENC of a test PC 1.6-1.7M told 1.59M).
+const FreeUse = 0.8
+
+// StepFree: Step, with free = the picture's proof is not its
+// line's (ratectl PictureLineStopped false): the cap probes (see the type).
+//
+// LegsRead = every leg had a reading in the last step.
+// A free cap rises only on legs that were READ and not loud (under
+// LowMs, or inside the leg's own level of jitter; with no level known that is
+// "quiet"; legsQuiet alone is also true with no reading at all), and while it is above what the picture
+// has proven any LOUD reading (legsLoud: in the LowMs..HighMs band or above
+// and over the leg's own level, ratectl.PicOwnMargin) takes it to
+// 0.85 x delivered: before, the probe held in the band and the picture could
+// sit at its line for seconds.
+func (p *PictureCap) StepFree(now time.Time, active bool, proven, want, pictureMax, used int, legsQuiet, legOver, legsRead, legsLoud, free bool) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !active {
@@ -116,9 +166,28 @@ func (p *PictureCap) Step(now time.Time, active bool, proven, want, pictureMax, 
 	if rise <= 0 {
 		rise = 0.08
 	}
+	freeRise := p.FreeRise
+	if freeRise <= 0 {
+		freeRise = 0.5
+	}
 	switch {
 	case legOver:
 		p.cap = min(p.cap, 0.85*float64(used))
+	case free && legsRead && legsLoud && p.cap > float64(max(want, proven)):
+		// the probe is past what the picture has proven: its first LOUD
+		// reading stops it (a reading in the band that stands
+		// out of the leg's own level, ratectl LastLegsLoud; a band reading
+		// that does not is the line's own jitter and the probe goes on). On proven ground the band holds.
+		p.cap = min(p.cap, 0.85*float64(used))
+	case free && legsRead && !legsLoud && float64(used) >= FreeUse*p.cap:
+		p.cap = min(float64(pictureMax), p.cap*math.Pow(1+freeRise, dt))
+	}
+	if free {
+		// a free cap is the probe itself: no proof bounds it (it is not the line's)
+		p.cap = max(min(p.cap, float64(pictureMax)), float64(want))
+		return int(p.cap)
+	}
+	switch {
 	case legsQuiet && p.cap < float64(proven):
 		p.cap = min(float64(proven), p.cap*math.Pow(1+rise, dt))
 	}

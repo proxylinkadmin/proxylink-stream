@@ -60,6 +60,11 @@ func newPrig(t *testing.T) *prig { return newPrigWith(t, nil) }
 
 // newPrigWith: the rig with a change to the worker's config (a service, OnSession).
 func newPrigWith(t *testing.T, change func(*streamer.Config)) *prig {
+	return newPrigDev(t, streamer.ProductDeviceID(tunnel), change)
+}
+
+// newPrigDev: ... of a PC with another device id (support_test.go).
+func newPrigDev(t *testing.T, device string, change func(*streamer.Config)) *prig {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -76,14 +81,14 @@ func newPrigWith(t *testing.T, change func(*streamer.Config)) *prig {
 			if err != nil {
 				return
 			}
-			a, err := pcctl.Accept(c, relayKey, oneKey{streamer.ProductDeviceID(tunnel), dev.Public().(ed25519.PublicKey)})
+			a, err := pcctl.Accept(c, relayKey, oneKey{device, dev.Public().(ed25519.PublicKey)})
 			if err == nil && a.Conn != nil {
 				conns <- a.Conn
 			}
 		}
 	}()
 	cfg := streamer.Config{
-		Server: netip.MustParseAddrPort(ln.Addr().String()), Device: streamer.ProductDeviceID(tunnel), Priv: dev,
+		Server: netip.MustParseAddrPort(ln.Addr().String()), Device: device, Priv: dev,
 		RelayPub: relayKey.Public().(ed25519.PublicKey), GrantPub: gkey.Public().(ed25519.PublicKey),
 		Product: &streamer.Product{Tunnel: tunnel}, FPS: 30, BackoffMin: time.Hour, BackoffMax: time.Hour,
 		NewSource: func() (streamer.FrameSource, error) {
@@ -278,7 +283,7 @@ func TestProductOtherDeviceAndForgedRefused(t *testing.T) {
 	// the older binary grant is not the product's: refused
 	r.start()
 	w, _, _ := grant.Issue(r.gkey, r.nonce, streamer.ProductDeviceID(tunnel), r.box, grant.Grant{Session: r.sess, Link: 0, Rights: grant.View,
-		Expiry: time.Now().Add(time.Minute).Unix(), Kind: grant.Start, Name: "Lab"})
+		Expiry: time.Now().Add(time.Minute).Unix(), Kind: grant.Start, Name: "Test"})
 	_ = r.srv.Write(pcctl.TypeGrant, w[:])
 	r.refusedNothingCaptured("product's shape")
 	r.start()

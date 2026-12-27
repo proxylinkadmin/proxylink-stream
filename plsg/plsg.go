@@ -22,8 +22,9 @@
 //	           shape, plsg/testdata/session-ids.json)
 //	link       a positive id; when the Start named a link (the product's ingest sends 0), equal
 //	rights     a list in the product's order (screen, input, files, clipboard), screen first and
-//	           always present; THIS build takes only screen and input: files and clipboard are not
-//	           built in the product protocol yet and are refused, never guessed at
+//	           always present; THIS build takes all four, the clipboard and files only beside input
+//	           (both are for the person who has the mouse and keyboard, and both need the input key
+//	           the PLSG2 tail carries: the clipboard's tags, the files listing's MAC)
 //	valid      seconds from the moment the PC issued its nonce, by the PC's monotonic clock
 //	           (1..MaxValid); past it the grant is expired
 //	nonce      the 32 bytes this PC sent for this start or renew (single use: the caller forgets it)
@@ -65,14 +66,18 @@ const (
 )
 
 // Order is StreamGrant::message's $order, then its $tail. ONE copy here; plsg_test holds it equal
-// to the PHP source.
+// to the server's source.
 var (
 	Order = []string{"tunnel", "key", "session", "link", "rights", "valid", "nonce", "who", "team"}
 	Tail  = []string{"kind", "box", "sbox", "sealed"}
 	// AllRights: StreamRights::ALL, in its order.
 	AllRights = []string{"screen", "input", "files", "clipboard"}
-	// Built: what THIS streamer takes from a product grant.
-	Built = map[string]grant.Rights{"screen": grant.View, "input": grant.Input}
+	// Built: what THIS streamer takes from a product grant. "clipboard" is both directions: the
+	// technician's text onto this PC's clipboard and this PC's clipboard text back to the technician
+	// (the notice names both). "files": list folders and copy files to and from this PC as the
+	// signed-in user (every transfer carries its own signature from the same grant key).
+	Built = map[string]grant.Rights{"screen": grant.View, "input": grant.Input, "files": grant.Files,
+		"clipboard": grant.ClipToPC | grant.ClipFromPC}
 )
 
 // SessionRE: the server's session id shape (testdata/session-ids.json "pattern").
@@ -291,7 +296,8 @@ func Parse(msg []byte) (Grant, error) {
 }
 
 // parseRights: a list in AllRights' order, no repeat, screen present. Words outside AllRights are
-// a shape error; words of AllRights this build does not take (files, clipboard) are ErrRights.
+// a shape error; words of AllRights this build does not take, and the clipboard or files without
+// input, are ErrRights.
 func parseRights(s string) ([]string, error) {
 	if s == "" {
 		return nil, ErrShape
@@ -312,6 +318,9 @@ func parseRights(s string) ([]string, error) {
 		if _, ok := Built[w]; !ok {
 			return nil, ErrRights
 		}
+	}
+	if (index(words, "clipboard") >= 0 || index(words, "files") >= 0) && index(words, "input") < 0 {
+		return nil, ErrRights // the clipboard and files only beside input
 	}
 	return words, nil
 }

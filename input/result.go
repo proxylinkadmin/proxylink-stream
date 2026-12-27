@@ -30,6 +30,13 @@ const (
 	Busy           Result = 19 // a clipboard request is already running
 	NotDPIAware    Result = 20 // the worker could not become per-monitor DPI aware: no input
 	RightsChanged  Result = 21 // a renew named other rights: the session ended (grant.RenewKeeps)
+	NoOutput       Result = 22 // no such screen now, or it cannot be shown (KindOutput)
+	// ScreenMoved: a move, press or wheel that names the CURRENT generation and was not mapped,
+	// because the picture's screen is not settled: another screen was asked for and its first
+	// picture has not come, or Windows' monitor count or virtual screen is not what the capture
+	// counted when it said which screen the picture is of. Not StaleGen: the page holds the right
+	// generation and must not be told it is old.
+	ScreenMoved Result = 23
 )
 
 var resultWords = map[Result]string{
@@ -38,6 +45,7 @@ var resultWords = map[Result]string{
 	Stopped: "stopped", InjectFailed: "inject_failed", OutOfPicture: "out_of_picture", BadBody: "bad_body",
 	SASPolicy: "sas_refused_by_policy", SASFailed: "sas_failed", ClipFailed: "clipboard_failed", NoUser: "nobody_signed_in",
 	NotInThisBuild: "not_in_this_build", Busy: "busy", NotDPIAware: "not_dpi_aware", RightsChanged: "rights_changed",
+	NoOutput: "no_such_screen", ScreenMoved: "screens_changing",
 }
 
 func (r Result) String() string {

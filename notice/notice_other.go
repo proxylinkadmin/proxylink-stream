@@ -10,3 +10,7 @@ import "errors"
 func Language() string { return "en" }
 
 func Show(text, mark string) error { return errors.New("notice: only built for Windows") }
+
+func ShowSupport(text, mark, lang string) error {
+	return errors.New("notice: only built for Windows")
+}

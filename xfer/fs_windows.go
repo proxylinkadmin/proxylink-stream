@@ -9,8 +9,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"runtime"
 	"strings"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -38,13 +38,50 @@ type WinFS struct{}
 const (
 	fileNamedStreams          = 0x00040000 // FILE_NAMED_STREAMS
 	fileRenameInformationEx   = 65         // FILE_INFORMATION_CLASS FileRenameInformationEx
-	fileFullDirInfo           = 14         // FILE_INFO_BY_HANDLE_CLASS FileFullDirectoryInfo
+	fileIDBothDirInfo         = 10         // FILE_INFO_BY_HANDLE_CLASS FileIdBothDirectoryInfo
+	fileIDBothDirRestartInfo  = 11         // FileIdBothDirectoryRestartInfo
+	fileFullDirInfo           = 14         // FileFullDirectoryInfo
 	fileFullDirRestartInfo    = 15         // FileFullDirectoryRestartInfo
 	renameInfoMin             = 24         // sizeof(FILE_RENAME_INFORMATION) on x64
 	fileFsFullSizeInformation = 7          // FS_INFORMATION_CLASS FileFsFullSizeInformation
 )
 
 var procNtQueryVolumeInformationFile = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtQueryVolumeInformationFile")
+
+// RtlSetThreadPlaceholderCompatibilityMode (measured on
+// Windows 11): by default Windows DISGUISES cloud placeholders (OneDrive's) for a
+// program that did not ask: no FILE_ATTRIBUTE_REPARSE_POINT and no tag, in a
+// directory listing and in FileAttributeTagInfo alike, so "y" was never set.
+// The tag queries below expose placeholders on THEIR OWN thread only, for the
+// one query, and put the thread's mode back; nothing else of the helper
+// (opens, reads, downloads) changes how it sees a placeholder.
+var procRtlSetThreadPlaceholderCompatibilityMode = windows.NewLazySystemDLL("ntdll.dll").NewProc("RtlSetThreadPlaceholderCompatibilityMode")
+
+const phcmExposePlaceholders = 2 // PHCM_EXPOSE_PLACEHOLDERS
+
+// exposed runs f on a locked OS thread whose placeholder mode is EXPOSE, then
+// restores the thread's mode. Where the call does not exist (before Windows 10
+// 1803, which had no disguise) f runs as is and the answer is true. Where the
+// SET is refused (phcmRefused: PHCM_ERROR_INVALID_PARAMETER, PHCM_ERROR_NO_TEB)
+// f still runs, DISGUISED, and the answer is false: what f read says nothing
+// about cloud tags, and nothing is restored
+// (nothing was set).
+func exposed(f func()) bool {
+	if procRtlSetThreadPlaceholderCompatibilityMode.Find() != nil {
+		f()
+		return true
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	prev, _, _ := procRtlSetThreadPlaceholderCompatibilityMode.Call(phcmExposePlaceholders)
+	if phcmRefused(prev) {
+		f()
+		return false
+	}
+	defer procRtlSetThreadPlaceholderCompatibilityMode.Call(uintptr(int8(prev)))
+	f()
+	return true
+}
 
 func werr(err error) error {
 	var st windows.NTStatus
@@ -56,8 +93,12 @@ func werr(err error) error {
 		return nil
 	case errors.Is(err, windows.ERROR_FILE_NOT_FOUND), errors.Is(err, windows.ERROR_PATH_NOT_FOUND):
 		return ErrNotFound
-	case errors.Is(err, windows.ERROR_ACCESS_DENIED), errors.Is(err, windows.ERROR_SHARING_VIOLATION):
+	case errors.Is(err, windows.ERROR_ACCESS_DENIED):
 		return ErrDenied
+	case errors.Is(err, windows.ERROR_SHARING_VIOLATION): // word 41: in_use, on every verb
+		return ErrInUse
+	case errors.Is(err, windows.ERROR_DIR_NOT_EMPTY):
+		return ErrNotEmpty
 	case errors.Is(err, windows.ERROR_FILE_EXISTS), errors.Is(err, windows.ERROR_ALREADY_EXISTS):
 		return ErrExists
 	case errors.Is(err, windows.Errno(225)), errors.Is(err, windows.Errno(226)): // ERROR_VIRUS_INFECTED, ERROR_VIRUS_DELETED
@@ -68,7 +109,9 @@ func werr(err error) error {
 
 func (WinFS) Known(word string) (string, error) {
 	id := map[string]*windows.KNOWNFOLDERID{KnownDownloads: windows.FOLDERID_Downloads,
-		KnownDesktop: windows.FOLDERID_Desktop, KnownDocuments: windows.FOLDERID_Documents}[word]
+		KnownDesktop: windows.FOLDERID_Desktop, KnownDocuments: windows.FOLDERID_Documents,
+		knownProfile: windows.FOLDERID_Profile, knownRoamingData: windows.FOLDERID_RoamingAppData,
+		knownLocalData: windows.FOLDERID_LocalAppData, knownLocalLowData: windows.FOLDERID_LocalAppDataLow}[word]
 	if id == nil {
 		return "", ErrNotFound
 	}
@@ -105,10 +148,19 @@ func (fs WinFS) Startup() []string {
 // user's token on the folder (they worked with GENERIC_READ on the VM).
 func (fs WinFS) OpenDir(path string) (Dir, error) {
 	hops := 0
-	h, err := fs.walk(path, &hops)
+	h, err := fs.walk(path, &hops, shareAll)
 	if err != nil {
 		return nil, err
 	}
+	d, err := asDir(h)
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// asDir: the folder walk opened; h is its or closed.
+func asDir(h windows.Handle) (*winDir, error) {
 	var fi windows.ByHandleFileInformation
 	if windows.GetFileInformationByHandle(h, &fi) != nil || fi.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
 		windows.CloseHandle(h)
@@ -149,7 +201,13 @@ func (fs WinFS) OpenDir(path string) (Dir, error) {
 // No race opens a remote path: the kernel is never asked to follow a link,
 // so a link swapped in by another local user after our check is opened as a
 // link (and judged), never followed.
-func (fs WinFS) walk(path string, hops *int) (windows.Handle, error) {
+//
+// No open here carries NO_RECALL: a folder has no data to fetch, and one that a
+// sync engine has not filled in yet must be filled in when we look inside.
+//
+// share: how the handle of the folder itself is shared (a volume's root and a
+// redirected folder's always for everything).
+func (fs WinFS) walk(path string, hops *int, share uint32) (windows.Handle, error) {
 	root, kind, comps, err := splitWinPath(path)
 	if err != nil {
 		return 0, err
@@ -174,11 +232,12 @@ func (fs WinFS) walk(path string, hops *int) (windows.Handle, error) {
 		return 0, err
 	}
 	for i, c := range comps {
-		access := uint32(windows.FILE_READ_ATTRIBUTES)
+		access, sh := uint32(windows.FILE_READ_ATTRIBUTES), uint32(shareAll)
 		if i == len(comps)-1 {
 			access = windows.GENERIC_READ
+			sh = share
 		}
-		h, err := ntOpen(cur, c, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		h, err := ntOpen(cur, c, access, sh,
 			windows.FILE_OPEN, windows.FILE_OPEN_REPARSE_POINT, 0)
 		windows.CloseHandle(cur)
 		if err != nil {
@@ -213,7 +272,7 @@ func (fs WinFS) walk(path string, hops *int) (windows.Handle, error) {
 			if rest := comps[i+1:]; len(rest) > 0 {
 				to = strings.TrimRight(to, `\`) + `\` + strings.Join(rest, `\`)
 			}
-			return fs.walk(to, hops)
+			return fs.walk(to, hops, share)
 		}
 		if attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
 			windows.CloseHandle(h)
@@ -283,14 +342,31 @@ func (WinFS) redirectedBase(path string) string {
 	return best
 }
 
+// aligned: n bytes that begin at a multiple of 8, as Windows wants them for what it
+// writes structures into. A []byte of ours may lie on the stack at any address: then a
+// folder's listing says "invalid access to memory location", or not, after any change
+// of the function around it.
+func aligned(n int) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(&make([]uint64, (n+7)/8)[0])), n)
+}
+
 // attrTag: FileAttributeTagInfo by handle (the attributes and the reparse
 // tag of what the handle opened: with FILE_OPEN_REPARSE_POINT, the link).
+// exFAT and FAT32 know no reparse points and answer that question with "the
+// parameter is incorrect": there the same handle's plain
+// attributes say it, and one that calls itself a reparse point all the same is
+// still refused.
 func attrTag(h windows.Handle) (attrs, tag uint32, err error) {
-	var b [8]byte
+	b := aligned(8)
 	if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, &b[0], uint32(len(b))); err != nil {
-		return 0, 0, werr(err)
+		var fi windows.ByHandleFileInformation
+		if !errors.Is(err, windows.ERROR_INVALID_PARAMETER) || windows.GetFileInformationByHandle(h, &fi) != nil ||
+			fi.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return 0, 0, werr(err)
+		}
+		return fi.FileAttributes, 0, nil
 	}
-	return binary.LittleEndian.Uint32(b[:]), binary.LittleEndian.Uint32(b[4:]), nil
+	return binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint32(b[4:]), nil
 }
 
 // readLink: the substitute name of the junction or symbolic link opened
@@ -354,6 +430,11 @@ func ntOpen(root windows.Handle, name string, access, share, disp, opts, attrs u
 type winDir struct {
 	h    windows.Handle
 	path string // final, no trailing backslash ("C:" for a root); for words only
+	// blind: the last List ran with placeholders disguised (exposed answered
+	// false), so no entry of it could carry "y".
+	blind bool
+	// away: the last List saw that this folder's own list is not here (unfilled).
+	away bool
 }
 
 func (d *winDir) FinalPath() (string, error) {
@@ -393,7 +474,7 @@ func (d *winDir) FileSystem() string {
 // check (a full disk), not a security decision. CallerAvailableAllocationUnits:
 // what this user may use (quota applies).
 func (d *winDir) Free() (uint64, uint64, error) {
-	var b [32]byte // FILE_FS_FULL_SIZE_INFORMATION
+	b := aligned(32) // FILE_FS_FULL_SIZE_INFORMATION
 	var iosb windows.IO_STATUS_BLOCK
 	r, _, _ := procNtQueryVolumeInformationFile.Call(uintptr(d.h), uintptr(unsafe.Pointer(&iosb)),
 		uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), fileFsFullSizeInformation)
@@ -404,9 +485,12 @@ func (d *winDir) Free() (uint64, uint64, error) {
 	return binary.LittleEndian.Uint64(b[8:]) * unit, binary.LittleEndian.Uint64(b[0:]) * unit, nil
 }
 
+// attrsOpen: the open of the list and of every look (ReadItem, Look, Exists, RealName,
+// OpenChild's first): attributes only, the link itself, and NO_RECALL: a list of
+// online-only files must not make the PC fetch one.
 func (d *winDir) attrsOpen(name string) (windows.Handle, error) {
 	return ntOpen(d.h, name, windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, windows.FILE_OPEN_REPARSE_POINT, 0)
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_NO_RECALL, 0)
 }
 
 func (d *winDir) Exists(name string) bool {
@@ -432,19 +516,22 @@ func (d *winDir) RealName(name string) (string, error) {
 	return f[strings.LastIndexByte(f, '\\')+1:], nil
 }
 
+// fileID: the raw 64-bit id, WITHOUT the volume (the number a list carries and
+// a transfer signs is this one, by ItemFileID, which gives 0 off NTFS). The
+// upload's look after its rename compares two ids of one folder, so one volume.
 func fileID(h windows.Handle) (uint64, error) {
 	var fi windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &fi); err != nil {
 		return 0, werr(err)
 	}
-	return uint64(fi.VolumeSerialNumber)<<48 ^ uint64(fi.FileIndexHigh)<<32 | uint64(fi.FileIndexLow), nil
+	return rawFileID(fi.FileIndexHigh, fi.FileIndexLow), nil
 }
 
 func (d *winDir) FileID(name string) (uint64, error) {
 	// Never followed (a link planted under the name after our rename is
 	// its own id, i.e. "removed", and is never opened through)
 	h, err := ntOpen(d.h, name, windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT, 0)
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_NO_RECALL, 0)
 	if err != nil {
 		return 0, err
 	}
@@ -459,7 +546,7 @@ func (d *winDir) CreateNew(name string) (PartFile, error) {
 	h, err := ntOpen(d.h, name, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE, windows.FILE_SHARE_READ,
 		windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT, windows.FILE_ATTRIBUTE_HIDDEN)
 	if err != nil {
-		return nil, err
+		return nil, createErr(err)
 	}
 	return &winPart{h: h, dir: d.h}, nil
 }
@@ -480,7 +567,10 @@ func (d *winDir) OpenPart(name string, size int64) (PartFile, error) {
 		return nil, err
 	}
 	fi, ok := regular(h)
-	if !ok {
+	if !ok || fi.NumberOfLinks != 1 {
+		// a part with a second name (a hard link) is another file too: never
+		// resumed into, so bytes written by us never land under a name we did
+		// not make
 		windows.CloseHandle(h)
 		return nil, ErrDenied
 	}
@@ -499,7 +589,8 @@ func (d *winDir) OpenPart(name string, size int64) (PartFile, error) {
 	return &winPart{h: h, dir: d.h}, nil
 }
 
-// OpenRead (a download): relative, and NEVER followed: opened with
+// OpenRead (a download): relative, a file with exactly one name (no hard
+// link), and NEVER followed: opened with
 // FILE_OPEN_REPARSE_POINT, so a symbolic link under the name (to a share or
 // anywhere) is opened as the link and refused (denied), never resolved; any
 // other reparse point is refused as before (a regular file only).
@@ -523,6 +614,12 @@ func (d *winDir) OpenRead(name string) (ReadFile, int64, error) {
 		}
 		return nil, 0, ErrNotFound
 	}
+	if fi.NumberOfLinks != 1 {
+		// a file with a second name elsewhere (a hard link) is refused like a
+		// link: what is read is then not only this folder's entry
+		windows.CloseHandle(h)
+		return nil, 0, ErrDenied
+	}
 	f, err := finalPath(h)
 	want := d.path + `\` + name
 	if err != nil || !strings.EqualFold(f, want) {
@@ -539,7 +636,7 @@ func (d *winDir) RemovePart(name string) error {
 		return ErrDenied
 	}
 	h, err := ntOpen(d.h, name, windows.DELETE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE,
-		windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT, 0)
+		windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_NO_RECALL, 0)
 	if err != nil {
 		return err
 	}
@@ -555,39 +652,76 @@ func deleteByHandle(h windows.Handle) error {
 	return werr(windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&del)), 4))
 }
 
-// List: by the directory handle (FileFullDirectoryInfo), never a path.
-func (d *winDir) List(max int) ([]Entry, int, error) {
-	buf := make([]byte, 64*1024)
-	class := uint32(fileFullDirRestartInfo)
+// List: by the directory handle (FileIdBothDirectoryInfo, whose id is the one
+// GetFileInformationByHandle gives; a file system that does not
+// know it is listed by FileFullDirectoryInfo, without ids), never a path.
+func (d *winDir) List(max int) (es []Entry, more int, err error) {
+	d.blind = !exposed(func() {
+		es, more, err = d.list(max)
+		attrs, _, aerr := attrTag(d.h) // after the look inside, which makes Windows fetch the list
+		d.away = aerr != nil || unfilled(attrs)
+	})
+	return
+}
+
+// SyncedUnknown: the last List could not see cloud tags.
+func (d *winDir) SyncedUnknown() bool { return d.blind }
+
+func (d *winDir) Unfilled() bool { return d.away }
+
+// Volume: by the folder's handle, never by a letter.
+func (d *winDir) Volume() uint32 {
+	var serial uint32
+	if windows.GetVolumeInformationByHandle(d.h, nil, 0, &serial, nil, nil, nil, 0) != nil {
+		return 0
+	}
+	return serial
+}
+
+func (d *winDir) list(max int) ([]Entry, int, error) {
+	buf := aligned(64 * 1024)
+	class, next, name := uint32(fileIDBothDirRestartInfo), uint32(fileIDBothDirInfo), 104 // where FileName begins
+	fs := d.FileSystem()
 	var es []Entry
 	more := 0
 	for {
 		err := windows.GetFileInformationByHandleEx(d.h, class, &buf[0], uint32(len(buf)))
-		class = fileFullDirInfo
+		first := class == fileIDBothDirRestartInfo
+		class = next
 		if err != nil {
 			if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 				return es, more, nil
 			}
+			if first {
+				class, next, name = fileFullDirRestartInfo, fileFullDirInfo, 68
+				continue
+			}
 			return nil, 0, werr(err)
 		}
-		for o := 0; o+68 <= len(buf); {
+		for o := 0; o+name <= len(buf); {
 			next := int(binary.LittleEndian.Uint32(buf[o:]))
 			nl := int(binary.LittleEndian.Uint32(buf[o+60:]))
-			if o+68+nl > len(buf) {
+			if o+name+nl > len(buf) {
 				break
 			}
-			u := make([]uint16, nl/2)
-			for i := range u {
-				u[i] = binary.LittleEndian.Uint16(buf[o+68+2*i:])
-			}
-			n := windows.UTF16ToString(u)
+			n := entryName(buf, o+name, nl)
 			if n != "." && n != ".." {
 				if len(es) < max {
 					attrs := binary.LittleEndian.Uint32(buf[o+56:])
 					wt := int64(binary.LittleEndian.Uint64(buf[o+24:]))
-					es = append(es, Entry{Name: n, Dir: attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0,
+					e := Entry{Name: n, Dir: attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0,
 						Size:     int64(binary.LittleEndian.Uint64(buf[o+40:])),
-						Modified: time.Unix(0, (wt-116444736000000000)*100)})
+						Modified: fromWinTime(uint64(wt)),
+						Link:     listedLink(attrs, binary.LittleEndian.Uint32(buf[o+64:])),
+						Cloud:    attrs&recallAttrs != 0,
+						Synced:   listedSynced(attrs, binary.LittleEndian.Uint32(buf[o+64:]))}
+					if !e.Dir && wt > 0 {
+						e.Written = decimal(uint64(wt))
+					}
+					if name == 104 {
+						e.ID = decimal(ItemFileID(fs, binary.LittleEndian.Uint32(buf[o+100:]), binary.LittleEndian.Uint32(buf[o+96:])))
+					}
+					es = append(es, e)
 				} else {
 					more++
 				}
@@ -600,7 +734,147 @@ func (d *winDir) List(max int) ([]Entry, int, error) {
 	}
 }
 
+// ReadItem: by the entry's own handle, which NTFS keeps up to date.
+func (d *winDir) ReadItem(name string) (ItemInfo, error) {
+	h, err := d.attrsOpen(name)
+	if err != nil {
+		return ItemInfo{}, err
+	}
+	defer windows.CloseHandle(h)
+	return (&winItem{h: h}).Info()
+}
+
 func (d *winDir) Close() { windows.CloseHandle(d.h) }
+
+// Synced: the tag of THIS handle (FileAttributeTagInfo,
+// never a path), of the cloud-files family. A failed read answers true, and
+// so does a read made while placeholders could not be exposed (a
+// disguised handle shows no tag, which is "not known", never "not synced").
+func (d *winDir) Synced() bool {
+	var attrs, tag uint32
+	var err error
+	seen := exposed(func() { attrs, tag, err = attrTag(d.h) })
+	if err != nil || !seen {
+		return true
+	}
+	return attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && isCloudTag(tag)
+}
+
+// listedSynced ("y"): an entry whose listed tag (EaSize, as
+// listedLink) is of the cloud-files family. A tag of 0 says nothing here:
+// such an entry is already "k" (listedLink, fail closed).
+func listedSynced(attrs, tag uint32) bool {
+	return attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && isCloudTag(tag)
+}
+
+// recallAttrs ("c"): the data is not on this disk; reading it (a
+// file) or listing it (a folder) makes Windows fetch it.
+const recallAttrs = windows.FILE_ATTRIBUTE_RECALL_ON_OPEN | windows.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | windows.FILE_ATTRIBUTE_OFFLINE
+
+// unfilled: the attributes of a folder BY ITS HANDLE say that its list is not on this
+// PC. RECALL_ON_DATA_ACCESS says it alone. OFFLINE does not: every program may set it on
+// an ordinary folder. Nor does RECALL_ON_OPEN: the same bit is FILE_ATTRIBUTE_EA, "has
+// extended attributes" (Windows 11 did not show it for such a folder by this call).
+// Those two count only on a reparse point, which every sync engine's
+// and archive's folder is.
+func unfilled(attrs uint32) bool {
+	return attrs&windows.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0 ||
+		attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && attrs&recallAttrs != 0
+}
+
+// listedLink ("k", OpenChild's predicate): a reparse point whose tag (the
+// directory entry's EaSize field holds it when FILE_ATTRIBUTE_REPARSE_POINT
+// is set: the tag the Win32 find calls hand out as dwReserved0) is a name surrogate. A
+// reparse point with no tag said is taken as a link (fail closed: a page walk
+// does not descend into it). NOT measured on Windows yet (the test VM rows).
+func listedLink(attrs, tag uint32) bool {
+	return attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && (tag == 0 || isNameSurrogate(tag))
+}
+
+// OpenChild: the entry name, relative to this handle,
+// never followed. First by its attributes only (a file another program holds
+// open still answers), then, for a folder, again with GENERIC_READ and the
+// reparse point still not followed, the tag asked again on THAT handle (a
+// swap between the two opens is seen as a link, never followed).
+func (d *winDir) OpenChild(name string) (Dir, Child, error) {
+	h, err := d.attrsOpen(name)
+	if err != nil {
+		return nil, Child{}, err
+	}
+	attrs, tag, err := attrTag(h)
+	windows.CloseHandle(h)
+	if err != nil {
+		return nil, Child{}, err
+	}
+	if kind := childKind(attrs, tag); kind != ChildFolder {
+		return nil, Child{Kind: kind}, nil
+	}
+	h, err = ntOpen(d.h, name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, Child{}, err
+	}
+	if attrs, tag, err = attrTag(h); err != nil || childKind(attrs, tag) != ChildFolder {
+		windows.CloseHandle(h)
+		if err != nil {
+			return nil, Child{}, err
+		}
+		return nil, Child{Kind: childKind(attrs, tag)}, nil
+	}
+	f, err := finalPath(h)
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, Child{}, err
+	}
+	f = strings.TrimRight(f, `\`)
+	return &winDir{h: h, path: f}, Child{Kind: ChildFolder, RealName: f[strings.LastIndexByte(f, '\\')+1:]}, nil
+}
+
+// childKind: the ONE predicate (isNameSurrogate, the walk's): a junction
+// or a symbolic link is a link; a cloud-tag folder (OneDrive Files On-Demand,
+// Known Folder Move) is a folder.
+func childKind(attrs, tag uint32) ChildKind {
+	switch {
+	case attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && isNameSurrogate(tag):
+		return ChildLink
+	case attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0:
+		return ChildFile
+	}
+	return ChildFolder
+}
+
+// MakeDir: ONE level, relative to this handle, FILE_CREATE with
+// FILE_DIRECTORY_FILE and FILE_OPEN_REPARSE_POINT: any existing name (a link
+// planted there included) is STATUS_OBJECT_NAME_COLLISION, ErrExists, and
+// nothing is followed or made. Inherited ACLs (none set), no Mark of the Web
+// on a folder (each file inside gets its own). The handle carries DELETE so
+// Undo can remove OUR folder by it, and shares everything: it is closed at
+// the end of the request (a rename into a folder held with more than
+// GENERIC_READ was a sharing violation on a test VM; the files of a
+// batch open the folder again by walking).
+func (d *winDir) MakeDir(name string) (MadeDir, error) {
+	h, err := ntOpen(d.h, name, windows.GENERIC_READ|windows.DELETE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_CREATE, windows.FILE_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, createErr(err)
+	}
+	f, err := finalPath(h)
+	if err != nil {
+		if deleteByHandle(h) != nil { // ours and empty: we cannot judge where it is, so it goes
+			err = ErrFolderLeft // and says so when it cannot: denied or not_found would say nothing was made
+		}
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	return &winMade{winDir{h: h, path: strings.TrimRight(f, `\`)}}, nil
+}
+
+type winMade struct{ winDir }
+
+// Undo: the disposition by OUR handle; Windows refuses it for a folder that
+// is not empty (STATUS_DIRECTORY_NOT_EMPTY), and it is never retried by path.
+func (m *winMade) Undo() error { return deleteByHandle(m.h) }
 
 // winPart: the part by its own handle, made in the directory handle dir.
 type winPart struct {
@@ -660,7 +934,7 @@ func (w *winPart) Rename(to string, replace bool) error {
 	const off = 20 // Flags(4) pad(4) RootDirectory(8) FileNameLength(4)
 	// At least sizeof(FILE_RENAME_INFORMATION), 24 on x64, or a
 	// one-character name is STATUS_INFO_LENGTH_MISMATCH
-	buf := make([]byte, max(renameInfoMin, off+2*len(u)))
+	buf := aligned(max(renameInfoMin, off+2*len(u))) // it holds a handle
 	var flags uint32
 	if replace {
 		flags = windows.FILE_RENAME_REPLACE_IF_EXISTS
@@ -688,7 +962,7 @@ func (w *winPart) Rename(to string, replace bool) error {
 
 // ClearHidden: FILE_BASIC_INFO by handle (times 0 = unchanged).
 func (w *winPart) ClearHidden() error {
-	var b [40]byte
+	b := aligned(40)
 	binary.LittleEndian.PutUint32(b[32:], windows.FILE_ATTRIBUTE_NORMAL)
 	return werr(windows.SetFileInformationByHandle(w.h, windows.FileBasicInfo, &b[0], uint32(len(b))))
 }

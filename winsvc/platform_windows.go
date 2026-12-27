@@ -51,18 +51,33 @@ type spawned struct {
 // spawn: exe with args under tok in the console session's winsta0\default,
 // created suspended and put in job before it runs, given ONLY the handles in
 // inherit (PROC_THREAD_ATTRIBUTE_HANDLE_LIST). stdin/stdout: 0 = none.
-func spawn(tok windows.Token, job windows.Handle, args []string, stdin, stdout windows.Handle, extra []windows.Handle, env *uint16, noWindow bool) (*spawned, error) {
+func spawn(tok windows.Token, job windows.Handle, args []string, stdin, stdout windows.Handle, extra []windows.Handle, env *uint16, noWindow bool, logf func(string, ...any)) (*spawned, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
+	dir := filepath.Dir(exe) // the install folder (admins only), never the user's profile
+	if spawnDir != "" {
+		dir = spawnDir
+	}
 	sp, err := winproc.Start(winproc.Opts{Token: tok, Job: job, Exe: exe, Args: args,
-		Dir:     filepath.Dir(exe), // the install folder (admins only), never the user's profile
-		Desktop: `winsta0\default`, Stdin: stdin, Stdout: stdout, Extra: extra, Env: env, NoWindow: noWindow})
+		Dir:     dir,
+		Desktop: `winsta0\default`, Stdin: stdin, Stdout: stdout, Extra: extra, Env: env, NoWindow: noWindow,
+		LeaveOuterJob: true, Logf: logf})
 	if err != nil {
 		return nil, err
 	}
 	return &spawned{proc: sp.Proc, pid: sp.Pid}, nil
+}
+
+// spawnHelper: a helper with its two pipe ends. It is ended through its job, so the handle of the process
+// itself is closed at once: the service would else keep one for every helper it ever started.
+func (p *platform) spawnHelper(tok windows.Token, job windows.Handle, args []string, stdin, stdout windows.Handle, env *uint16) error {
+	sp, err := spawn(tok, job, args, stdin, stdout, nil, env, true, p.logf)
+	if err == nil {
+		windows.CloseHandle(sp.proc)
+	}
+	return err
 }
 
 // userToken: the console user's OWN token (WTSQueryUserToken; the service
@@ -118,7 +133,7 @@ func (p *platform) ShowNotice(en, el, mark string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sp, err := spawn(tok, job, []string{"notice", en, el, mark}, 0, 0, nil, env, false)
+	sp, err := spawn(tok, job, []string{"notice", en, el, mark}, 0, 0, nil, env, false, p.logf)
 	if err != nil {
 		windows.CloseHandle(job)
 		return "", err
@@ -200,7 +215,7 @@ func (p *platform) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) 
 	}
 	job, err := killOnCloseJob()
 	if err == nil {
-		_, err = spawn(tok, job, []string{"clipboard"}, helperIn, helperOut, nil, env, true)
+		err = p.spawnHelper(tok, job, []string{"clipboard"}, helperIn, helperOut, env)
 	}
 	windows.CloseHandle(helperIn) // ours to close in every case: the child has its copies
 	windows.CloseHandle(helperOut)
@@ -244,7 +259,7 @@ func (p *platform) StartFilesHelper() (io.ReadCloser, io.WriteCloser, func(), er
 	}
 	job, err := killOnCloseJob()
 	if err == nil {
-		_, err = spawn(tok, job, []string{"files"}, helperIn, helperOut, nil, env, true)
+		err = p.spawnHelper(tok, job, []string{"files"}, helperIn, helperOut, env)
 	}
 	windows.CloseHandle(helperIn)
 	windows.CloseHandle(helperOut)
@@ -259,6 +274,87 @@ func (p *platform) StartFilesHelper() (io.ReadCloser, io.WriteCloser, func(), er
 	r := os.NewFile(uintptr(fromHelper), "files-helper-out")
 	w := os.NewFile(uintptr(toHelper), "files-helper-in")
 	return r, w, func() { windows.CloseHandle(job) }, nil
+}
+
+// StartFilesActor (Files): `streamer.exe files-action`, the one-shot
+// process of ONE rename or delete, beside the files helper and started as it is:
+// the console user's OWN token (never the elevated one), stdin and stdout the only
+// handles. Two things are its own: the job allows TWO processes (a delete to the
+// bin starts a second one), and the token's user must be
+// user, the one the session's files are bound to, looked at on the very token the
+// process gets.
+func (p *platform) StartFilesActor(user string) (io.ReadCloser, io.WriteCloser, func(), error) {
+	tok, env, err := userToken(p.sid)
+	if errors.Is(err, svcpipe.ErrNoUser) {
+		return nil, nil, nil, xfer.ErrNoUser
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer tok.Close()
+	u, err := tok.GetTokenUser()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if user != "" && u.User.Sid.String() != user {
+		return nil, nil, nil, xfer.ErrOtherUser
+	}
+	toActor, actorIn, err := pipePair(true)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	fromActor, actorOut, err := pipePair(false)
+	if err != nil {
+		windows.CloseHandle(toActor)
+		windows.CloseHandle(actorIn)
+		return nil, nil, nil, err
+	}
+	job, err := winproc.KillOnCloseJobOf(2)
+	if err == nil {
+		err = p.spawnHelper(tok, job, []string{"files-action"}, actorIn, actorOut, env)
+	}
+	windows.CloseHandle(actorIn)
+	windows.CloseHandle(actorOut)
+	if err != nil {
+		if job != 0 {
+			windows.CloseHandle(job)
+		}
+		windows.CloseHandle(toActor)
+		windows.CloseHandle(fromActor)
+		return nil, nil, nil, err
+	}
+	r := os.NewFile(uintptr(fromActor), "files-actor-out")
+	w := os.NewFile(uintptr(toActor), "files-actor-in")
+	return r, w, func() { windows.CloseHandle(job) }, nil
+}
+
+// FilesStarters: how the service starts the files helper and the files action for
+// session sid, and whom it finds there. For a test program
+// on a real PC only, which must start them as the service does.
+func FilesStarters(sid uint32) (helper func() (io.ReadCloser, io.WriteCloser, func(), error),
+	actor func(string) (io.ReadCloser, io.WriteCloser, func(), error), user func() (string, error)) {
+	p := &platform{sid: sid, logf: func(string, ...any) {}}
+	return p.StartFilesHelper, p.StartFilesActor, p.FilesUser
+}
+
+// FilesUser (the files gate's Service.User): the SID of the user signed in
+// at this worker's session now. The session's files are bound to the user its
+// first files helper ran as; another user at the same session (a sign-out and
+// a sign-in while the stream lasts) gets no files from it.
+func (p *platform) FilesUser() (string, error) {
+	var t windows.Token
+	if err := windows.WTSQueryUserToken(p.sid, &t); err != nil {
+		if errors.Is(err, windows.ERROR_NO_TOKEN) {
+			return "", xfer.ErrNoUser
+		}
+		return "", fmt.Errorf("WTSQueryUserToken: %w", err)
+	}
+	defer t.Close()
+	u, err := t.GetTokenUser()
+	if err != nil {
+		return "", err
+	}
+	return u.User.Sid.String(), nil
 }
 
 // workerPipes: the worker's two ends (it reads svcToWorker, writes
@@ -318,9 +414,8 @@ func (p *workerPipes) closeChild() {
 }
 
 // serve answers the worker until its pipe ends (the worker died or was ended).
-func (p *workerPipes) serve(sc ServiceConfig, sid uint32, logf func(string, ...any)) {
+func (p *workerPipes) serve(sc ServiceConfig, sid uint32, w *os.File, logf func(string, ...any)) {
 	r := os.NewFile(uintptr(p.oursR), "worker-out")
-	w := os.NewFile(uintptr(p.oursW), "worker-in")
 	defer r.Close()
 	defer w.Close()
 	pl := &platform{sid: sid, logf: logf}
@@ -334,7 +429,7 @@ func (p *workerPipes) serve(sc ServiceConfig, sid uint32, logf func(string, ...a
 	}
 	// The files gate, on its own pipe, reading the session THIS service
 	// registered (never the worker's word for it).
-	files := &xfer.Service{GrantPub: sc.GrantPub, Device: sc.Device, StartHelper: pl.StartFilesHelper, Logf: logf,
+	files := &xfer.Service{GrantPub: sc.GrantPub, Device: sc.Device, StartHelper: pl.StartFilesHelper, StartActor: pl.StartFilesActor, User: pl.FilesUser, Logf: logf,
 		View: func() (xfer.SessionView, bool) {
 			sess, link, rights, live, ok := srv.View()
 			return xfer.SessionView{Session: sess, Link: link, Rights: rights, Live: live}, ok

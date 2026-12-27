@@ -265,7 +265,7 @@ func TestHelperRefusesAtOnce(t *testing.T) {
 	h := &helperState{fs: &remoteFS{MemFS: rg.fs}}
 	f := KnownDownloads + `\net`
 	t0 := time.Now()
-	if r, _ := h.list(f); r != NetworkPath {
+	if r, _ := h.listing(f); r != NetworkPath {
 		t.Errorf("list: %v", r)
 	}
 	if r := h.openUp(f, "x.bin", 10, 0, false); r != NetworkPath {

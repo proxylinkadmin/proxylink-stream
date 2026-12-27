@@ -95,3 +95,34 @@ func TestTextArrivingOpensTheNoticeAgain(t *testing.T) {
 		t.Fatal("a nudge after the session ended")
 	}
 }
+
+// Reading the PC's clipboard (a get) opens the notice again too, at most once
+// per notice.UnfoldFor, shared with puts; never for a refused get.
+func TestReadingTheClipboardOpensTheNoticeAgain(t *testing.T) {
+	f := newFx(t)
+	f.plat.helper = goodHelper
+	get := func() input.Result {
+		r, _ := f.srv.Handle(TClipGet, nil)
+		return r
+	}
+	if get() != input.NoRight || f.plat.nudges != 0 {
+		t.Fatal("a get with no session nudged the notice")
+	}
+	f.start(t, grant.View|grant.ClipToPC, "A")
+	if get() != input.NoRight || f.plat.nudges != 0 {
+		t.Fatal("a refused get nudged the notice")
+	}
+	f.start(t, grant.View|grant.ClipFromPC|grant.ClipToPC, "A")
+	if get() != input.Applied || f.plat.nudges != 1 {
+		t.Fatalf("an answered get: %d nudges", f.plat.nudges)
+	}
+	f.now = f.now.Add(notice.UnfoldFor - time.Millisecond)
+	if r, _ := f.srv.Handle(TClipPut, unitsBytes([]uint16{'h'})); r != input.Applied || f.plat.nudges != 1 {
+		t.Fatal("a put right after a get nudged again while the notice is open")
+	}
+	f.now = f.now.Add(time.Millisecond)
+	get()
+	if f.plat.nudges != 2 {
+		t.Fatalf("after %s: %d nudges", notice.UnfoldFor, f.plat.nudges)
+	}
+}

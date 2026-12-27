@@ -9,6 +9,25 @@ import "unsafe"
 // the same rules as C on amd64 (natural alignment), and the Layouts table at
 // the bottom lets the checker prove size and field offsets against mingw-w64.
 
+// File ids and rename by handle.
+type FILE_ID_INFO struct {
+	VolumeSerialNumber uint64
+	FileId             [16]byte
+}
+type FILE_ID_DESCRIPTOR struct {
+	DwSize uint32
+	Type   uint32
+	FileId [2]uint64 // the union: the 64-bit id in the first half, or all 16 bytes
+}
+
+// FILE_RENAME_INFO without its variable tail: FileName begins at offset 20.
+type FILE_RENAME_INFO struct {
+	ReplaceIfExists uint32
+	RootDirectory   uintptr
+	FileNameLength  uint32
+	FileName        [1]uint16
+}
+
 type POINT struct{ X, Y int32 }
 type RECT struct{ Left, Top, Right, Bottom int32 }
 
@@ -229,10 +248,17 @@ var Layouts = func() []Layout {
 		ki KEYBDINPUT
 		in INPUT
 		gt GUITHREADINFO
+		ii FILE_ID_INFO
+		de FILE_ID_DESCRIPTOR
+		ri FILE_RENAME_INFO
 	)
 	return []Layout{
 		{"GUITHREADINFO", unsafe.Sizeof(gt), []Field{{"cbSize", unsafe.Offsetof(gt.CbSize)}, {"flags", unsafe.Offsetof(gt.Flags)},
 			{"hwndActive", unsafe.Offsetof(gt.HwndActive)}, {"hwndFocus", unsafe.Offsetof(gt.HwndFocus)}, {"rcCaret", unsafe.Offsetof(gt.RcCaret)}}},
+		{"FILE_ID_INFO", unsafe.Sizeof(ii), []Field{{"VolumeSerialNumber", unsafe.Offsetof(ii.VolumeSerialNumber)}, {"FileId", unsafe.Offsetof(ii.FileId)}}},
+		{"FILE_ID_DESCRIPTOR", unsafe.Sizeof(de), []Field{{"dwSize", unsafe.Offsetof(de.DwSize)}, {"Type", unsafe.Offsetof(de.Type)}, {"FileId", unsafe.Offsetof(de.FileId)}}},
+		{"FILE_RENAME_INFO", unsafe.Sizeof(ri), []Field{{"ReplaceIfExists", unsafe.Offsetof(ri.ReplaceIfExists)}, {"RootDirectory", unsafe.Offsetof(ri.RootDirectory)},
+			{"FileNameLength", unsafe.Offsetof(ri.FileNameLength)}, {"FileName", unsafe.Offsetof(ri.FileName)}}},
 		{"MOUSEINPUT", unsafe.Sizeof(mi), []Field{{"dx", unsafe.Offsetof(mi.Dx)}, {"dy", unsafe.Offsetof(mi.Dy)}, {"mouseData", unsafe.Offsetof(mi.MouseData)},
 			{"dwFlags", unsafe.Offsetof(mi.DwFlags)}, {"time", unsafe.Offsetof(mi.Time)}, {"dwExtraInfo", unsafe.Offsetof(mi.ExtraInfo)}}},
 		{"KEYBDINPUT", unsafe.Sizeof(ki), []Field{{"wVk", unsafe.Offsetof(ki.WVk)}, {"wScan", unsafe.Offsetof(ki.WScan)},

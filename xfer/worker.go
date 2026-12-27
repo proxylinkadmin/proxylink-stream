@@ -27,24 +27,44 @@ type FileConn interface {
 }
 
 // Client is the worker's side of the files pipe to the service: one request
-// at a time, an answer with the id it sent, within Wait.
+// at a time, an answer with the id it sent, within Wait (a write, an abort, a
+// download's end; 0 = 15 s) or SlowWait (a transfer's open, a listing, a read,
+// a clean; 0 = the service's DefaultSlowWait + 15 s); a commit gets SlowWait
+// plus the final hash of the largest transfer at FinishRate. Each is longer
+// than the service's own wait for the helper, so the service's answer (its
+// helper_failed included) is the one the worker reads.
+//
+// A rename or a delete (TAct) goes beside them: its answer is found by its id
+// whenever it comes, so a slow one holds up nothing.
 type Client struct {
-	Wait    time.Duration
-	mu      sync.Mutex
-	w       io.Writer
-	ans     chan []byte
-	dead    chan struct{}
-	Dropped atomic.Uint64
+	Wait     time.Duration
+	SlowWait time.Duration
+	mu       sync.Mutex
+	w        io.Writer
+	wmu      sync.Mutex // one frame on the pipe at a time
+	ans      chan []byte
+	amu      sync.Mutex
+	acts     map[uint32]chan Result // the TActs without an answer yet
+	dead     chan struct{}
+	Dropped  atomic.Uint64
 }
 
 func NewClient(r io.Reader, w io.Writer) *Client {
-	c := &Client{w: w, ans: make(chan []byte, 2), dead: make(chan struct{})}
+	c := &Client{w: w, ans: make(chan []byte, 2), dead: make(chan struct{}), acts: map[uint32]chan Result{}}
 	go func() {
 		defer close(c.dead)
 		for {
 			typ, p, err := readPipe(r, ListBudget+5)
 			if err != nil || typ != TAnswer || len(p) < 5 {
 				return
+			}
+			c.amu.Lock()
+			act := c.acts[binary.BigEndian.Uint32(p)]
+			delete(c.acts, binary.BigEndian.Uint32(p))
+			c.amu.Unlock()
+			if act != nil {
+				act <- Result(p[4])
+				continue
 			}
 			select {
 			case c.ans <- p:
@@ -55,18 +75,79 @@ func NewClient(r io.Reader, w io.Writer) *Client {
 	return c
 }
 
+func (c *Client) waitFor(typ byte) time.Duration {
+	fast := c.Wait
+	if fast <= 0 {
+		fast = 15 * time.Second // the service's own helper waits are 2 x 5 s
+	}
+	slow := c.SlowWait
+	if slow <= 0 {
+		slow = DefaultSlowWait + 15*time.Second
+	}
+	switch typ {
+	case TTransfer, TList, TRead, TClean, TMkdir:
+		return max(slow, fast)
+	case TCommit:
+		return max(slow, fast) + time.Duration(MaxCap/FinishRate)*time.Second
+	}
+	return fast
+}
+
+func (c *Client) write(typ byte, id uint32, p []byte) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	return writePipe(c.w, typ, append(binary.BigEndian.AppendUint32(nil, id), p...))
+}
+
+// actMargin: what the worker waits longer for an action than the service does.
+const actMargin = 8 * time.Second
+
+// act: a rename or a delete. Once its frame was begun the service may have it, so
+// everything but its answer is helper_failed. The service starts nothing held for
+// longer than ActionHoldMax and answers within ActionRunMax of the start.
+func (c *Client) act(p []byte) Result {
+	if len(p) < 4 {
+		return HelperFailed
+	}
+	held := time.Duration(binary.BigEndian.Uint32(p)) * time.Millisecond
+	id, got := newID(), make(chan Result, 1)
+	c.amu.Lock()
+	c.acts[id] = got
+	c.amu.Unlock()
+	defer func() {
+		c.amu.Lock()
+		delete(c.acts, id)
+		c.amu.Unlock()
+	}()
+	if c.write(TAct, id, p) != nil {
+		return HelperFailed
+	}
+	t := time.NewTimer(max(ActionHoldMax-held, 0) + ActionRunMax + actMargin)
+	defer t.Stop()
+	select {
+	case r := <-got:
+		return r
+	case <-c.dead:
+	case <-t.C:
+	}
+	return HelperFailed
+}
+
 func (c *Client) Ask(typ byte, p []byte) (Result, []byte) {
+	if typ == TAct {
+		return c.act(p), nil
+	}
+	came := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if typ == TMkdir && len(p) >= 4 {
+		addHeld(p, time.Since(came)) // it waited here for the request before
+	}
 	id := newID()
-	if writePipe(c.w, typ, append(binary.BigEndian.AppendUint32(nil, id), p...)) != nil {
+	if c.write(typ, id, p) != nil {
 		return Busy, nil
 	}
-	wait := c.Wait
-	if wait <= 0 {
-		wait = 15 * time.Second // the service's own helper waits are 2 x 5 s
-	}
-	t := time.NewTimer(wait)
+	t := time.NewTimer(c.waitFor(typ))
 	defer t.Stop()
 	for {
 		select {
@@ -106,10 +187,28 @@ type Worker struct {
 	// every files connection, so a relay that drops one cannot replay the
 	// page's earlier MAC'd list requests on the next. nil: the worker's own.
 	ListSeq *ListSeq
+	// Spent: the transfer ids of the SESSION, for the same reason: an id refused
+	// on one files connection (locked, expired) must not act on the next one
+	// (gate.go). nil: the worker's own.
+	Spent *SpentIDs
 	// Live: the session's grant has not run out (the worker's own check).
 	Live func() bool
 	// Desktop: the input desktop's name ("Default" while in use). nil: always.
-	Desktop   func() string
+	Desktop func() string
+	// Held: the input hold is on (the way back from a
+	// secure desktop, until the click that ends it). A write (an upload or a
+	// make-folder) is not STARTED while it is: answered waiting_for_click
+	// (its own word), which
+	// the page's batch takes as "pause and ask again", never "not sent". nil:
+	// never held.
+	Held func() bool
+	// Shown: this session's first frame was
+	// handed to the pacer. Before it no write (an upload or a make-folder)
+	// is started: a new session does not inherit the previous one's hold, so
+	// a request must never land in a session no picture of which went out.
+	// Answered locked (a pause). Listing and downloads read and are not
+	// gated. nil: always shown.
+	Shown     func() bool
 	LockGrace time.Duration // 0 = 2 minutes
 	Logf      func(string, ...any)
 	// ackStep: bytes between upload acks (0 = TimeEvery). Tests only: a PC
@@ -117,10 +216,13 @@ type Worker struct {
 	ackStep uint64
 
 	mu   sync.Mutex
-	used map[uint64]bool
 	up   *wUp
 	down *wDown
-	lim  *Limiter
+	// acting: a rename or a delete was handed over and has no answer yet. It
+	// takes the up slot, but it is not w.up: nothing that ends an upload
+	// (watchDesktop, data, abort, finish) may end it with a word of its own.
+	acting bool
+	lim    *Limiter
 	// A commit or a clean that arrived while the PC was locked waits
 	// here for the unlock (a commit is aborted at the grace with its part)
 	pendCommit []byte
@@ -128,9 +230,20 @@ type Worker struct {
 	paused     atomic.Bool
 	lockedAt   time.Time
 	revoked    atomic.Bool
+	named      atomic.Bool
 
 	Counts struct {
 		Refused, BadMAC, DroppedWhilePaused, Started, HeldWhileLocked uint64
+		// Folders: make-folder transfers answered (Dir 3)
+		Folders uint64
+		// Actions: renames and deletes answered
+		Actions uint64
+		// BeforePicture: writes answered locked because this session had
+		// sent no frame yet
+		BeforePicture uint64
+		// HeldForBytes: commits that came before the last byte was written
+		// and waited for it
+		HeldForBytes uint64
 	}
 }
 
@@ -207,7 +320,9 @@ func endFrame(id uint64, r Result, size uint64, sha []byte) []byte {
 // Run serves the file connection until it ends or ctx is done. The first
 // frame must name this session.
 func (w *Worker) Run(ctx context.Context) error {
-	w.used = map[uint64]bool{}
+	if w.Spent == nil {
+		w.Spent = &SpentIDs{}
+	}
 	if w.ListSeq == nil {
 		w.ListSeq = &ListSeq{}
 	}
@@ -221,16 +336,86 @@ func (w *Worker) Run(ctx context.Context) error {
 	if err != nil || typ != FHello || len(p) != 16 || [16]byte(p) != w.Session {
 		return errors.New("xfer: the file connection did not name this session")
 	}
-	for {
-		typ, p, err := w.Conn.Read()
-		if err != nil {
-			return err
+	w.named.Store(true)
+	// Frames are taken off the connection while an earlier one is worked on, and
+	// their time noted: how long an action was held decides whether it starts. frameQueue bounds what is kept.
+	frames := make(chan wFrame, frameQueue)
+	var readErr error // read only after frames is closed
+	go func() {
+		defer close(frames)
+		var full queueFull
+		for {
+			typ, p, err := w.Conn.Read()
+			if err != nil {
+				readErr = err
+				return
+			}
+			f := wFrame{typ, p, full.came(time.Now())}
+			select {
+			case frames <- f:
+				continue
+			default:
+			}
+			began := time.Now()
+			select {
+			case frames <- f:
+				full.waited(began, time.Now())
+			case <-ctx.Done():
+				readErr = ctx.Err()
+				return
+			}
 		}
-		if err := w.frame(ctx, typ, p); err != nil {
+	}()
+	for f := range frames {
+		if w.revoked.Load() || ctx.Err() != nil {
+			return errors.New("xfer: the session's files ended") // what is still queued is not done
+		}
+		if err := w.frame(ctx, f); err != nil {
 			return err
 		}
 	}
+	return readErr
 }
+
+// frameQueue: a whole window of data frames and the small ones between them.
+const frameQueue = Window/DataMsg + 64
+
+type wFrame struct {
+	typ  byte
+	p    []byte
+	came time.Time // off the connection
+}
+
+// queueFull: while the queue is full nobody reads the connection, and a frame can
+// lie in the socket for as long. How long is not known, so it is taken to have come
+// when the reader began to wait: an action is then refused (busy) rather than
+// started late. That holds until the reader has read for queueClear without
+// waiting: by then everything that lay there has been read. The reader's alone.
+type queueFull struct{ since, until time.Time }
+
+const queueClear = 2 * time.Second
+
+func (q *queueFull) waited(from, to time.Time) {
+	if q.since.IsZero() {
+		q.since = from
+	}
+	q.until = to
+}
+
+// came: when the frame read at now came, at the earliest.
+func (q *queueFull) came(now time.Time) time.Time {
+	if !q.since.IsZero() && now.Sub(q.until) >= queueClear {
+		q.since = time.Time{}
+	}
+	if q.since.IsZero() {
+		return now
+	}
+	return q.since
+}
+
+// Named: the server named this session on the connection (its Hello came). A connection the
+// server closed before that was never paired with the session (the caller redials more slowly).
+func (w *Worker) Named() bool { return w.named.Load() }
 
 // Stop: the session ends on a revoke (a rights change, a renew refused, a
 // server Stop that says revoke): an upload's part is DELETED (a revoke means
@@ -270,10 +455,11 @@ func (w *Worker) ok() Result {
 	return OK
 }
 
-func (w *Worker) frame(ctx context.Context, typ byte, p []byte) error {
-	switch typ {
+func (w *Worker) frame(ctx context.Context, f wFrame) error {
+	p := f.p
+	switch f.typ {
 	case FTransfer:
-		w.transfer(ctx, p)
+		w.transfer(ctx, p, f.came)
 	case FData:
 		return w.data(p)
 	case FCommit:
@@ -316,7 +502,34 @@ func (w *Worker) refuse(id uint64, r Result) {
 	w.Conn.Write(FEnd, endFrame(id, r, 0, nil))
 }
 
-func (w *Worker) transfer(ctx context.Context, p []byte) {
+func (w *Worker) slotFree(dir byte) Result {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if dir != Down && (w.up != nil || w.acting) || dir == Down && w.down != nil {
+		return Busy
+	}
+	return OK
+}
+
+// mayStart: the desktop, this session's first picture and the hold.
+func (w *Worker) mayStart(dir byte) Result {
+	if w.desk() != "Default" { // not while locked, at sign-in or on a UAC prompt
+		return Locked
+	}
+	if dir != Down && w.Shown != nil && !w.Shown() { // nor before this session's first picture went out
+		w.mu.Lock()
+		w.Counts.BeforePicture++
+		w.mu.Unlock()
+		return Locked
+	}
+	if dir != Down && w.Held != nil && w.Held() { // nor in the hold after a secure desktop
+		return WaitingForClick
+	}
+	return OK
+}
+
+// transfer: came is when its frame came off the connection.
+func (w *Worker) transfer(ctx context.Context, p []byte, came time.Time) {
 	t, err := ParseTransfer(w.GrantPub, p)
 	if err != nil {
 		if errors.Is(err, ErrAuth) {
@@ -326,33 +539,31 @@ func (w *Worker) transfer(ctx context.Context, p []byte) {
 		}
 		return
 	}
-	if err := t.Check(w.Device, w.Link, w.Session); err != nil {
-		if errors.Is(err, ErrNotThis) {
-			w.refuse(t.ID, NotThis)
-		} else {
-			w.refuse(t.ID, Fields)
-		}
-		return
-	}
-	if r := w.ok(); r != OK {
+	// the id first, then what can change with time (gate.go)
+	if r := deliver(w.Spent, t, sameAnswer(t, w.Device, w.Link, w.Session),
+		w.ok,
+		func() Result { return w.slotFree(t.Dir) },
+		func() Result { return w.mayStart(t.Dir) },
+		func() Result { return heldTooLong(t.Dir, came) }); r != OK {
 		w.refuse(t.ID, r)
 		return
 	}
-	w.mu.Lock()
-	if w.used[t.ID] {
+	if isAct(t.Dir) {
+		w.mu.Lock()
+		w.acting = true
 		w.mu.Unlock()
-		w.refuse(t.ID, Replayed)
+		go w.act(t, p, came)
 		return
 	}
-	w.used[t.ID] = true
-	busy := t.Dir == Up && w.up != nil || t.Dir == Down && w.down != nil
-	w.mu.Unlock()
-	if busy {
-		w.refuse(t.ID, Busy)
-		return
-	}
-	if w.desk() != "Default" { // not while locked, at sign-in or on a UAC prompt
-		w.refuse(t.ID, Locked)
+	if t.Dir == MakeFolder {
+		// one end, no data, no window: the service answers for the helper and
+		// nothing stays open (the frame loop waits for it, so no other upload
+		// starts meanwhile: the up slot)
+		r, _ := w.Svc.Ask(TMkdir, withHeld(came, p))
+		w.mu.Lock()
+		w.Counts.Folders++
+		w.mu.Unlock()
+		w.Conn.Write(FEnd, endFrame(t.ID, r, 0, nil))
 		return
 	}
 	if r, _ := w.Svc.Ask(TTransfer, p); r != OK {
@@ -379,6 +590,17 @@ func (w *Worker) transfer(ctx context.Context, p []byte) {
 	w.down = d
 	w.mu.Unlock()
 	go w.pump(dctx, d)
+}
+
+// act: a rename or a delete, handed over beside the frame loop. Its end is the
+// answer of the process that did it, whatever became of the session meanwhile.
+func (w *Worker) act(t Transfer, p []byte, came time.Time) {
+	r, _ := w.Svc.Ask(TAct, withHeld(came, p))
+	w.mu.Lock()
+	w.acting = false
+	w.Counts.Actions++
+	w.mu.Unlock()
+	w.Conn.Write(FEnd, endFrame(t.ID, r, 0, nil))
 }
 
 // data: an upload's bytes, in order, never past the declared size. While the
@@ -443,9 +665,16 @@ func (w *Worker) data(p []byte) error {
 	if ack {
 		u.lastAck = next
 	}
+	var held []byte
+	if next == u.t.Size && w.pendCommit != nil && !w.paused.Load() {
+		held, w.pendCommit = w.pendCommit, nil
+	}
 	w.mu.Unlock()
 	if ack {
 		w.Conn.Write(FAck, append(binary.BigEndian.AppendUint64(nil, id), binary.BigEndian.AppendUint64(nil, next)...))
+	}
+	if held != nil {
+		w.commit(held) // the commit that came before the last byte (it checks again)
 	}
 	return nil
 }
@@ -470,6 +699,18 @@ func (w *Worker) commit(p []byte) {
 		// its part (watchDesktop)
 		w.pendCommit = append([]byte(nil), p...)
 		w.Counts.HeldWhileLocked++
+		w.mu.Unlock()
+		return
+	}
+	if u != nil && u.t.ID == c.ID && c.Size == u.t.Size && next < u.t.Size {
+		// A commit for the declared size that came before every byte was
+		// written (a page that commits when it has SENT the last byte, while
+		// a pause made the PC drop some and ingest sends them again from the
+		// PC's offset): it waits for the last byte (data), instead of ending
+		// the upload size_changed and deleting its part. The checks are the
+		// same when it runs.
+		w.pendCommit = append([]byte(nil), p...)
+		w.Counts.HeldForBytes++
 		w.mu.Unlock()
 		return
 	}

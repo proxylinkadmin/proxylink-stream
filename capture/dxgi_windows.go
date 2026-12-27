@@ -48,18 +48,20 @@ type dxgi struct {
 	staging            *winabi.Obj
 	stagingW, stagingH uint32
 
+	// target: Windows' name of the screen to show ("" = the one at the
+	// desktop's origin, else the first). outName, outRect: the one shown.
+	target  string
+	outName string
+	outRect rect
+
 	holding bool // AcquireNextFrame succeeded and ReleaseFrame is owed
+	fresh   bool // built and no picture handed out yet (keepFrame)
 	mapped  int  // 0 nothing, 1 MapDesktopSurface, 2 staging texture Map
 	pic     media.BGRA
 }
 
-const (
-	reopenTries = 8
-	reopenSleep = 50 * time.Millisecond
-)
-
-func openDXGI(desk *follower, st *Stats) (*dxgi, error) {
-	d := &dxgi{desk: desk}
+func openDXGI(desk *follower, st *Stats, target string) (*dxgi, error) {
+	d := &dxgi{desk: desk, target: target}
 	if err := d.build(st); err != nil {
 		d.teardown()
 		return nil, err
@@ -69,34 +71,60 @@ func openDXGI(desk *follower, st *Stats) (*dxgi, error) {
 
 func (d *dxgi) name() string { return "dxgi" }
 
+func (d *dxgi) shows() (string, rect) { return d.outName, d.outRect }
+
+// retarget: show another screen (by Windows' name; "" = the main one). The
+// duplication is built again from nothing.
+func (d *dxgi) retarget(name string, _ rect, st *Stats) error {
+	d.target = name
+	return d.rebuild(st, "another screen is shown")
+}
+
 func hrIs(r uintptr, code uint32) bool { return uint32(r) == code }
 
 // build creates factory, device and duplication from nothing.
 func (d *dxgi) build(st *Stats) error {
+	d.desk.at.Set("loading dxgi.dll")
 	if err := dxgiDLL.Load(); err != nil {
 		return err
 	}
+	d.desk.at.Set("loading d3d11.dll")
 	if err := d3d11DLL.Load(); err != nil {
 		return err
 	}
+	d.desk.at.Set("dxgi CreateDXGIFactory1")
 	r, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&winabi.IID_IDXGIFactory1)), uintptr(unsafe.Pointer(&d.factory)))
 	if err := winabi.Check(r); err != nil {
 		return fmt.Errorf("CreateDXGIFactory1: %w", err)
 	}
-	// Choose adapter and output.
-	var firstA, firstO *winabi.Obj
-	found := false
-	for adapterIdx := uintptr(0); !found; adapterIdx++ {
+	// Choose adapter and output: the one named d.target when it is attached,
+	// else the one at the desktop's origin, else the first attached one.
+	type cand struct {
+		a, o *winabi.Obj
+		od   winabi.DXGI_OUTPUT_DESC
+	}
+	var first, zero, tgt cand
+	drop := func(c *cand) {
+		winabi.Release(&c.a)
+		winabi.Release(&c.o)
+	}
+	done := false
+	for ai := uintptr(0); !done; ai++ {
 		var a *winabi.Obj
-		r := d.factory.Call(winabi.IDXGIFactory1_EnumAdapters1, adapterIdx, uintptr(unsafe.Pointer(&a)))
+		d.desk.at.Set("dxgi EnumAdapters1")
+		r := d.factory.Call(winabi.IDXGIFactory1_EnumAdapters1, ai, uintptr(unsafe.Pointer(&a)))
 		if hrIs(r, winabi.DXGI_ERROR_NOT_FOUND) {
 			break
 		}
 		if err := winabi.Check(r); err != nil {
-			return fmt.Errorf("EnumAdapters1(%d): %w", adapterIdx, err)
+			drop(&first)
+			drop(&zero)
+			drop(&tgt)
+			return fmt.Errorf("EnumAdapters1(%d): %w", ai, err)
 		}
 		for oi := uintptr(0); ; oi++ {
 			var o *winabi.Obj
+			d.desk.at.Set("dxgi EnumOutputs")
 			r := a.Call(winabi.IDXGIAdapter_EnumOutputs, oi, uintptr(unsafe.Pointer(&o)))
 			if winabi.Check(r) != nil { // DXGI_ERROR_NOT_FOUND ends the list; any other failure ends this adapter too
 				break
@@ -106,32 +134,55 @@ func (d *dxgi) build(st *Stats) error {
 				winabi.Release(&o)
 				continue
 			}
-			if od.DesktopCoordinates.Left == 0 && od.DesktopCoordinates.Top == 0 {
-				winabi.Release(&firstA)
-				winabi.Release(&firstO)
+			take := func(c *cand) {
 				a.Call(winabi.IUnknown_AddRef)
-				firstA, firstO, found = a, o, true
-				break
+				o.Call(winabi.IUnknown_AddRef)
+				*c = cand{a, o, od}
 			}
-			if firstO == nil {
-				a.Call(winabi.IUnknown_AddRef)
-				firstA, firstO = a, o
-			} else {
-				winabi.Release(&o)
+			if d.target != "" && tgt.o == nil && syscall.UTF16ToString(od.DeviceName[:]) == d.target {
+				take(&tgt)
+				done = true
+			}
+			if zero.o == nil && od.DesktopCoordinates.Left == 0 && od.DesktopCoordinates.Top == 0 {
+				take(&zero)
+				if d.target == "" {
+					done = true
+				}
+			}
+			if first.o == nil {
+				take(&first)
+			}
+			winabi.Release(&o)
+			if done {
+				break
 			}
 		}
 		winabi.Release(&a)
 	}
-	if firstO == nil {
+	pick := &first
+	if tgt.o != nil {
+		pick = &tgt
+	} else if zero.o != nil {
+		pick = &zero
+	}
+	if pick.o == nil {
 		return errors.New("no display output is attached to the desktop on any adapter")
 	}
-	d.adapter, d.output = firstA, firstO
+	d.adapter, d.output = pick.a, pick.o
+	pick.a, pick.o = nil, nil
+	d.outName = syscall.UTF16ToString(pick.od.DeviceName[:])
+	c := pick.od.DesktopCoordinates
+	d.outRect = rect{c.Left, c.Top, c.Right - c.Left, c.Bottom - c.Top}
+	drop(&first)
+	drop(&zero)
+	drop(&tgt)
 
 	var ad winabi.DXGI_ADAPTER_DESC
 	if d.adapter.Do(winabi.IDXGIAdapter_GetDesc, uintptr(unsafe.Pointer(&ad))) == nil {
 		st.Adapter = syscall.UTF16ToString(ad.Description[:])
 	}
 
+	d.desk.at.Set("D3D11CreateDevice")
 	r, _, _ = procD3D11CreateDevice.Call(
 		uintptr(unsafe.Pointer(d.adapter)), winabi.D3D_DRIVER_TYPE_UNKNOWN, 0, 0,
 		0, 0, winabi.D3D11_SDK_VERSION,
@@ -143,6 +194,7 @@ func (d *dxgi) build(st *Stats) error {
 	if err != nil {
 		return fmt.Errorf("IDXGIOutput1 (Windows 8 or later is needed): %w", err)
 	}
+	d.desk.at.Set("dxgi DuplicateOutput")
 	r = out1.Call(winabi.IDXGIOutput1_DuplicateOutput, uintptr(unsafe.Pointer(d.device)), uintptr(unsafe.Pointer(&d.dup)))
 	winabi.Release(&out1)
 	if err := winabi.Check(r); err != nil {
@@ -156,11 +208,13 @@ func (d *dxgi) build(st *Stats) error {
 	}
 	st.InSystemMemory = d.desc.DesktopImageInSystemMemory != 0
 	st.Rotation = d.desc.Rotation
+	d.fresh = true
 	return nil
 }
 
 // release gives the held frame back to Windows.
 func (d *dxgi) release() {
+	d.desk.at.Set("dxgi Unmap, ReleaseFrame")
 	switch d.mapped {
 	case 1:
 		d.dup.Call(winabi.IDXGIOutputDuplication_UnMapDesktopSurface)
@@ -179,6 +233,7 @@ func (d *dxgi) teardown() {
 	if d.dup != nil {
 		d.release()
 	}
+	d.desk.at.Set("dxgi release of the duplication and its device")
 	d.mapped, d.holding = 0, false
 	winabi.Release(&d.staging)
 	winabi.Release(&d.dup)
@@ -196,18 +251,20 @@ func (d *dxgi) close() { d.teardown() }
 func (d *dxgi) rebuild(st *Stats, why string) error {
 	st.Reinits++
 	st.LastError = why
-	var err error
-	for i := 0; i < reopenTries; i++ {
+	err := reopen(d.desk.ending.Load, func() error {
 		d.teardown()
 		if _, derr := d.desk.follow(true); derr != nil {
 			st.LastError = derr.Error()
 		}
-		if err = d.build(st); err == nil {
-			return nil
+		err := d.build(st)
+		if err != nil {
+			st.ReinitFailures++
+			st.LastError = err.Error()
 		}
-		st.ReinitFailures++
-		st.LastError = err.Error()
-		time.Sleep(reopenSleep)
+		return err
+	})
+	if err == nil {
+		return nil
 	}
 	d.teardown()
 	return fmt.Errorf("desktop duplication could not be rebuilt after %s: %w", why, err)
@@ -234,6 +291,7 @@ func (d *dxgi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 		}
 		var info winabi.DXGI_OUTDUPL_FRAME_INFO
 		var res *winabi.Obj
+		d.desk.at.Set("dxgi AcquireNextFrame")
 		r := d.dup.Call(winabi.IDXGIOutputDuplication_AcquireNextFrame,
 			uintptr(left/time.Millisecond), uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&res)))
 		if hrIs(r, winabi.DXGI_ERROR_WAIT_TIMEOUT) {
@@ -251,7 +309,7 @@ func (d *dxgi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 			continue
 		}
 		d.holding = true
-		if info.LastPresentTime == 0 {
+		if !keepFrame(d.fresh, info.LastPresentTime) {
 			// Only the pointer moved; the picture is the one already sent.
 			winabi.Release(&res)
 			d.release()
@@ -260,6 +318,7 @@ func (d *dxgi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 			}
 			continue
 		}
+		d.desk.at.Set("dxgi reading the frame (map or copy)")
 		err := d.mapFrame(res)
 		winabi.Release(&res)
 		if err != nil {
@@ -272,6 +331,7 @@ func (d *dxgi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 			}
 			continue
 		}
+		d.fresh = false
 		d.pic.Captured = time.Now()
 		return &d.pic, nil
 	}
@@ -308,13 +368,16 @@ func (d *dxgi) mapFrame(res *winabi.Obj) error {
 			SampleDesc: winabi.DXGI_SAMPLE_DESC{Count: 1}, Usage: winabi.D3D11_USAGE_STAGING,
 			CPUAccessFlags: winabi.D3D11_CPU_ACCESS_READ,
 		}
+		d.desk.at.Set("d3d11 CreateTexture2D")
 		if err := d.device.Do(winabi.ID3D11Device_CreateTexture2D, uintptr(unsafe.Pointer(&sd)), 0, uintptr(unsafe.Pointer(&d.staging))); err != nil {
 			return fmt.Errorf("CreateTexture2D(staging): %w", err)
 		}
 		d.stagingW, d.stagingH = td.Width, td.Height
 	}
+	d.desk.at.Set("d3d11 CopyResource")
 	d.ctx.Call(winabi.ID3D11DeviceContext_CopyResource, uintptr(unsafe.Pointer(d.staging)), uintptr(unsafe.Pointer(tex))) // returns nothing
 	var ms winabi.D3D11_MAPPED_SUBRESOURCE
+	d.desk.at.Set("d3d11 Map")
 	if err := d.ctx.Do(winabi.ID3D11DeviceContext_Map, uintptr(unsafe.Pointer(d.staging)), 0, winabi.D3D11_MAP_READ, 0, uintptr(unsafe.Pointer(&ms))); err != nil {
 		return fmt.Errorf("Map(staging): %w", err)
 	}

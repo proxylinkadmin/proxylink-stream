@@ -37,6 +37,21 @@ const (
 
 func isNameSurrogate(tag uint32) bool { return tag&reparseNameSurrogate != 0 }
 
+// isCloudTag: a tag of the cloud-files family
+// (IO_REPARSE_TAG_CLOUD 0x9000001A and CLOUD_1..CLOUD_F, 0x9000101A ..
+// 0x9000F01A: the provider number sits in bits 12-15), which OneDrive and
+// every other sync engine on the Cloud Files API set on what it syncs,
+// pinned or online-only alike. Never a name surrogate.
+func isCloudTag(tag uint32) bool { return tag&0xFFFF0FFF == 0x9000001A }
+
+// phcmRefused: what
+// RtlSetThreadPlaceholderCompatibilityMode returned is a refusal, not the
+// thread's previous mode. The call returns a CHAR in AL: the previous mode
+// (0 application default, 1 disguise, 2 expose), or a negative value
+// (PHCM_ERROR_INVALID_PARAMETER -1, PHCM_ERROR_NO_TEB -2). Only the low byte
+// counts, whatever the rest of the register holds.
+func phcmRefused(ret uintptr) bool { return int8(ret) < 0 }
+
 // parseReparse: the substitute name of a junction or symbolic link from the
 // REPARSE_DATA_BUFFER that FSCTL_GET_REPARSE_POINT returned. Any other tag:
 // ok false. Every offset is checked against the buffer.
@@ -209,4 +224,23 @@ func cleanAbs(p string) (string, error) {
 // Redirection, which the walk opens as before).
 func localDevice(target string) bool {
 	return strings.HasPrefix(target, `\Device\HarddiskVolume`) || strings.HasPrefix(target, `\Device\HarddiskDmVolumes\`)
+}
+
+// createErr: Controlled Folder Access
+// refuses a create by an app it does not allow with "not found"
+// (ERROR_FILE_NOT_FOUND, measured: CreateFile and NtCreateFile alike), not
+// "access denied". A FILE_CREATE of ONE checked name relative to a folder we
+// hold open cannot be "not found" otherwise, so it is said as denied (the
+// word whose sentence names Controlled folder access as a possibility, and
+// that the batch counts).
+//
+// NOT measured: a parent that
+// Explorer deleted with POSIX delete semantics (1903+ NTFS) while we hold
+// it. If NTFS answers a create in it as not found, this says denied there
+// too; on the batch's target both words stop, so nothing else changes.
+func createErr(err error) error {
+	if errors.Is(err, ErrNotFound) {
+		return ErrDenied
+	}
+	return err
 }

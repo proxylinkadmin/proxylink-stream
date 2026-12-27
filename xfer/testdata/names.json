@@ -1,602 +1,2107 @@
 {
- "about": "The name and folder rules, ONE fixture for every copy of them (xfer/names.go here, and the browser page and the server on the other side). Switches as shipped: files without input OFF, Explorer-read files OFF.",
+ "about": "The name and folder rules, ONE fixture for every copy of them (xfer/names.go here, and the browser page and the server on the other side; `word` is FolderWord). Switches as shipped: files without input OFF, Explorer-read files OFF.",
  "folders": [
   {
    "folder": "known:downloads",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "word": "Downloads"
   },
   {
    "folder": "known:desktop",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "word": "Desktop"
   },
   {
    "folder": "known:documents",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "word": "Documents"
   },
   {
    "folder": "known:downloads\\sub",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "word": "a folder in Downloads"
   },
   {
    "folder": "known:downloads\\a\\b",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "word": "a folder in Downloads"
   },
   {
    "folder": "known:desktop\\x y",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "word": "a folder in Desktop"
   },
   {
    "folder": "known:documents\\WindowsPowerShell",
    "check": "",
-   "upload": "upload_powershell_folder"
+   "upload": "upload_powershell_folder",
+   "word": "a folder in Documents"
   },
   {
    "folder": "known:documents\\windowspowershell\\Modules",
    "check": "",
-   "upload": "upload_powershell_folder"
+   "upload": "upload_powershell_folder",
+   "word": "a folder in Documents"
   },
   {
    "folder": "known:documents\\PowerShell",
    "check": "",
-   "upload": "upload_powershell_folder"
+   "upload": "upload_powershell_folder",
+   "word": "a folder in Documents"
   },
   {
    "folder": "known:documents\\powershell\\x",
    "check": "",
-   "upload": "upload_powershell_folder"
+   "upload": "upload_powershell_folder",
+   "word": "a folder in Documents"
   },
   {
    "folder": "known:documents\\WindowsPowerShell2",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "word": "a folder in Documents"
   },
   {
    "folder": "known:documents\\sub\\WindowsPowerShell",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "word": "a folder in Documents"
   },
   {
    "folder": "known:downloads\\WindowsPowerShell",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "word": "a folder in Downloads"
   },
   {
    "folder": "known:music",
    "check": "folder_not_a_local_path",
-   "upload": "folder_not_a_local_path"
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
   },
   {
    "folder": "known:",
    "check": "folder_not_a_local_path",
-   "upload": "folder_not_a_local_path"
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
   },
   {
    "folder": "known:downloads\\",
    "check": "folder_not_a_local_path",
-   "upload": "folder_not_a_local_path"
+   "upload": "folder_not_a_local_path",
+   "word": "Downloads"
   },
   {
    "folder": "known:downloads\\..",
    "check": "name_dots",
-   "upload": "name_dots"
+   "upload": "name_dots",
+   "word": "a folder in Downloads"
   },
   {
    "folder": "known:downloads\\a‮b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "word": "a folder in Downloads"
   },
   {
    "folder": "known:downloads\\con",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "word": "a folder in Downloads"
   },
   {
    "folder": "known:downloads\\a:b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "word": "a folder in Downloads"
   },
   {
    "folder": "C:\\",
    "check": "",
-   "upload": "upload_only_to_downloads_desktop_documents"
+   "upload": "upload_only_to_downloads_desktop_documents",
+   "word": "another folder"
   },
   {
    "folder": "C:\\Users\\anna\\Downloads",
    "check": "",
-   "upload": "upload_only_to_downloads_desktop_documents"
+   "upload": "upload_only_to_downloads_desktop_documents",
+   "word": "another folder"
   },
   {
    "folder": "c:\\x\\y",
    "check": "",
-   "upload": "upload_only_to_downloads_desktop_documents"
+   "upload": "upload_only_to_downloads_desktop_documents",
+   "word": "another folder"
   },
   {
    "folder": "C:\\x\\",
    "check": "folder_not_a_local_path",
-   "upload": "folder_not_a_local_path"
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
   },
   {
    "folder": "C:x",
    "check": "folder_not_a_local_path",
-   "upload": "folder_not_a_local_path"
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
   },
   {
    "folder": "C:/x",
    "check": "folder_not_a_local_path",
-   "upload": "folder_not_a_local_path"
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
   },
   {
    "folder": "\\\\host\\share",
    "check": "folder_network_path",
-   "upload": "folder_network_path"
+   "upload": "folder_network_path",
+   "word": "another folder"
   },
   {
    "folder": "//host/share",
    "check": "folder_network_path",
-   "upload": "folder_network_path"
+   "upload": "folder_network_path",
+   "word": "another folder"
   },
   {
    "folder": "\\\\?\\C:\\x",
    "check": "folder_network_path",
-   "upload": "folder_network_path"
+   "upload": "folder_network_path",
+   "word": "another folder"
   },
   {
    "folder": "\\\\.\\C:",
    "check": "folder_network_path",
-   "upload": "folder_network_path"
+   "upload": "folder_network_path",
+   "word": "another folder"
   },
   {
    "folder": "x",
    "check": "folder_not_a_local_path",
-   "upload": "folder_not_a_local_path"
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
   },
   {
    "folder": "",
    "check": "folder_not_a_local_path",
-   "upload": "folder_not_a_local_path"
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
   },
   {
    "folder": "C:\\a\\..\\b",
    "check": "name_dots",
-   "upload": "name_dots"
+   "upload": "name_dots",
+   "word": "another folder"
   },
   {
    "folder": "C:\\a\\.\\b",
    "check": "name_dots",
-   "upload": "name_dots"
+   "upload": "name_dots",
+   "word": "another folder"
   },
   {
    "folder": "C:\\a:b",
    "check": "folder_not_a_local_path",
-   "upload": "folder_not_a_local_path"
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
   }
  ],
  "names": [
   {
    "name": "report.pdf",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "Report for 2026.pdf",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "a",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "Φάκελος.txt",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "数据.csv",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "emoji😀.png",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "x y.txt",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "",
    "check": "name_empty",
-   "upload": "name_empty"
+   "upload": "name_empty",
+   "folder_name": "name_empty"
   },
   {
    "name": ".",
    "check": "name_dots",
-   "upload": "name_dots"
+   "upload": "name_dots",
+   "folder_name": "name_dots"
   },
   {
    "name": "..",
    "check": "name_dots",
-   "upload": "name_dots"
+   "upload": "name_dots",
+   "folder_name": "name_dots"
   },
   {
    "name": "a.",
    "check": "name_trailing_dot_or_space",
-   "upload": "name_trailing_dot_or_space"
+   "upload": "name_trailing_dot_or_space",
+   "folder_name": "name_trailing_dot_or_space"
   },
   {
    "name": "a ",
    "check": "name_trailing_dot_or_space",
-   "upload": "name_trailing_dot_or_space"
+   "upload": "name_trailing_dot_or_space",
+   "folder_name": "name_trailing_dot_or_space"
   },
   {
    "name": " a",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "a..b",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
-   "name": "a\u003cb",
+   "name": "a<b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
-   "name": "a\u003eb",
+   "name": "a>b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
    "name": "a:b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
    "name": "a\"b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
    "name": "a/b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
    "name": "a\\b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
    "name": "a|b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
    "name": "a?b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
    "name": "a*b",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
    "name": "a:Zone.Identifier",
    "check": "name_forbidden_character",
-   "upload": "name_forbidden_character"
+   "upload": "name_forbidden_character",
+   "folder_name": "name_forbidden_character"
   },
   {
    "name": "invoice‮gpj.exe",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a‎b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a‏b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a⁦b⁩",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a​b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a‍b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a﻿b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a\u2028b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a\u2029b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a\u0007b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "ab",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "ab",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a󠁁b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a͸b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a�b",
    "check": "name_invisible_or_direction_mark",
-   "upload": "name_invisible_or_direction_mark"
+   "upload": "name_invisible_or_direction_mark",
+   "folder_name": "name_invisible_or_direction_mark"
   },
   {
    "name": "a b",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "a　b",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "CON",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "con.txt",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "Con .txt",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "NUL",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "aux.tar.gz",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "PRN",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "COM1",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "com9.log",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "LPT1.txt",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "COM0",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "LPT0",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "COM¹",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "lpt³.txt",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "COM10",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "CONIN$",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "conout$.x",
    "check": "name_reserved_by_windows",
-   "upload": "name_reserved_by_windows"
+   "upload": "name_reserved_by_windows",
+   "folder_name": "name_reserved_by_windows"
   },
   {
    "name": "CONSOLE",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "nul_ok",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "a.proxylink-part",
    "check": "name_is_a_part_file",
-   "upload": "name_is_a_part_file"
+   "upload": "name_is_a_part_file",
+   "folder_name": "name_is_a_part_file"
   },
   {
    "name": "A.PROXYLINK-PART",
    "check": "name_is_a_part_file",
-   "upload": "name_is_a_part_file"
+   "upload": "name_is_a_part_file",
+   "folder_name": "name_is_a_part_file"
   },
   {
    "name": "a.proxylınk-part",
    "check": "name_is_a_part_file",
-   "upload": "name_is_a_part_file"
+   "upload": "name_is_a_part_file",
+   "folder_name": "name_is_a_part_file"
   },
   {
    "name": "a.proxylİnk-part",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "a.proxylink-part.txt",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "x.url",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "X.URL",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "a.lnk",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "a.LnK",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "a.scf",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "Lib.library-ms",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "s.searchConnector-ms",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "desktop.ini",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "Desktop.INI",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "deſktop.ini",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "a.url.txt",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "url",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "desktop.ini.txt",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "a.lnk ",
    "check": "name_trailing_dot_or_space",
-   "upload": "name_trailing_dot_or_space"
+   "upload": "name_trailing_dot_or_space",
+   "folder_name": "name_trailing_dot_or_space"
   },
   {
    "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
    "check": "name_too_long",
-   "upload": "name_too_long"
+   "upload": "name_too_long",
+   "folder_name": "name_too_long"
   },
   {
    "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
   },
   {
    "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
    "check": "name_too_long",
-   "upload": "name_too_long"
+   "upload": "name_too_long",
+   "folder_name": "name_too_long"
   },
   {
    "name": "ß.lnk",
    "check": "",
-   "upload": "name_explorer_reads_this_file"
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
   },
   {
    "name": "ﬀ.txt",
    "check": "",
-   "upload": ""
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "+x.txt",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "-x.txt",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "=1+1.pdf",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "@x.txt",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "X.DLL",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "app.exe.local",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "app.exe.manifest",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "dll",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "notes.dl",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "web.config",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.configx",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.cpl",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.desktopthemepack",
+   "check": "",
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "x.dll",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.dll.txt",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.dllx",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.drv",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.exe",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.lnkx",
+   "check": "",
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "x.localx",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.msi",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.mui",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.ocx",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.scf2",
+   "check": "",
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "x.sys",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.system",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.theme",
+   "check": "",
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "x.themepack",
+   "check": "",
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "x.themes",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.urls",
+   "check": "",
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "x.website",
+   "check": "",
+   "upload": "name_explorer_reads_this_file",
+   "folder_name": "name_explorer_reads_this_file"
+  },
+  {
+   "name": "X.AX",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.acm",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.acmx",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.ax",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.axe",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.im",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.ime",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.rll",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.rllx",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.tsp",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "Control Panel.{21EC2020-3AEA-1069-A2DD-08002B30309D}",
+   "check": "",
+   "upload": "",
+   "folder_name": "folder_name_is_a_shell_object"
+  },
+  {
+   "name": "Invoices",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "PowerShell",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "WindowsPowerShell",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "a.b.c",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "setup.exe.local",
+   "check": "",
+   "upload": "name_loaded_by_other_programs",
+   "folder_name": "name_loaded_by_other_programs"
+  },
+  {
+   "name": "x.{645FF040-5081-101B-9F08-00AA002F954EE}",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.{645FF040-5081-101B-9F08-00AA002F954E}",
+   "check": "",
+   "upload": "",
+   "folder_name": "folder_name_is_a_shell_object"
+  },
+  {
+   "name": "x.{645FF040-5081-101B-9F08-00AA002F954E}.txt",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.{645FF040-5081-101B-9F08-00AA002F954G}",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.{645FF040-5081-101B-9F08-00AA002F954}",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.{645FF040_5081-101B-9F08-00AA002F954E}",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "x.{645ff040-5081-101b-9f08-00aa002f954e}",
+   "check": "",
+   "upload": "",
+   "folder_name": "folder_name_is_a_shell_object"
+  },
+  {
+   "name": "x{645FF040-5081-101B-9F08-00AA002F954E}",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "{645FF040-5081-101B-9F08-00AA002F954E}",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  },
+  {
+   "name": "Τιμολόγια 2026",
+   "check": "",
+   "upload": "",
+   "folder_name": ""
+  }
+ ],
+ "lists": [
+  {
+   "folder": "known:drives",
+   "list": ""
+  },
+  {
+   "folder": "known:drives\\",
+   "list": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:drives\\C",
+   "list": "folder_not_a_local_path"
+  },
+  {
+   "folder": "KNOWN:DRIVES",
+   "list": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:drive",
+   "list": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:drives ",
+   "list": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:downloads",
+   "list": ""
+  },
+  {
+   "folder": "known:documents\\a",
+   "list": ""
+  },
+  {
+   "folder": "D:\\",
+   "list": ""
+  },
+  {
+   "folder": "D:\\Backups",
+   "list": ""
+  },
+  {
+   "folder": "\\\\host\\share",
+   "list": "folder_network_path"
+  },
+  {
+   "folder": "known:",
+   "list": "folder_not_a_local_path"
+  },
+  {
+   "folder": "",
+   "list": "folder_not_a_local_path"
+  }
+ ],
+ "items": [
+  {
+   "folder": "known:downloads",
+   "name": "a.txt",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:downloads",
+   "name": "PowerShell",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:downloads",
+   "name": "a.txt",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:downloads",
+   "name": "PowerShell",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.txt",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "PowerShell",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.txt",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "PowerShell",
+   "kind": 2,
+   "item": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents\\a",
+   "name": "a.txt",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents\\a",
+   "name": "PowerShell",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents\\a",
+   "name": "a.txt",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:documents\\a",
+   "name": "PowerShell",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:documents\\PowerShell",
+   "name": "a.txt",
+   "kind": 1,
+   "item": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents\\PowerShell",
+   "name": "PowerShell",
+   "kind": 1,
+   "item": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents\\PowerShell",
+   "name": "a.txt",
+   "kind": 2,
+   "item": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents\\PowerShell",
+   "name": "PowerShell",
+   "kind": 2,
+   "item": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:drives",
+   "name": "a.txt",
+   "kind": 1,
+   "item": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:drives",
+   "name": "PowerShell",
+   "kind": 1,
+   "item": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:drives",
+   "name": "a.txt",
+   "kind": 2,
+   "item": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:drives",
+   "name": "PowerShell",
+   "kind": 2,
+   "item": "folder_not_a_local_path"
+  },
+  {
+   "folder": "D:\\Backups",
+   "name": "a.txt",
+   "kind": 1,
+   "item": "upload_only_to_downloads_desktop_documents"
+  },
+  {
+   "folder": "D:\\Backups",
+   "name": "PowerShell",
+   "kind": 1,
+   "item": "upload_only_to_downloads_desktop_documents"
+  },
+  {
+   "folder": "D:\\Backups",
+   "name": "a.txt",
+   "kind": 2,
+   "item": "upload_only_to_downloads_desktop_documents"
+  },
+  {
+   "folder": "D:\\Backups",
+   "name": "PowerShell",
+   "kind": 2,
+   "item": "upload_only_to_downloads_desktop_documents"
+  },
+  {
+   "folder": "\\\\host\\share",
+   "name": "a.txt",
+   "kind": 1,
+   "item": "folder_network_path"
+  },
+  {
+   "folder": "\\\\host\\share",
+   "name": "PowerShell",
+   "kind": 1,
+   "item": "folder_network_path"
+  },
+  {
+   "folder": "\\\\host\\share",
+   "name": "a.txt",
+   "kind": 2,
+   "item": "folder_network_path"
+  },
+  {
+   "folder": "\\\\host\\share",
+   "name": "PowerShell",
+   "kind": 2,
+   "item": "folder_network_path"
+  },
+  {
+   "folder": "\\\\?\\C:\\x",
+   "name": "a.txt",
+   "kind": 1,
+   "item": "folder_network_path"
+  },
+  {
+   "folder": "\\\\?\\C:\\x",
+   "name": "PowerShell",
+   "kind": 1,
+   "item": "folder_network_path"
+  },
+  {
+   "folder": "\\\\?\\C:\\x",
+   "name": "a.txt",
+   "kind": 2,
+   "item": "folder_network_path"
+  },
+  {
+   "folder": "\\\\?\\C:\\x",
+   "name": "PowerShell",
+   "kind": 2,
+   "item": "folder_network_path"
+  },
+  {
+   "folder": "known:documents",
+   "name": "",
+   "kind": 1,
+   "item": "name_empty"
+  },
+  {
+   "folder": "known:documents",
+   "name": ".",
+   "kind": 1,
+   "item": "name_dots"
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.dll",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.lnk",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "desktop.ini",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.",
+   "kind": 1,
+   "item": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a ",
+   "kind": 1,
+   "item": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "NUL",
+   "kind": 1,
+   "item": "name_reserved_by_windows"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a:b",
+   "kind": 1,
+   "item": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a\\b",
+   "kind": 1,
+   "item": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a‮b",
+   "kind": 1,
+   "item": "name_invisible_or_direction_mark"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.txt.proxylink-part",
+   "kind": 1,
+   "item": "name_is_a_part_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "windowspowershell",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "Τιμολόγια 2026",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.{645FF040-5081-101B-9F08-00AA002F954E}",
+   "kind": 1,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "",
+   "kind": 2,
+   "item": "name_empty"
+  },
+  {
+   "folder": "known:documents",
+   "name": ".",
+   "kind": 2,
+   "item": "name_dots"
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.dll",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.lnk",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "desktop.ini",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.",
+   "kind": 2,
+   "item": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a ",
+   "kind": 2,
+   "item": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "NUL",
+   "kind": 2,
+   "item": "name_reserved_by_windows"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a:b",
+   "kind": 2,
+   "item": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a\\b",
+   "kind": 2,
+   "item": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a‮b",
+   "kind": 2,
+   "item": "name_invisible_or_direction_mark"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.txt.proxylink-part",
+   "kind": 2,
+   "item": "name_is_a_part_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "windowspowershell",
+   "kind": 2,
+   "item": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents",
+   "name": "Τιμολόγια 2026",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.{645FF040-5081-101B-9F08-00AA002F954E}",
+   "kind": 2,
+   "item": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "a",
+   "kind": 0,
+   "item": "action_kind"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a",
+   "kind": 3,
+   "item": "action_kind"
+  }
+ ],
+ "renames": [
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "",
+   "kind": 1,
+   "rename": "name_empty"
+  },
+  {
+   "folder": "known:documents",
+   "name": "",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "name_empty"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": ".",
+   "kind": 1,
+   "rename": "name_dots"
+  },
+  {
+   "folder": "known:documents",
+   "name": ".",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "name_dots"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "x.dll",
+   "kind": 1,
+   "rename": "name_loaded_by_other_programs"
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.dll",
+   "new_name": "new",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "x.lnk",
+   "kind": 1,
+   "rename": "name_explorer_reads_this_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.lnk",
+   "new_name": "new",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "desktop.ini",
+   "kind": 1,
+   "rename": "name_explorer_reads_this_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "desktop.ini",
+   "new_name": "new",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a.",
+   "kind": 1,
+   "rename": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a ",
+   "kind": 1,
+   "rename": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a ",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "NUL",
+   "kind": 1,
+   "rename": "name_reserved_by_windows"
+  },
+  {
+   "folder": "known:documents",
+   "name": "NUL",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "name_reserved_by_windows"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a:b",
+   "kind": 1,
+   "rename": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a:b",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a\\b",
+   "kind": 1,
+   "rename": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a\\b",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a‮b",
+   "kind": 1,
+   "rename": "name_invisible_or_direction_mark"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a‮b",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "name_invisible_or_direction_mark"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a.txt.proxylink-part",
+   "kind": 1,
+   "rename": "name_is_a_part_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.txt.proxylink-part",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "name_is_a_part_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "windowspowershell",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "windowspowershell",
+   "new_name": "new",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "Τιμολόγια 2026",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "Τιμολόγια 2026",
+   "new_name": "new",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "x.{645FF040-5081-101B-9F08-00AA002F954E}",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.{645FF040-5081-101B-9F08-00AA002F954E}",
+   "new_name": "new",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "old",
+   "kind": 1,
+   "rename": "new_name_is_the_old_name"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "OLD",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "PowerShell",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "POWERSHELL",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:downloads",
+   "name": "old",
+   "new_name": "PowerShell",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents\\a",
+   "name": "old",
+   "new_name": "PowerShell",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "setup.exe.local",
+   "kind": 1,
+   "rename": "name_loaded_by_other_programs"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "web.config",
+   "kind": 1,
+   "rename": "name_loaded_by_other_programs"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "x.dllx",
+   "kind": 1,
+   "rename": "name_loaded_by_other_programs"
+  },
+  {
+   "folder": "known:documents",
+   "name": "é",
+   "new_name": "é",
+   "kind": 1,
+   "rename": ""
+  },
+  {
+   "folder": "D:\\",
+   "name": "old",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "upload_only_to_downloads_desktop_documents"
+  },
+  {
+   "folder": "known:drives",
+   "name": "old",
+   "new_name": "new",
+   "kind": 1,
+   "rename": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "",
+   "kind": 2,
+   "rename": "name_empty"
+  },
+  {
+   "folder": "known:documents",
+   "name": "",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "name_empty"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": ".",
+   "kind": 2,
+   "rename": "name_dots"
+  },
+  {
+   "folder": "known:documents",
+   "name": ".",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "name_dots"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "x.dll",
+   "kind": 2,
+   "rename": "name_loaded_by_other_programs"
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.dll",
+   "new_name": "new",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "x.lnk",
+   "kind": 2,
+   "rename": "name_explorer_reads_this_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.lnk",
+   "new_name": "new",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "desktop.ini",
+   "kind": 2,
+   "rename": "name_explorer_reads_this_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "desktop.ini",
+   "new_name": "new",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a.",
+   "kind": 2,
+   "rename": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a ",
+   "kind": 2,
+   "rename": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a ",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "name_trailing_dot_or_space"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "NUL",
+   "kind": 2,
+   "rename": "name_reserved_by_windows"
+  },
+  {
+   "folder": "known:documents",
+   "name": "NUL",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "name_reserved_by_windows"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a:b",
+   "kind": 2,
+   "rename": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a:b",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a\\b",
+   "kind": 2,
+   "rename": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a\\b",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "name_forbidden_character"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a‮b",
+   "kind": 2,
+   "rename": "name_invisible_or_direction_mark"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a‮b",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "name_invisible_or_direction_mark"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "a.txt.proxylink-part",
+   "kind": 2,
+   "rename": "name_is_a_part_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a.txt.proxylink-part",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "name_is_a_part_file"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "windowspowershell",
+   "kind": 2,
+   "rename": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents",
+   "name": "windowspowershell",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "Τιμολόγια 2026",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "Τιμολόγια 2026",
+   "new_name": "new",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "x.{645FF040-5081-101B-9F08-00AA002F954E}",
+   "kind": 2,
+   "rename": "folder_name_is_a_shell_object"
+  },
+  {
+   "folder": "known:documents",
+   "name": "x.{645FF040-5081-101B-9F08-00AA002F954E}",
+   "new_name": "new",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "old",
+   "kind": 2,
+   "rename": "new_name_is_the_old_name"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "OLD",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "PowerShell",
+   "kind": 2,
+   "rename": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "POWERSHELL",
+   "kind": 2,
+   "rename": "upload_powershell_folder"
+  },
+  {
+   "folder": "known:downloads",
+   "name": "old",
+   "new_name": "PowerShell",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents\\a",
+   "name": "old",
+   "new_name": "PowerShell",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "setup.exe.local",
+   "kind": 2,
+   "rename": "name_loaded_by_other_programs"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "web.config",
+   "kind": 2,
+   "rename": "name_loaded_by_other_programs"
+  },
+  {
+   "folder": "known:documents",
+   "name": "old",
+   "new_name": "x.dllx",
+   "kind": 2,
+   "rename": "name_loaded_by_other_programs"
+  },
+  {
+   "folder": "known:documents",
+   "name": "é",
+   "new_name": "é",
+   "kind": 2,
+   "rename": ""
+  },
+  {
+   "folder": "D:\\",
+   "name": "old",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "upload_only_to_downloads_desktop_documents"
+  },
+  {
+   "folder": "known:drives",
+   "name": "old",
+   "new_name": "new",
+   "kind": 2,
+   "rename": "folder_not_a_local_path"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a",
+   "new_name": "b",
+   "kind": 0,
+   "rename": "action_kind"
+  },
+  {
+   "folder": "known:documents",
+   "name": "a",
+   "new_name": "b",
+   "kind": 3,
+   "rename": "action_kind"
   }
  ]
 }

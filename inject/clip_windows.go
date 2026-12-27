@@ -27,6 +27,7 @@ var (
 	procGetClipboardData           = user32.NewProc("GetClipboardData")
 	procSetClipboardData           = user32.NewProc("SetClipboardData")
 	procIsClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
+	procGetClipboardSequenceNumber = user32.NewProc("GetClipboardSequenceNumber")
 	kernel32                       = windows.NewLazySystemDLL("kernel32.dll")
 	procGlobalAlloc                = kernel32.NewProc("GlobalAlloc")
 	procGlobalFree                 = kernel32.NewProc("GlobalFree")
@@ -119,3 +120,13 @@ func ClipGet() ([]uint16, error) {
 // global memory object), never Go's heap, so the garbage collector has
 // nothing to move or keep alive there.
 func globalPtr(p uintptr) *uint16 { return *(**uint16)(unsafe.Pointer(&p)) }
+
+// ClipSequence: the window station's clipboard sequence number, 0 when the
+// caller may not read it. It opens nothing and reads no content: the worker
+// (in the console session's winsta0, the helper's station) uses it only to
+// tell whether the clipboard changed after the technician's Ctrl+C or Ctrl+X
+// went in.
+func ClipSequence() uint32 {
+	r, _, _ := procGetClipboardSequenceNumber.Call()
+	return uint32(r)
+}

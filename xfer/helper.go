@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 // The files helper: `streamer.exe files`, started by the SERVICE with the
@@ -81,7 +83,65 @@ type Dir interface {
 	// opened relative to the handle.
 	RemovePart(name string) error
 	List(max int) (entries []Entry, more int, err error)
+	// ReadItem: what the entry's OWN handle says of it (never followed, opened for
+	// its attributes only, which no other program's sharing refuses). The folder's
+	// record of a file can be old.
+	ReadItem(name string) (ItemInfo, error)
+	// Synced: THIS folder's own handle carries a tag of the
+	// cloud-files family (isCloudTag): the folder is inside a OneDrive (or
+	// other sync engine's) root, pinned or not. A tag that cannot be read
+	// answers true (a warning shown too often costs less than one missed).
+	Synced() bool
+	// SyncedUnknown: the last List could not see
+	// cloud tags at all (Windows refused to expose placeholders to it), so an
+	// entry of it without "y" is NOT known to be outside a sync engine.
+	SyncedUnknown() bool
+	// Unfilled: after List: Windows does not have this folder's own list on this PC, or
+	// not all of it (a cloud folder that is still to be filled in), so what List gave says
+	// nothing about what is in it. The entry of such a folder has the same mark (Cloud).
+	// (In our tests an engine that was away made List FAIL; this is for the ones that say
+	// nothing, or never say that their list is whole.)
+	Unfilled() bool
+	// Volume: the serial number of the volume the folder is on; 0: not known, or the
+	// volume has none.
+	Volume() uint32
+	// OpenChild: the entry name, opened
+	// RELATIVE to the handle and never followed (FILE_OPEN_REPARSE_POINT).
+	// A name-surrogate reparse point (junction, symbolic link) is ChildLink
+	// and is never opened as a folder; a reparse point that is no name
+	// surrogate (OneDrive's cloud tags) is a plain folder; RealName is the
+	// long name of what the name opened (an 8.3 alias answers the other
+	// folder's). The Dir is set only for ChildFolder.
+	OpenChild(name string) (Dir, Child, error)
+	// MakeDir: ONE level, relative, FILE_CREATE with
+	// the reparse point never followed: an existing name of any kind (a link
+	// included) is ErrExists and nothing is created. Its handle can remove it
+	// (Undo) only while it is empty.
+	MakeDir(name string) (MadeDir, error)
 	Close()
+}
+
+// ChildKind: what an entry opened by OpenChild is.
+type ChildKind byte
+
+const (
+	ChildFolder ChildKind = iota + 1
+	ChildFile
+	ChildLink // a name surrogate (isNameSurrogate): a junction, a symbolic link
+)
+
+type Child struct {
+	Kind     ChildKind
+	RealName string // ChildFolder: the long name on disk
+}
+
+// MadeDir: a folder this helper just made, by the handle of OUR create.
+type MadeDir interface {
+	Dir
+	// Undo deletes it BY THIS HANDLE (the disposition, never a path), which
+	// the file system refuses for a folder that is no longer empty: never
+	// retried by a path.
+	Undo() error
 }
 
 // PartFile is an upload's part file, by its OWN handle from the create to the
@@ -115,6 +175,33 @@ type Entry struct {
 	Dir      bool      `json:"d,omitempty"`
 	Size     int64     `json:"s"`
 	Modified time.Time `json:"m"`
+	// Link ("k"): a name-surrogate reparse point (a junction, a
+	// symbolic link; the predicate of OpenChild and the walk), or a
+	// reparse point whose tag the listing did not say (fail closed). A page
+	// walk never descends into one.
+	Link bool `json:"k,omitempty"`
+	// Cloud ("c"): the data is not on the disk (RECALL_ON_OPEN,
+	// RECALL_ON_DATA_ACCESS, OFFLINE): reading a file, or listing a folder,
+	// makes the PC fetch it. Files and folders.
+	Cloud bool `json:"c,omitempty"`
+	// Synced ("y"): the entry's reparse tag is of the
+	// cloud-files family (isCloudTag): a synced folder or file, pinned
+	// (data on the disk, no "c") or not.
+	Synced bool `json:"y,omitempty"`
+	// What a rename or a delete is compared with, as
+	// decimal strings since both pass 2^53: the last write, raw Windows time
+	// ("" for a folder), and ItemFileID ("" for 0). The page sends them back
+	// unchanged.
+	Written string `json:"w,omitempty"`
+	ID      string `json:"i,omitempty"`
+}
+
+// decimal: a number of the list, "" for 0.
+func decimal(n uint64) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.FormatUint(n, 10)
 }
 
 // Errors an FS reports, mapped to results.
@@ -123,7 +210,10 @@ var (
 	ErrDenied   = errors.New("access denied")
 	ErrExists   = errors.New("exists")
 	ErrGone     = errors.New("the file was removed") // e.g. by the security software
+	ErrInUse    = errors.New("another program has it open")
+	ErrNotEmpty = errors.New("the folder is not empty")
 	// ErrAnotherName: the name given is another file's 8.3 alias.
+	ErrFolderLeft  = errors.New("a folder was made and could not be removed")
 	ErrAnotherName = errors.New("exists under another name")
 )
 
@@ -139,8 +229,14 @@ func mapErr(err error) Result {
 		return Exists
 	case errors.Is(err, ErrGone):
 		return Removed
+	case errors.Is(err, ErrInUse):
+		return InUse
+	case errors.Is(err, ErrNotEmpty):
+		return FolderNotEmpty
 	case errors.Is(err, ErrAnotherName):
 		return ExistsUnderAnotherName
+	case errors.Is(err, ErrFolderLeft):
+		return FolderLeft
 	case errors.Is(err, ErrRemote): // refused before anything opened it
 		return NetworkPath
 	}
@@ -178,6 +274,7 @@ type helperState struct {
 	// the open download
 	downDir  Dir
 	downFile ReadFile
+	asks     driveAsks
 }
 
 func (h *helperState) closeAll() {
@@ -218,10 +315,11 @@ func (h *helperState) do(typ byte, p []byte) (Result, []byte) {
 	case HOpen:
 		folder, name := str(r), str(r)
 		size, off, rep := r.u64(), r.u64(), r.u8()
+		base := str(r)
 		if r.bad || len(r.b) != 0 {
 			return BadFrame, nil
 		}
-		return h.openUp(folder, name, size, off, rep == 1), nil
+		return h.openUpIn(folder, name, size, off, rep == 1, base), nil
 	case HWrite:
 		off := r.u64()
 		if r.bad || h.upFile == nil {
@@ -276,6 +374,12 @@ func (h *helperState) do(typ byte, p []byte) (Result, []byte) {
 			return BadFrame, nil
 		}
 		return h.list(folder)
+	case HMkdir:
+		folder, name, base := str(r), str(r), str(r)
+		if r.bad || len(r.b) != 0 {
+			return BadFrame, nil
+		}
+		return h.mkdir(folder, name, base), nil
 	case HClean:
 		folder, name := str(r), str(r)
 		if r.bad || CheckName(name) != "" {
@@ -300,6 +404,11 @@ func (h *helperState) do(typ byte, p []byte) (Result, []byte) {
 // known folder the user's own Folder Redirection put on a share; the Startup
 // folders are refused wherever a junction or an 8.3 name pointed from.
 func (h *helperState) resolve(folder string) (Dir, Result) {
+	return h.resolveWith(folder, h.fs.OpenDir)
+}
+
+// resolveWith: resolve, the folder opened by open (act.go has its own).
+func (h *helperState) resolveWith(folder string, open func(string) (Dir, error)) (Dir, Result) {
 	if CheckFolder(folder) != "" {
 		return nil, Fields
 	}
@@ -315,14 +424,25 @@ func (h *helperState) resolve(folder string) (Dir, Result) {
 			path = strings.TrimRight(p, `\`) + `\` + sub
 		}
 	}
-	d, err := h.fs.OpenDir(path)
+	d, err := open(path)
 	if err != nil {
 		return nil, mapErr(err)
 	}
+	if r := h.judge(d, folder); r != OK {
+		d.Close()
+		return nil, r
+	}
+	return d, OK
+}
+
+// judge: where an opened folder really is, from its handle's final
+// path: never a share but the user's own Folder Redirection of a known
+// folder (and below it), never a Startup folder.
+func (h *helperState) judge(d Dir, folder string) Result {
+	known := UnderKnown(folder)
 	final, err := d.FinalPath()
 	if err != nil {
-		d.Close()
-		return nil, HelperFailed
+		return HelperFailed
 	}
 	// A network path is allowed only as the known folder the user's own
 	// Folder Redirection put there, and what is below it. A folder below a
@@ -335,15 +455,62 @@ func (h *helperState) resolve(folder string) (Dir, Result) {
 			root = h.resolvedKnown(word)
 		}
 		if root == "" || !under(final, root) {
-			d.Close()
-			return nil, NetworkPath
+			return NetworkPath
 		}
 	}
 	for _, s := range h.fs.Startup() {
 		if under(final, s) {
-			d.Close()
-			return nil, StartupFolder
+			return StartupFolder
 		}
+	}
+	return OK
+}
+
+// resolveBelow: the folder of a batch. The BASE is
+// resolved as any upload's folder (resolve: a local junction in the typed
+// words is followed and judged on where it leads); every component of folder
+// BELOW the base is opened relative to its parent, never followed: a name
+// surrogate is folder_is_a_link, a file not_a_folder, and a folder whose real
+// name is not the component (an 8.3 alias of another folder) is
+// exists_under_another_name. The folder reached is judged again (judge,
+// uploadPlace is the caller's). base "": resolve, as before folders.
+func (h *helperState) resolveBelow(folder, base string) (Dir, Result) {
+	if base == "" || base == folder {
+		if base != "" && !baseOf(base, folder) {
+			return nil, Fields
+		}
+		return h.resolve(folder)
+	}
+	if !baseOf(base, folder) {
+		return nil, Fields
+	}
+	d, res := h.resolve(base)
+	if res != OK {
+		return nil, res
+	}
+	for _, c := range strings.Split(folder[len(base)+1:], `\`) {
+		next, info, err := d.OpenChild(c)
+		d.Close()
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		switch {
+		case info.Kind == ChildLink:
+			return nil, FolderIsALink
+		case info.Kind != ChildFolder || next == nil:
+			if next != nil {
+				next.Close()
+			}
+			return nil, NotAFolder
+		case !sameName(info.RealName, c):
+			next.Close()
+			return nil, ExistsUnderAnotherName
+		}
+		d = next
+	}
+	if r := h.judge(d, folder); r != OK {
+		d.Close()
+		return nil, r
 	}
 	return d, OK
 }
@@ -358,6 +525,11 @@ func under(p, s string) bool {
 }
 
 func (h *helperState) openUp(folder, name string, size, off uint64, replace bool) Result {
+	return h.openUpIn(folder, name, size, off, replace, "")
+}
+
+// openUpIn: an upload, in a batch below base when base is not "".
+func (h *helperState) openUpIn(folder, name string, size, off uint64, replace bool, base string) Result {
 	if h.upFile != nil {
 		return Busy
 	}
@@ -370,7 +542,7 @@ func (h *helperState) openUp(folder, name string, size, off uint64, replace bool
 	if CheckUploadFolder(folder) != "" {
 		return UploadPlace
 	}
-	d, res := h.resolve(folder)
+	d, res := h.resolveBelow(folder, base)
 	if res != OK {
 		return res
 	}
@@ -390,6 +562,11 @@ func (h *helperState) openUp(folder, name string, size, off uint64, replace bool
 	if fs := d.FileSystem(); fs != "NTFS" && fs != "ReFS" {
 		d.Close()
 		return NoMotW
+	}
+	// Never a file Explorer cannot open or delete (the resolved path)
+	if fp, _ := d.FinalPath(); tooLong(joinFinal(fp, name+PartSuffix), MaxFilePathUnits) {
+		d.Close()
+		return PathTooLong
 	}
 	free, total, err := d.Free()
 	if err != nil {
@@ -450,6 +627,137 @@ func (h *helperState) openUp(folder, name string, size, off uint64, replace bool
 	return OK
 }
 
+// joinFinal: a name in the folder whose final path is fp.
+func joinFinal(fp, name string) string { return strings.TrimRight(fp, `\`) + `\` + name }
+
+// tooLong: p is longer than max UTF-16 units.
+func tooLong(p string, max int) bool { return len(utf16.Encode([]rune(p))) > max }
+
+// lastPart: the last component of a final path.
+func lastPart(fp string) string {
+	fp = strings.TrimRight(fp, `\`)
+	return fp[strings.LastIndexByte(fp, '\\')+1:]
+}
+
+// mkdir (HMkdir, a Dir 3 transfer):
+// make ONE folder, name, in folder (below base when base is not ""), as the
+// user. Never more than one level and never implicitly: a missing parent is
+// not_found (resolve creates nothing). On a collision the name is opened,
+// never followed, and judged: a plain folder (a cloud-tag folder too)
+// whose real name is the one asked is exists, used and merged into; a link is
+// folder_is_a_link; a file not_a_folder; another folder's 8.3 alias
+// exists_under_another_name. A folder we made that lands anywhere it may not
+// is removed by OUR handle, only while empty; one that cannot be is
+// folder_made_not_removed.
+func (h *helperState) mkdir(folder, name, base string) Result {
+	if h.upFile != nil {
+		return Busy // one up at a time: the service serializes Dir 3 with uploads
+	}
+	if CheckName(name) != "" || CheckFolder(folder) != "" {
+		return Fields
+	}
+	if CheckFolderName(name) != "" {
+		return ExplorerFile
+	}
+	if CheckUploadFolder(folder) != "" || CheckUploadFolder(folder+`\`+name) != "" {
+		return UploadPlace
+	}
+	d, res := h.resolveBelow(folder, base)
+	if res != OK {
+		return res
+	}
+	defer d.Close()
+	fp, err := d.FinalPath()
+	if err != nil {
+		return HelperFailed
+	}
+	if r := h.uploadPlace(fp); r != OK {
+		return r
+	}
+	if fs := d.FileSystem(); fs != "NTFS" && fs != "ReFS" {
+		return NoMotW // the files inside could not carry the mark (target-wide)
+	}
+	want := joinFinal(fp, name)
+	if tooLong(want, MaxFolderPathUnits) {
+		return PathTooLong
+	}
+	// The would-be folder judged BEFORE it exists (a PowerShell folder
+	// where the resolved parent is Documents, AppData through a redirected
+	// Documents ...)
+	if r := h.uploadPlace(want); r != OK {
+		return r
+	}
+	m, err := d.MakeDir(name)
+	if errors.Is(err, ErrExists) {
+		return h.existing(d, folder, name)
+	}
+	if err != nil {
+		return mapErr(err)
+	}
+	defer m.Close()
+	// after the create, by OUR folder's handle (a junction swapped between
+	// the parent's open and the create would show here)
+	mp, err := m.FinalPath()
+	bad := HelperFailed
+	if err == nil {
+		bad = OK
+		switch {
+		case h.judge(m, folder+`\`+name) != OK:
+			bad = h.judge(m, folder+`\`+name)
+		case h.uploadPlace(mp) != OK:
+			bad = h.uploadPlace(mp)
+		case tooLong(mp, MaxFolderPathUnits):
+			bad = PathTooLong
+		case !sameName(lastPart(mp), name):
+			bad = ExistsUnderAnotherName
+		}
+	}
+	if bad != OK {
+		if m.Undo() != nil {
+			return FolderLeft
+		}
+		return bad
+	}
+	return OK
+}
+
+// existing: the name is taken in d (the folder named folder). Opened, never
+// followed, and judged like the folder we make.
+func (h *helperState) existing(d Dir, folder, name string) Result {
+	c, info, err := d.OpenChild(name)
+	if err != nil {
+		return mapErr(err)
+	}
+	switch info.Kind {
+	case ChildLink:
+		return FolderIsALink
+	case ChildFolder:
+	default:
+		if c != nil {
+			c.Close()
+		}
+		return NotAFolder
+	}
+	defer c.Close()
+	if !sameName(info.RealName, name) {
+		return ExistsUnderAnotherName
+	}
+	if r := h.judge(c, folder+`\`+name); r != OK {
+		return r
+	}
+	cp, err := c.FinalPath()
+	if err != nil {
+		return HelperFailed
+	}
+	if r := h.uploadPlace(cp); r != OK {
+		return r
+	}
+	if tooLong(cp, MaxFolderPathUnits) {
+		return PathTooLong
+	}
+	return Exists // a plain folder of that name: used, merged into
+}
+
 // uploadPlace: OK when the resolved folder fp is one of this user's
 // three known folders or below one, and not below Documents\WindowsPowerShell
 // or Documents\PowerShell (compared on the resolved Documents, and on the
@@ -479,22 +787,65 @@ func (h *helperState) uploadPlace(fp string) Result {
 	if !inside {
 		return UploadPlace
 	}
+	// Never the profile's AppData, through whatever known folder it is reached
+	// (Documents redirected to the profile's root makes known:documents\AppData
+	// a path inside a known folder; its Local\Microsoft\WindowsApps is on the
+	// PATH and programs load from Local\Programs). Compared on the resolved
+	// AppData folders and on <profile>\AppData.
+	for _, root := range h.appData() {
+		if under(fp, root) {
+			return UploadPlace
+		}
+	}
 	if docs != "" {
-		for _, ps := range []string{"WindowsPowerShell", "PowerShell"} {
-			p := strings.TrimRight(docs, `\`) + `\` + ps
+		for _, p := range h.powerShell(docs) {
 			if under(fp, p) {
 				return UploadPlace
-			}
-			if d, err := h.fs.OpenDir(p); err == nil {
-				f, err := d.FinalPath()
-				d.Close()
-				if err == nil && under(fp, f) {
-					return UploadPlace
-				}
 			}
 		}
 	}
 	return OK
+}
+
+// powerShell: PowerShell's own folders below the resolved Documents, as named
+// and, where they exist, as they resolve.
+func (h *helperState) powerShell(docs string) (out []string) {
+	for _, ps := range []string{"WindowsPowerShell", "PowerShell"} {
+		p := strings.TrimRight(docs, `\`) + `\` + ps
+		out = append(out, p)
+		if d, err := h.fs.OpenDir(p); err == nil {
+			f, err := d.FinalPath()
+			d.Close()
+			if err == nil {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+// appData: the resolved AppData folders of this user (Roaming, Local,
+// LocalLow, and the profile's AppData itself), lexically and as opened.
+func (h *helperState) appData() []string {
+	var out []string
+	add := func(p string) {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	for _, w := range []string{knownRoamingData, knownLocalData, knownLocalLowData} {
+		if p, err := h.fs.Known(w); err == nil {
+			add(p)
+		}
+		add(h.resolvedKnown(w))
+	}
+	if home, err := h.fs.Known(knownProfile); err == nil && home != "" {
+		add(strings.TrimRight(home, `\`) + `\AppData`)
+		if r := h.resolvedKnown(knownProfile); r != "" {
+			add(strings.TrimRight(r, `\`) + `\AppData`)
+		}
+	}
+	return out
 }
 
 // resolvedKnown: the final path of a known folder of this user, "" when it
@@ -620,8 +971,16 @@ func (h *helperState) openDown(folder, name string, size uint64) Result {
 
 // list: names, kind, size, time; at most MaxEntries, the rest a count. The
 // output is the helper's own bytes: nobody on the SYSTEM side or on ingest
-// parses it; the page does, as untrusted text.
+// parses it; the page does, as untrusted text. Before it stands the volume's
+// serial number (listHead), for the service.
 func (h *helperState) list(folder string) (Result, []byte) {
+	if folder == KnownDrives {
+		r, b := h.listDrives()
+		if r != OK {
+			return r, nil
+		}
+		return OK, append(make([]byte, listHead), b...)
+	}
 	d, res := h.resolve(folder)
 	if res != OK {
 		return res, nil
@@ -631,12 +990,76 @@ func (h *helperState) list(folder string) (Result, []byte) {
 	if err != nil {
 		return mapErr(err), nil
 	}
+	ReadAgain(d, es, listReadMost)
+	if es == nil {
+		es = []Entry{} // an empty folder is "e":[], never "e":null (the page reads null as a listing that failed)
+	}
+	// "y" on the answer: the LISTED folder itself is synced
+	// by a cloud engine (its own handle's tag), so an upload into it is
+	// uploaded on by OneDrive. omitempty: a listing elsewhere is byte for
+	// byte what it was. "yu": the entries' "y" could not be read
+	// in this listing, so its absence on an entry says nothing (the folder's
+	// own "y" is then true: unknown answers true). omitempty too.
+	// "c" on the answer: the folder's own list is not here (Unfilled), as "c" on an
+	// entry. With no entries it means "not known", never "empty". omitempty too.
+	es, more = fitList(es, more)
 	b, _ := json.Marshal(struct {
-		E    []Entry `json:"e"`
-		More int     `json:"more,omitempty"`
-	}{es, more})
+		E       []Entry `json:"e"`
+		More    int     `json:"more,omitempty"`
+		Cloud   bool    `json:"c,omitempty"`
+		Synced  bool    `json:"y,omitempty"`
+		Unknown bool    `json:"yu,omitempty"`
+	}{es, more, d.Unfilled(), d.Synced(), d.SyncedUnknown()})
 	if len(b) > ListBudget {
 		return ListCapped, nil
 	}
-	return OK, b
+	return OK, append(binary.BigEndian.AppendUint32(nil, d.Volume()), b...)
+}
+
+// listReadMost: how long a list reads files by their handles, all of them
+// together. What is not reached keeps the folder's record.
+const listReadMost = time.Second
+
+// ReadAgain puts into es the size and the time each file's own handle says: NTFS updates the folder's record late, for a file
+// that is open or was written through another hard link, and what a page sends
+// back is compared with the handle. Only where the handle is still the listed item
+// (its id); a cloud file whose data is not on the disk is left alone. It stops
+// after most and says how many it read. Exported for tests, which measure it.
+func ReadAgain(d Dir, es []Entry, most time.Duration) (read int) {
+	fs := d.FileSystem()
+	began := time.Now()
+	for i := range es {
+		e := &es[i]
+		if e.Dir || e.Link || e.Cloud || e.ID == "" {
+			continue
+		}
+		if time.Since(began) >= most {
+			break
+		}
+		read++
+		n, err := d.ReadItem(e.Name)
+		if err != nil || n.Folder || n.Link || decimal(ItemFileID(fs, n.High, n.Low)) != e.ID {
+			continue
+		}
+		e.Size, e.Written, e.Modified = int64(n.Size), decimal(n.Written), fromWinTime(n.Written)
+	}
+	return read
+}
+
+// fromWinTime: Windows' time (100 ns since 1601) as the list shows it.
+func fromWinTime(t uint64) time.Time {
+	return time.Unix(0, (int64(t)-116444736000000000)*100)
+}
+
+// fitList cuts a list where its JSON would pass ListBudget, and counts the rest
+// in more: a full folder with long names still lists.
+func fitList(es []Entry, more int) ([]Entry, int) {
+	left := ListBudget - 128 // what stands around the entries
+	for i, e := range es {
+		b, _ := json.Marshal(e)
+		if left -= len(b) + 1; left < 0 {
+			return es[:i], more + len(es) - i
+		}
+	}
+	return es, more
 }

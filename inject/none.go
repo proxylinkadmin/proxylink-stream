@@ -16,6 +16,9 @@ import (
 
 const Available = false
 
+// SecureDesktops: none without input.
+var SecureDesktops []string
+
 var ErrNotInThisBuild = errors.New("inject: not in this build (built without -tags input, or not for Windows)")
 
 func Prepare() error               { return ErrNotInThisBuild }
@@ -25,3 +28,5 @@ func SASAllowed(string) bool       { return false }
 func CtrlAltDel() error            { return ErrNotInThisBuild }
 func ClipPut([]uint16) error       { return ErrNotInThisBuild }
 func ClipGet() ([]uint16, error)   { return nil, ErrNotInThisBuild }
+func Nudge() error                 { return ErrNotInThisBuild }
+func ClipSequence() uint32         { return 0 }

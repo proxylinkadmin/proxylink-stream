@@ -102,9 +102,9 @@ func TestTheViewOnlyBuildHasNoInputFiles(t *testing.T) {
 	}
 }
 
-// Nothing of ours ever WRITES the
-// SoftwareSASGeneration policy, or any registry value. The one file that
-// names the policy opens its key for QUERY_VALUE and reads one integer.
+// Nothing of ours ever WRITES the SoftwareSASGeneration policy, or any
+// registry value. The one file that names the policy opens its key for
+// QUERY_VALUE and reads one integer.
 func TestNoRegistryWriteAnywhere(t *testing.T) {
 	writes := regexp.MustCompile(`RegSetValue|RegCreateKey|RegDeleteValue|RegDeleteKey|registry\.CreateKey|registry\.DeleteKey|\.Set(DWord|QWord|String|ExpandString|Strings|Binary)Value\(|\.DeleteValue\(|registry\.SET_VALUE|registry\.ALL_ACCESS|registry\.WRITE|KEY_SET_VALUE|KEY_ALL_ACCESS|KEY_WRITE`)
 	policy := "Software" + "SASGeneration"

@@ -16,9 +16,9 @@ import (
 	"github.com/proxylinkadmin/proxylink-stream/pcctl"
 )
 
-// A view-only test session of 2026-12-19 (a PLSG1 grant on a PC built with -tags input) made
+// A view-only test session (a PLSG1 grant on a PC built with -tags input) made
 // ingest count input_unexpected = 1: the input loop's first state(true) wrote an input state that
-// ingest never asked for (stream/ingest input.go onInputState refuses it when the session has no
+// ingest never asked for (the server refuses it when the session has no
 // input). A session whose rights name no input says nothing about input; one with input still does.
 
 type writeRec struct {

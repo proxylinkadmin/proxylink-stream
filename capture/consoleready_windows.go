@@ -15,6 +15,13 @@ func ConsoleReady() error {
 	return consoleVerdict(own, err == nil, windows.WTSGetActiveConsoleSessionId(), readyDesktop())
 }
 
+// HasConsole: this process's session has the console now. Two numbers Windows has at hand; true when it does
+// not say which session this is.
+func HasConsole() bool {
+	var own uint32
+	return windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &own) != nil || own == windows.WTSGetActiveConsoleSessionId()
+}
+
 // readyDesktop: "" when the input desktop does not open with readyDesktopAccess; else its name,
 // or a stand-in when it opened and could not be named (opening is the whole question).
 func readyDesktop() string {

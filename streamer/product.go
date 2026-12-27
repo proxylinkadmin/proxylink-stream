@@ -40,7 +40,7 @@ type checked struct {
 }
 
 func (a *Agent) skew() time.Duration {
-	if a.cfg.Product != nil {
+	if a.cfg.ofProduct() {
 		return ProductSkew
 	}
 	return a.cfg.GrantSkew
@@ -51,6 +51,9 @@ func (a *Agent) skew() time.Duration {
 // refused). link: what the Start named (0 in the product: any) or, for a renew, what the start
 // grant named.
 func (a *Agent) verify(pd *pending, wire []byte, want grant.Kind, link uint64) (checked, error) {
+	if a.cfg.Support != nil {
+		return a.verifySupport(pd, wire, want)
+	}
 	if a.cfg.Product == nil {
 		g, err := grant.Verify(a.cfg.GrantPub, pd.nonce, a.cfg.Device, pd.boxP, wire, want, pd.start.Session, link, time.Now(), a.cfg.GrantSkew)
 		if err != nil {
@@ -83,7 +86,7 @@ var errServiceNonce = errors.New("the service gave no nonce")
 // serviceMintsNonces: product mode with a service that mints nonces.
 func (a *Agent) serviceMintsNonces() bool {
 	_, ok := a.cfg.Service.(NonceSource)
-	return a.cfg.Product != nil && ok
+	return a.cfg.ofProduct() && ok
 }
 
 // newNonce: in product mode with a service that mints nonces, the service's; else the worker's
@@ -109,7 +112,7 @@ var ErrGrantRanOut = errors.New("grant ran out: no renew verified in time")
 // expiryWatch (product only): the PC stops capturing BY ITSELF when its grant runs out, whatever
 // the server does.
 func (x *sess) expiryWatch() {
-	if x.a.cfg.Product == nil {
+	if !x.a.cfg.ofProduct() {
 		return
 	}
 	t := time.NewTicker(250 * time.Millisecond)

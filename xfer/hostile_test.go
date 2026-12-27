@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -321,11 +322,17 @@ func TestHostileHelperCannotHoldOrFeedTheService(t *testing.T) {
 			if rg.svc.Counts.HelperKilled == 0 {
 				t.Fatal("the helper was not ended")
 			}
-			// at most one restart, never a loop
-			rg.svc.Handle(TTransfer, rg.tr(2, Up, "b.txt", 10).Sign(rg.gpriv))
-			r, _ = rg.svc.Handle(TTransfer, rg.tr(3, Up, "c.txt", 10).Sign(rg.gpriv))
-			if r != HelperFailed || rg.svc.Counts.HelperStarts != 2 {
-				t.Fatalf("third: %v, %d starts", r, rg.svc.Counts.HelperStarts)
+			// at most one restart, never a loop. A helper that is only slow
+			// (silent) gives its start back, at most MaxSlowRestarts times.
+			want := uint64(2)
+			if name == "silent" {
+				want += MaxSlowRestarts
+			}
+			for i := uint64(2); i <= want+1; i++ {
+				r, _ = rg.svc.Handle(TTransfer, rg.tr(i, Up, fmt.Sprintf("b%d.txt", i), 10).Sign(rg.gpriv))
+			}
+			if r != HelperFailed || rg.svc.Counts.HelperStarts != want {
+				t.Fatalf("last: %v, %d starts, want %d", r, rg.svc.Counts.HelperStarts, want)
 			}
 			// the service still answers what needs no helper
 			if r, _ := rg.svc.Handle(TTransfer, randBytes(50)); r != BadFrame {

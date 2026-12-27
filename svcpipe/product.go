@@ -38,7 +38,7 @@ type issuedNonce struct {
 // nonce from the worker and counted validity from its own receipt, so any grant the worker ever
 // saw replayed for ever. Product only: the older binary grant carries an absolute expiry.
 func (s *Server) issueNonce(p []byte) (input.Result, []byte) {
-	if s.Product == nil || len(p) != 1 || (grant.Kind(p[0]) != grant.Start && grant.Kind(p[0]) != grant.Renew) {
+	if (s.Product == nil && s.Support == nil) || len(p) != 1 || (grant.Kind(p[0]) != grant.Start && grant.Kind(p[0]) != grant.Renew) {
 		return input.BadBody, nil
 	}
 	n, err := grant.NewNonce()

@@ -140,7 +140,7 @@ type phpFixture struct {
 	} `json:"cases"`
 }
 
-// testdata/plsg-php.json: grants made by the server's PHP (StreamGrant::message, sodium's
+// testdata/plsg-php.json: grants made by the ProxyLink server (StreamGrant::message, sodium's
 // signature, StreamInputKey::seal) verify here, open here, and our Message() makes the same bytes.
 func TestPHPGrantsVerify(t *testing.T) {
 	var f phpFixture
@@ -167,7 +167,7 @@ func TestPHPGrantsVerify(t *testing.T) {
 			}
 			g, err := Verify(pub, wire, e)
 			if err != nil {
-				t.Fatalf("a grant made by the product's PHP is refused: %v", err)
+				t.Fatalf("a grant made by the ProxyLink server is refused: %v", err)
 			}
 			if g.Who != c.Fields["who"] || g.Team != c.Fields["team"] || g.Link != 926 || g.Valid != 360*time.Second {
 				t.Fatalf("read %+v", g)

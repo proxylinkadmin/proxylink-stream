@@ -1,0 +1,160 @@
+{
+    "about": "Remote Support over our stream, contract 1.5.7: every way the temporary service can stop and every reason the stream did not start. Written by hand in the app repo, copied byte for byte into the PC repo and the support tool repo, tested in all three. After ready ANY exit ends the whole support session. Before ready either the session ends (reason null) or one reason is stored, the session stays pending and there is no second try. No row leads to another picture.",
+    "exits": [
+        {
+            "code": 1,
+            "word": "person_end",
+            "before_ready": {
+                "ends_session": true,
+                "reason": null
+            },
+            "after_ready": {
+                "ends_session": true
+            }
+        },
+        {
+            "code": 2,
+            "word": "tool_gone",
+            "before_ready": {
+                "ends_session": true,
+                "reason": null
+            },
+            "after_ready": {
+                "ends_session": true
+            }
+        },
+        {
+            "code": 3,
+            "word": "expired",
+            "before_ready": {
+                "ends_session": true,
+                "reason": null
+            },
+            "after_ready": {
+                "ends_session": true
+            }
+        },
+        {
+            "code": 4,
+            "word": "no_renewal",
+            "before_ready": {
+                "ends_session": false,
+                "reason": "crash"
+            },
+            "after_ready": {
+                "ends_session": true
+            }
+        },
+        {
+            "code": 5,
+            "word": "no_ingest",
+            "before_ready": {
+                "ends_session": false,
+                "reason": "blocked_out"
+            },
+            "after_ready": {
+                "ends_session": true
+            },
+            "server_may_store": [
+                "our_restart",
+                "unknown"
+            ]
+        },
+        {
+            "code": 6,
+            "word": "refused",
+            "before_ready": {
+                "ends_session": false,
+                "reason": "start_failed"
+            },
+            "after_ready": {
+                "ends_session": true
+            },
+            "product_check_failed": "product_present"
+        },
+        {
+            "code": 7,
+            "word": "session_moved",
+            "before_ready": {
+                "ends_session": true,
+                "reason": null
+            },
+            "after_ready": {
+                "ends_session": true
+            }
+        },
+        {
+            "code": 8,
+            "word": "stopped",
+            "before_ready": {
+                "ends_session": true,
+                "reason": null
+            },
+            "after_ready": {
+                "ends_session": true
+            },
+            "stopped_by_the_tool": {
+                "ends_session": false,
+                "reason": "what the tool already knows"
+            }
+        }
+    ],
+    "any_other_code": {
+        "word": "crash",
+        "before_ready": {
+            "ends_session": false,
+            "reason": "crash"
+        },
+        "after_ready": {
+            "ends_session": true
+        }
+    },
+    "without_an_exit": [
+        {
+            "what": "no tunnel within 30 s",
+            "reason": "no_tunnel"
+        },
+        {
+            "what": "Windows says virus on write or start, access denied on start, or the file is gone or changed after our check",
+            "reason": "program_refused"
+        },
+        {
+            "what": "the service could not be created or started for any other reason",
+            "reason": "start_failed"
+        },
+        {
+            "what": "our streamer could not be downloaded, or has the wrong hash",
+            "reason": "download_failed"
+        },
+        {
+            "what": "the whole attempt took over 90 s, or the 10 minutes of an admission ran out",
+            "reason": "timeout"
+        },
+        {
+            "what": "pinned values, version or pub.bin do not match",
+            "reason": "build_refused"
+        },
+        {
+            "what": "the tool does not run in the console session",
+            "reason": "not_console"
+        },
+        {
+            "what": "this PC has our managed product",
+            "reason": "product_present"
+        },
+        {
+            "what": "no room to record, said by /ready",
+            "reason": "no_recording"
+        },
+        {
+            "what": "cause not known",
+            "reason": "unknown"
+        }
+    ],
+    "said_by_register_no_attempt": [
+        "no_recording",
+        "build_refused",
+        "no_name",
+        "limit"
+    ]
+}

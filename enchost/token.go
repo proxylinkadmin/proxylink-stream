@@ -6,8 +6,8 @@ package enchost
 import "fmt"
 
 // TokenLevel is how far below the worker the encoder host runs (levels
-// revised after a test on a PC with an NVIDIA GPU on
-// 2026-12-18). Every level: every privilege removed but
+// revised after a test on a PC with an NVIDIA
+// GPU). Every level: every privilege removed but
 // SeChangeNotifyPrivilege (CreateRestrictedToken DISABLE_MAX_PRIVILEGE) and
 // integrity Low (S-1-16-4096), in a job of its own (it cannot start a
 // process, and it ends with its worker). They differ in the SIDs:

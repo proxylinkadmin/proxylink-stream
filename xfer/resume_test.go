@@ -279,11 +279,11 @@ func TestWhereAFileMayGo(t *testing.T) {
 		{KnownDownloads + `\j`, "evil.txt", 10, StartupFolder, nil},
 		{KnownDownloads + `\n`, "a.txt", 10, NetworkPath, nil},
 		{KnownDownloads + `\nope`, "a.txt", 10, NotFound, nil},
-		{KnownDownloads + `\ro`, "x.dll", 10, Denied, nil},
+		{KnownDownloads + `\ro`, "x.bin", 10, Denied, nil},
 		{KnownDownloads, "exists.txt", 10, Exists, nil},
 		// Never by an absolute path, even one that is Downloads
 		{dl, "a.txt", 10, UploadPlace, nil},
-		{`C:\Users\anna\AppData\Local\Programs\x`, "version.dll", 10, UploadPlace, nil},
+		{`C:\Users\anna\AppData\Local\Programs\x`, "version.bin", 10, UploadPlace, nil},
 		{fs0StartF, "all.txt", 10, UploadPlace, nil},
 		// the upload places, on the RESOLVED path
 		{KnownDownloads + `\apps`, "winget.exe", 10, UploadPlace, nil},

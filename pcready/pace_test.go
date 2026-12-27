@@ -58,9 +58,26 @@ func TestAReadyWordWithNewNumbersIsNotReadyUntilTheGap(t *testing.T) {
 	}
 }
 
+// A new worker connects before its checks have run. Its first ready goes out the moment it holds, once
+// per connection; every later one waits.
+func TestTheFirstReadyOfAConnectionIsNotHeld(t *testing.T) {
+	var p Pacer
+	now := time.Unix(1_800_000_000, 0)
+	p.Next(now, notKnown)
+	now = now.Add(2 * time.Second)
+	if got, again := p.Next(now, wReady); got != wReady || again != 0 {
+		t.Fatalf("the first ready: said %+v, again %s", got, again)
+	}
+	p.Next(now.Add(time.Second), wNot)
+	if got, again := p.Next(now.Add(2*time.Second), wReady); got != wNot || again != ChangeGap-time.Second {
+		t.Fatalf("the second ready: said %+v, again %s", got, again)
+	}
+}
+
 func TestAHeldChangeSaysWhenItMayGo(t *testing.T) {
 	var p Pacer
 	now := time.Unix(1_800_000_000, 0)
+	p.Next(now, wReady)
 	p.Next(now, wNot)
 	got, again := p.Next(now.Add(10*time.Second), wReady)
 	if got != wNot || again != ChangeGap-10*time.Second {

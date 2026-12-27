@@ -1,0 +1,187 @@
+// Copyright (C) 2026 Filippos Iliadis (ProxyLink)
+// SPDX-License-Identifier: GPL-3.0-only
+
+package streamer
+
+import (
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/proxylinkadmin/proxylink-stream/grant"
+	"github.com/proxylinkadmin/proxylink-stream/input"
+	"github.com/proxylinkadmin/proxylink-stream/keyfield"
+	"github.com/proxylinkadmin/proxylink-stream/pcctl"
+)
+
+// The clipboard and the secure desktop (sign-in, lock, a permission prompt):
+// a copy key applied there is never a copy mark, and after the way back to
+// the user's desktop no put or get is applied until the click that ends the
+// hold.
+
+// holdSvc: a clipSvc that counts the puts too.
+type holdSvc struct {
+	clipSvc
+	pmu  sync.Mutex
+	puts [][]uint16
+}
+
+func (h *holdSvc) ClipPut(u []uint16) input.Result {
+	h.pmu.Lock()
+	h.puts = append(h.puts, append([]uint16(nil), u...))
+	h.pmu.Unlock()
+	return input.Applied
+}
+func (h *holdSvc) putCount() int { h.pmu.Lock(); defer h.pmu.Unlock(); return len(h.puts) }
+
+type holdRig struct {
+	*proofRig
+	si  *switchInj
+	svc *holdSvc
+}
+
+// newHoldRig: a session with input and both clipboard rights on a PC that
+// types on Winlogon, its input desktop moved by the test.
+func newHoldRig(t *testing.T) *holdRig {
+	t.Helper()
+	svc := &holdSvc{clipSvc: clipSvc{units: []uint16{'p', 'w'}}}
+	r := &holdRig{proofRig: &proofRig{loopRig: newLoopRig(t), svc: &svc.clipSvc}, si: &switchInj{desk: "Default"}, svc: svc}
+	r.x.a.cfg.NewInjector = func() (input.Injector, error) { return r.si, nil }
+	r.x.a.cfg.SecureDesktops = []string{"Winlogon"}
+	rights := grant.View | grant.Input | grant.ClipToPC | grant.ClipFromPC
+	r.gate = input.NewGate(r.x.start.Session, input.IngestKey(r.x.key), byte(rights))
+	r.x.gs.rights = rights
+	r.x.a.cfg.Service = svc
+	r.clipSeq.Store(100)
+	r.x.a.cfg.ClipSeq = func() uint32 { return r.clipSeq.Load() }
+	wr := r.x.wr
+	r.x.wr = func(typ byte, p []byte) error {
+		if typ == pcctl.TypeClipText {
+			if a, ok := input.ParseClipText(p); ok {
+				r.tmu.Lock()
+				r.texts = append(r.texts, a)
+				r.tmu.Unlock()
+			}
+		}
+		return wr(typ, p)
+	}
+	go r.x.inputLoop(320, 180, r.done)
+	t.Cleanup(func() { r.x.cancel(nil); <-r.done })
+	return r
+}
+
+// result: the answer to message seq on "in" (waits for it).
+func (r *holdRig) result(t *testing.T, seq uint64) input.Result {
+	t.Helper()
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		for _, a := range r.inAcks() {
+			if a.Seq == seq {
+				pl, _ := keyfield.Split(a)
+				if pl.Result != input.Pending {
+					return pl.Result
+				}
+			}
+		}
+	}
+	t.Fatalf("no answer for message %d", seq)
+	return 0
+}
+
+// moveTo: the input desktop changes, the change is noticed, the capture hands
+// out a picture of the new desktop and the settle time passes. The hold then
+// waits for the click.
+func (r *holdRig) moveTo(t *testing.T, desk string) {
+	t.Helper()
+	r.si.set(desk)
+	if res := r.result(t, r.key(t, "KeyA", true)); res != input.SecureDesktop { // noticed here
+		t.Fatalf("the key that met the change: %s", res)
+	}
+	r.x.notePicture(&deskSrc{desk: desk})
+	time.Sleep(input.SecureSettle + 200*time.Millisecond)
+}
+
+func (r *holdRig) click(t *testing.T, gen uint16) {
+	t.Helper()
+	d := r.send(t, input.Event{Kind: input.KindButton, Gen: gen, X: 10, Y: 10, Button: input.BtnLeft, Down: true})
+	r.send(t, input.Event{Kind: input.KindButton, Gen: gen, X: 10, Y: 10, Button: input.BtnLeft})
+	if res := r.result(t, d); res != input.Applied {
+		t.Fatalf("click naming generation %d: %s", gen, res)
+	}
+}
+
+// A Ctrl+C applied on the sign-in screen copies nothing of the user's. Back
+// on the user's desktop, after the click, a get naming that C inside the
+// three seconds proves nothing, although the user's clipboard changed in the
+// meantime: no text, and the clipboard is not read.
+func TestCopyKeyAppliedOnTheSecureDesktopIsNeverAMark(t *testing.T) {
+	r := newHoldRig(t)
+	r.key(t, "KeyA", true) // on the user's desktop first
+	r.result(t, r.key(t, "KeyA", false))
+
+	r.moveTo(t, "Winlogon")
+	r.click(t, 2)
+	r.key(t, "ControlLeft", true)
+	k := r.key(t, "KeyC", true)
+	r.key(t, "KeyC", false)
+	r.key(t, "ControlLeft", false)
+	if res := r.result(t, k); res != input.Applied {
+		t.Fatalf("the C on Winlogon: %s (the test needs it applied there)", res)
+	}
+	if res := r.result(t, r.send(t, input.Event{Kind: input.KindClipGet, CopyKey: k})); res != input.SecureDesktop {
+		t.Fatalf("a get on Winlogon: %s", res)
+	}
+
+	r.moveTo(t, "Default") // the user signed in
+	r.clipSeq.Add(1)       // and something there put text on the clipboard
+	r.click(t, 3)
+	a := r.get(t, k)
+	if !noText(a) || a.CopyKey != k {
+		t.Fatalf("a C applied on Winlogon proved a copy on the user's desktop: %+v", a)
+	}
+	if n := r.svc.count(); n != 0 {
+		t.Fatalf("the clipboard was read %d times", n)
+	}
+}
+
+// Back on the user's desktop, before the click: the technician may still see
+// the picture of the sign-in box and paste a password for it. Nothing lands
+// on the user's clipboard and nothing is read from it; after the click both
+// work again.
+func TestNoClipboardBetweenTheWayBackAndTheClick(t *testing.T) {
+	r := newHoldRig(t)
+	r.key(t, "KeyA", true) // on the user's desktop first
+	r.result(t, r.key(t, "KeyA", false))
+	r.moveTo(t, "Winlogon")
+	r.moveTo(t, "Default")
+	put := r.send(t, input.Event{Kind: input.KindClipPut, Units: []uint16{'s', 'e', 'c', 'r', 'e', 't'}})
+	if res := r.result(t, put); res != input.SecureDesktop {
+		t.Fatalf("a put before the click: %s", res)
+	}
+	if res := r.result(t, r.send(t, input.Event{Kind: input.KindClipGet})); res != input.SecureDesktop {
+		t.Fatalf("a get before the click: %s", res)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := r.svc.putCount(); n != 0 {
+		t.Fatalf("%d puts reached the PC's clipboard before the click", n)
+	}
+	if n := r.svc.count(); n != 0 {
+		t.Fatalf("the clipboard was read %d times before the click", n)
+	}
+	r.tmu.Lock()
+	n := len(r.texts)
+	r.tmu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d clipboard answers left the PC before the click", n)
+	}
+
+	r.click(t, 3)
+	if res := r.result(t, r.send(t, input.Event{Kind: input.KindClipPut, Units: []uint16{'o', 'k'}})); res != input.Applied {
+		t.Fatalf("a put after the click: %s", res)
+	}
+	if n := r.svc.putCount(); n != 1 {
+		t.Fatalf("%d puts after the click, want 1", n)
+	}
+	if a := r.get(t, 0); len(a.Units) != 2 {
+		t.Fatalf("a get after the click: %+v", a)
+	}
+}

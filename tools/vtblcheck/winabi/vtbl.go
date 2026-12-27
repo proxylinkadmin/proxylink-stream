@@ -17,6 +17,22 @@ const (
 	IUIAutomation2_put_TransactionTimeout      = 63
 	IUIAutomationElement_get_CurrentIsPassword = 35
 
+	// The shell's file operation. The IFileOperationProgressSink
+	// slots are a table WE fill: a wrong number there is Windows calling the
+	// wrong function of ours.
+	IShellItem_BindToHandler                  = 3
+	IShellItem_GetDisplayName                 = 5
+	IEnumShellItems_Next                      = 3
+	IFileOperation_Advise                     = 3
+	IFileOperation_Unadvise                   = 4
+	IFileOperation_SetOperationFlags          = 5
+	IFileOperation_DeleteItem                 = 18
+	IFileOperation_PerformOperations          = 21
+	IFileOperation_GetAnyOperationsAborted    = 22
+	IFileOperationProgressSink_PreDeleteItem  = 11
+	IFileOperationProgressSink_PostDeleteItem = 12
+	IFileOperationProgressSink_ResumeTimer    = 18
+
 	IDXGIFactory1_EnumAdapters1  = 12
 	IDXGIAdapter_EnumOutputs     = 7
 	IDXGIAdapter_GetDesc         = 8

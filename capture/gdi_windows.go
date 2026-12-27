@@ -45,17 +45,25 @@ type gdi struct {
 	bmp             [2]uintptr
 	bits            [2][]byte
 	w, h            int
-	cur             int // index handed out last
-	have            bool
-	lastGrab        time.Time
-	pic             media.BGRA
+	// The screen to copy: its name and rectangle on the desktop. No name: the
+	// main screen, at the size Windows says it has now.
+	tname    string
+	tx, ty   int32
+	tw, th   int32
+	cur      int // index handed out last
+	have     bool
+	lastGrab time.Time
+	pic      media.BGRA
 }
 
 // minGrabGap keeps the fallback from spinning a core on a static screen.
 const minGrabGap = 15 * time.Millisecond
 
-func openGDI(desk *follower, st *Stats) (*gdi, error) {
+func openGDI(desk *follower, st *Stats, name string, r rect) (*gdi, error) {
 	g := &gdi{desk: desk}
+	if name != "" {
+		g.tname, g.tx, g.ty, g.tw, g.th = name, r.x, r.y, r.w, r.h
+	}
 	if err := g.build(); err != nil {
 		g.teardown()
 		return nil, err
@@ -65,6 +73,27 @@ func openGDI(desk *follower, st *Stats) (*gdi, error) {
 
 func (g *gdi) name() string { return "gdi" }
 
+func (g *gdi) shows() (string, rect) {
+	return g.tname, rect{g.tx, g.ty, int32(g.w), int32(g.h)}
+}
+
+// retarget: copy another screen's rectangle ("" = the main screen).
+func (g *gdi) retarget(name string, r rect, st *Stats) error {
+	g.tname, g.tx, g.ty, g.tw, g.th = "", 0, 0, 0, 0
+	if name != "" {
+		g.tname, g.tx, g.ty, g.tw, g.th = name, r.x, r.y, r.w, r.h
+	}
+	return g.rebuild(st, "another screen is shown")
+}
+
+// size: the size to copy now.
+func (g *gdi) size() (int, int) {
+	if g.tname != "" {
+		return int(g.tw), int(g.th)
+	}
+	return screenSize()
+}
+
 func screenSize() (int, int) {
 	w, _, _ := procGetSystemMetrics.Call(winabi.SM_CXSCREEN)
 	h, _, _ := procGetSystemMetrics.Call(winabi.SM_CYSCREEN)
@@ -72,15 +101,17 @@ func screenSize() (int, int) {
 }
 
 func (g *gdi) build() error {
-	g.w, g.h = screenSize()
+	g.w, g.h = g.size()
 	if g.w <= 0 || g.h <= 0 {
 		return errors.New("gdi: the screen has no size")
 	}
 	// GetDC(NULL): the screen of the desktop this thread is attached to.
 	var e error
+	g.desk.at.Set("gdi GetDC")
 	if g.screenDC, _, e = procGetDC.Call(0); g.screenDC == 0 {
 		return fmt.Errorf("GetDC: %w", e)
 	}
+	g.desk.at.Set("gdi CreateCompatibleDC")
 	if g.memDC, _, e = procCreateCompatibleDC.Call(g.screenDC); g.memDC == 0 {
 		return fmt.Errorf("CreateCompatibleDC: %w", e)
 	}
@@ -90,6 +121,7 @@ func (g *gdi) build() error {
 	}
 	for i := range g.bmp {
 		var p *byte
+		g.desk.at.Set("gdi CreateDIBSection")
 		g.bmp[i], _, e = procCreateDIBSection.Call(g.screenDC, uintptr(unsafe.Pointer(&bi)), winabi.DIB_RGB_COLORS, uintptr(unsafe.Pointer(&p)), 0, 0)
 		if g.bmp[i] == 0 || p == nil {
 			return fmt.Errorf("CreateDIBSection %dx%d: %w", g.w, g.h, e)
@@ -101,6 +133,7 @@ func (g *gdi) build() error {
 }
 
 func (g *gdi) teardown() {
+	g.desk.at.Set("gdi release")
 	if g.memDC != 0 {
 		if g.oldBmp != 0 {
 			procSelectObject.Call(g.memDC, g.oldBmp)
@@ -146,7 +179,8 @@ func (g *gdi) grab(into int) bool {
 	if g.oldBmp == 0 {
 		g.oldBmp = old
 	}
-	r, _, _ := procBitBlt.Call(g.memDC, 0, 0, uintptr(g.w), uintptr(g.h), g.screenDC, 0, 0, winabi.SRCCOPY|winabi.CAPTUREBLT)
+	g.desk.at.Set("gdi BitBlt")
+	r, _, _ := procBitBlt.Call(g.memDC, 0, 0, uintptr(g.w), uintptr(g.h), g.screenDC, uintptr(g.tx), uintptr(g.ty), winabi.SRCCOPY|winabi.CAPTUREBLT)
 	procGdiFlush.Call() // the DIB's memory is read directly next
 	return r != 0
 }
@@ -155,6 +189,9 @@ func (g *gdi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 	deadline := time.Now().Add(timeout)
 	fails := 0
 	for {
+		if g.desk.ending.Load() {
+			return nil, ErrEnding
+		}
 		if wait := minGrabGap - time.Since(g.lastGrab); wait > 0 {
 			if time.Now().Add(wait).After(deadline) && g.have {
 				time.Sleep(time.Until(deadline))
@@ -166,7 +203,7 @@ func (g *gdi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 		if err != nil {
 			st.LastError = err.Error()
 		}
-		w, h := screenSize()
+		w, h := g.size()
 		if changed || g.memDC == 0 || w != g.w || h != g.h {
 			if err := g.rebuild(st, "the input desktop, the screen size or a failed grab"); err != nil {
 				if fails++; fails >= reopenTries {

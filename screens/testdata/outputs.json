@@ -1,0 +1,384 @@
+{
+  "note": "Written by the screens package (go test ./screens with SCREENS_WRITE_FIXTURE=1). Every reader must parse each good row to exactly these numbers and refuse each refused row.",
+  "good": [
+    {
+      "name": "two screens, the main one shown",
+      "text": "AQEAAAFfkAEBAAAAAAeABDgCAAeAAAAHgAQ4",
+      "shown": 1,
+      "why": 0,
+      "first_ts": 90000,
+      "outputs": [
+        {
+          "id": 1,
+          "number": 1,
+          "main": true,
+          "cannot": false,
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 1080
+        },
+        {
+          "id": 2,
+          "number": 2,
+          "main": false,
+          "cannot": false,
+          "x": 1920,
+          "y": 0,
+          "w": 1920,
+          "h": 1080
+        }
+      ]
+    },
+    {
+      "name": "two screens of one size, the second shown, a timestamp past 2^31",
+      "text": "AQIB7msoAAEBAAAAAAeABDgCAAeAAAAHgAQ4",
+      "shown": 2,
+      "why": 1,
+      "first_ts": 4000000000,
+      "outputs": [
+        {
+          "id": 1,
+          "number": 1,
+          "main": true,
+          "cannot": false,
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 1080
+        },
+        {
+          "id": 2,
+          "number": 2,
+          "main": false,
+          "cannot": false,
+          "x": 1920,
+          "y": 0,
+          "w": 1920,
+          "h": 1080
+        }
+      ]
+    },
+    {
+      "name": "one screen",
+      "text": "AQQCAAAAAQQBAAAAAAVWAwA",
+      "shown": 4,
+      "why": 2,
+      "first_ts": 1,
+      "outputs": [
+        {
+          "id": 4,
+          "number": 1,
+          "main": true,
+          "cannot": false,
+          "x": 0,
+          "y": 0,
+          "w": 1366,
+          "h": 768
+        }
+      ]
+    },
+    {
+      "name": "a screen left of the main one and a turned one",
+      "text": "AQEDAAAABwMA9gD_OAoABaABAQAAAAAHgAQ4AgIHgAAABDgHgA",
+      "shown": 1,
+      "why": 3,
+      "first_ts": 7,
+      "outputs": [
+        {
+          "id": 3,
+          "number": 2,
+          "main": false,
+          "cannot": false,
+          "x": -2560,
+          "y": -200,
+          "w": 2560,
+          "h": 1440
+        },
+        {
+          "id": 1,
+          "number": 1,
+          "main": true,
+          "cannot": false,
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 1080
+        },
+        {
+          "id": 2,
+          "number": 3,
+          "main": false,
+          "cannot": true,
+          "x": 1920,
+          "y": 0,
+          "w": 1080,
+          "h": 1920
+        }
+      ]
+    },
+    {
+      "name": "sixteen screens",
+      "text": "ARAD_____wEBAAAAAA8ACHACAA-gAAAPAAhwAwAfQAAADwAIcAQALuAAAA8ACHAFAAAAD6APAAhwBgAPoA-gDwAIcAcAH0APoA8ACHAIAC7gD6APAAhwCQAAAB9ADwAIcAoAD6AfQA8ACHALAB9AH0APAAhwDAAu4B9ADwAIcA0AAAAu4A8ACHAOAA-gLuAPAAhwDwAfQC7gDwAIcBAALuAu4A8ACHA",
+      "shown": 16,
+      "why": 3,
+      "first_ts": 4294967295,
+      "outputs": [
+        {
+          "id": 1,
+          "number": 1,
+          "main": true,
+          "cannot": false,
+          "x": 0,
+          "y": 0,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 2,
+          "number": 5,
+          "main": false,
+          "cannot": false,
+          "x": 4000,
+          "y": 0,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 3,
+          "number": 9,
+          "main": false,
+          "cannot": false,
+          "x": 8000,
+          "y": 0,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 4,
+          "number": 13,
+          "main": false,
+          "cannot": false,
+          "x": 12000,
+          "y": 0,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 5,
+          "number": 2,
+          "main": false,
+          "cannot": false,
+          "x": 0,
+          "y": 4000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 6,
+          "number": 6,
+          "main": false,
+          "cannot": false,
+          "x": 4000,
+          "y": 4000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 7,
+          "number": 10,
+          "main": false,
+          "cannot": false,
+          "x": 8000,
+          "y": 4000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 8,
+          "number": 14,
+          "main": false,
+          "cannot": false,
+          "x": 12000,
+          "y": 4000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 9,
+          "number": 3,
+          "main": false,
+          "cannot": false,
+          "x": 0,
+          "y": 8000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 10,
+          "number": 7,
+          "main": false,
+          "cannot": false,
+          "x": 4000,
+          "y": 8000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 11,
+          "number": 11,
+          "main": false,
+          "cannot": false,
+          "x": 8000,
+          "y": 8000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 12,
+          "number": 15,
+          "main": false,
+          "cannot": false,
+          "x": 12000,
+          "y": 8000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 13,
+          "number": 4,
+          "main": false,
+          "cannot": false,
+          "x": 0,
+          "y": 12000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 14,
+          "number": 8,
+          "main": false,
+          "cannot": false,
+          "x": 4000,
+          "y": 12000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 15,
+          "number": 12,
+          "main": false,
+          "cannot": false,
+          "x": 8000,
+          "y": 12000,
+          "w": 3840,
+          "h": 2160
+        },
+        {
+          "id": 16,
+          "number": 16,
+          "main": false,
+          "cannot": false,
+          "x": 12000,
+          "y": 12000,
+          "w": 3840,
+          "h": 2160
+        }
+      ]
+    }
+  ],
+  "refused": [
+    {
+      "name": "another version",
+      "text": "AgEAAAFfkAEBAAAAAAeABDgCAAeAAAAHgAQ4"
+    },
+    {
+      "name": "an unknown flag bit",
+      "text": "AQEAAAFfkAGBAAAAAAeABDgCAAeAAAAHgAQ4"
+    },
+    {
+      "name": "one byte too many",
+      "text": "AQEAAAFfkAEBAAAAAAeABDgCAAeAAAAHgAQ4AA"
+    },
+    {
+      "name": "no screens",
+      "text": "AQEAAAFfkA"
+    },
+    {
+      "name": "seventeen screens",
+      "text": "ARADAAAAAQEBAAAAAA8ACHACAA-gAAAPAAhwAwAfQAAADwAIcAQALuAAAA8ACHAFAAAAD6APAAhwBgAPoA-gDwAIcAcAH0APoA8ACHAIAC7gD6APAAhwCQAAAB9ADwAIcAoAD6AfQA8ACHALAB9AH0APAAhwDAAu4B9ADwAIcA0AAAAu4A8ACHAOAA-gLuAPAAhwDwAfQC7gDwAIcBAALuAu4A8ACHABAHUwAAAAZABk"
+    },
+    {
+      "name": "two main screens",
+      "text": "AQEAAAAAAQEBAAAAAAeABDgCAQeAAAAHgAQ4"
+    },
+    {
+      "name": "no main screen",
+      "text": "AQEAAAAAAQEAAAAAAAeABDgCAAeAAAAHgAQ4"
+    },
+    {
+      "name": "an id twice",
+      "text": "AQEAAAAAAQEBAAAAAAeABDgBAAeAAAAHgAQ4"
+    },
+    {
+      "name": "id 17",
+      "text": "AQEAAAAAAQEBAAAAAAeABDgRAAeAAAAHgAQ4"
+    },
+    {
+      "name": "the shown screen is not listed",
+      "text": "AQUAAAAAAQEBAAAAAAeABDgCAAeAAAAHgAQ4"
+    },
+    {
+      "name": "the shown screen cannot be shown",
+      "text": "AQEAAAAAAQEDAAAAAAeABDgCAAeAAAAHgAQ4"
+    },
+    {
+      "name": "two screens overlap",
+      "text": "AQEAAAAAAQEBAAAAAAeABDgCAAPoAAAHgAQ4"
+    },
+    {
+      "name": "a screen 1 pixel high",
+      "text": "AQEAAAAAAQEBAAAAAAeABDgCAAeAAAAHgAAB"
+    },
+    {
+      "name": "a screen wider than 16384",
+      "text": "AQEAAAAAAQEBAAAAAAeABDgCAAeAAABOIAQ4"
+    },
+    {
+      "name": "an unknown reason",
+      "text": "AQEJAAAAAQEBAAAAAAeABDgCAAeAAAAHgAQ4"
+    },
+    {
+      "name": "not this alphabet",
+      "text": "AQEB+/8="
+    },
+    {
+      "name": "padding",
+      "text": "AQEAAAFfkAEBAAAAAAeABDgCAAeAAAAHgAQ4="
+    },
+    {
+      "name": "empty",
+      "text": ""
+    },
+    {
+      "name": "a carriage return inside the word",
+      "text": "AQEAAAFf\rkAEBAAAAAAeABDgCAAeAAAAHgAQ4"
+    },
+    {
+      "name": "a line feed inside the word",
+      "text": "AQEAAAFf\nkAEBAAAAAAeABDgCAAeAAAAHgAQ4"
+    },
+    {
+      "name": "a line feed after the word",
+      "text": "AQEAAAFfkAEBAAAAAAeABDgCAAeAAAAHgAQ4\n"
+    },
+    {
+      "name": "a space before the word",
+      "text": " AQEAAAFfkAEBAAAAAAeABDgCAAeAAAAHgAQ4"
+    },
+    {
+      "name": "the other base64 alphabet",
+      "text": "AQEAAAFfkAEBAAAAAAeABDgCAAeAAAAHgAQ4+/8"
+    }
+  ]
+}

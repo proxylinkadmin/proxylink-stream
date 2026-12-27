@@ -346,28 +346,79 @@ func TestThePCsClipboardTextIsSigned(t *testing.T) {
 	k := make([]byte, 32)
 	rand.Read(k)
 	units := []uint16{'l', 's', ' ', '-', 'l'}
-	b := AppendClipText(k, sess, 7, units)
-	seq, u, tag, ok := ParseClipText(b)
-	if !ok || seq != 7 || string(rune(u[0])) != "l" || !CheckClipText(k, sess, seq, u, tag) {
+	b := AppendClipText(k, sess, 7, 0, 0, units)
+	a, ok := ParseClipText(b)
+	if !ok || a.Seq != 7 || string(rune(a.Units[0])) != "l" || !CheckClipText(k, sess, a) {
 		t.Fatal("the PC's own text did not check")
 	}
-	evil := []uint16{'r', 'm', ' ', '-', 'r'}
-	if CheckClipText(k, sess, seq, evil, tag) {
+	with := func(f func(*ClipAnswer)) ClipAnswer { c := a; f(&c); return c }
+	if CheckClipText(k, sess, with(func(c *ClipAnswer) { c.Units = []uint16{'r', 'm', ' ', '-', 'r'} })) {
 		t.Fatal("changed text checked")
 	}
-	if CheckClipText(k, sess, seq+1, u, tag) {
+	if CheckClipText(k, sess, with(func(c *ClipAnswer) { c.Seq++ })) {
 		t.Fatal("another request's text checked")
 	}
 	var other [16]byte
-	if CheckClipText(k, other, seq, u, tag) {
+	if CheckClipText(k, other, a) {
 		t.Fatal("another session's text checked")
 	}
-	forged := AppendClipText(IngestKey(k), sess, 7, evil) // what ingest could make
-	_, fu, ft, _ := ParseClipText(forged)
-	if CheckClipText(k, sess, 7, fu, ft) {
+	forged, _ := ParseClipText(AppendClipText(IngestKey(k), sess, 7, 0, 0, []uint16{'r'})) // what ingest could make
+	if CheckClipText(k, sess, forged) {
 		t.Fatal("ingest made a tag the page accepts")
 	}
-	if _, _, _, ok := ParseClipText(b[:len(b)-1]); ok {
+	if _, ok := ParseClipText(b[:len(b)-1]); ok {
 		t.Fatal("a cut message parsed")
+	}
+}
+
+// The copy key and the changed flag are under the tag, so
+// neither ingest nor the edge can turn "not changed" into "changed", move an
+// answer to another copy key, or add text to a "not changed" answer.
+func TestTheCopyProofIsSigned(t *testing.T) {
+	var sess [16]byte
+	rand.Read(sess[:])
+	k := make([]byte, 32)
+	rand.Read(k)
+	a, ok := ParseClipText(AppendClipText(k, sess, 9, 41, ClipChanged, []uint16{'x'}))
+	if !ok || a.CopyKey != 41 || a.Flags != ClipChanged || !CheckClipText(k, sess, a) {
+		t.Fatal("the PC's proof did not check")
+	}
+	no, _ := ParseClipText(AppendClipText(k, sess, 10, 41, 0, nil))
+	if !CheckClipText(k, sess, no) || len(no.Units) != 0 {
+		t.Fatal("an answer with no text (not changed) did not parse or check")
+	}
+	flip := no
+	flip.Flags = ClipChanged
+	if CheckClipText(k, sess, flip) {
+		t.Fatal("not changed turned into changed")
+	}
+	moved := a
+	moved.CopyKey = 42
+	if CheckClipText(k, sess, moved) {
+		t.Fatal("an answer moved to another copy key")
+	}
+	if _, ok := ParseClipText(AppendClipText(k, sess, 9, 41, 2, nil)); ok {
+		t.Fatal("an unknown flag parsed")
+	}
+	// The first shape's label is not this one's: a PLCB1 page never takes it.
+	if clipLabel == "PLCB1" {
+		t.Fatal("the label did not change with the shape")
+	}
+}
+
+// A get's copy key travels in its body, never as a zero.
+func TestAGetCarriesItsCopyKey(t *testing.T) {
+	for _, e := range []Event{{Kind: KindClipGet}, {Kind: KindClipGet, CopyKey: 1 << 40}} {
+		b := Encode(e)
+		d, err := Decode(b)
+		if err != nil || d.CopyKey != e.CopyKey {
+			t.Fatalf("%+v: %v %+v", e, err, d)
+		}
+	}
+	if _, err := Decode([]byte{KindClipGet, 0, 0, 0, 0, 0, 0, 0, 0}); err == nil {
+		t.Fatal("a zero copy key decoded")
+	}
+	if _, err := Decode([]byte{KindClipGet, 1, 2, 3}); err == nil {
+		t.Fatal("a short copy key decoded")
 	}
 }

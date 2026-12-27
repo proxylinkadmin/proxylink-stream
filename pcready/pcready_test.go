@@ -179,9 +179,9 @@ func TestQuickEndsAreTheServicesWord(t *testing.T) {
 }
 
 // The whole timeline as the server hears it: a worker started after quick
-// ends says the unknown word at 0 s, "not ready, N" at 35 s and "ready, 0" at 70 s (the service
-// answers 0 from 60 s). A `ready` is never followed by a not-ready word: that is what the server
-// reads as "a worker restarted under this connection" (its re-arm, 60 s more), and before this
+// ends says the unknown word at 0 s, "not ready, N" at 35 s and "ready, 0" at 60 s (the service
+// answers 0 from then on, and the first ready of a connection is not held). A `ready` is never followed by a not-ready word: that is what the server
+// reads as "a worker restarted under this connection" (60 s more), and before this
 // fix it happened to every such worker at 60 s (ready at 95 s, offerable at about 155 s).
 func TestAfterQuickEndsReadyIsSaidOnceAndNeverTakenBack(t *testing.T) {
 	f := newFakes()
@@ -212,7 +212,7 @@ func TestAfterQuickEndsReadyIsSaidOnceAndNeverTakenBack(t *testing.T) {
 	want := []said{
 		{0, notKnown},
 		{35 * time.Second, pcstatus.Word{Ready: false, QuickEnds: 2, Healthy: 60}},
-		{70 * time.Second, pcstatus.Word{Ready: true, QuickEnds: 0, Healthy: 60}},
+		{60 * time.Second, pcstatus.Word{Ready: true, QuickEnds: 0, Healthy: 60}},
 	}
 	if len(heard) != len(want) {
 		t.Fatalf("the server heard %+v", heard)

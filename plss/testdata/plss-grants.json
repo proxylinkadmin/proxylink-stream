@@ -1,0 +1,186 @@
+{
+    "about": "Remote Support, PLSS2: the grant of a support PC. Every key here is made up for this file. On the wire: the text, then the 64-byte signature. `refused` are the rows the PC must refuse, `refused_shapes` single fields out of shape; every one of them carries a good signature except the first. `after`: the kind of the grant the PC already took in this session (null: none).",
+    "grant_seed": "5e2b6b5e054dfec88a562cb3f400b78ad6ac1d74e9624506d840494b5e00cf9f",
+    "grant_public": "37f0bc52597fc91330156f039a0e4bc71e343b7b166f6a7e411f893051207589",
+    "support": 157,
+    "session": "7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91",
+    "pc_public": "e94678e34cacc9953abac5b5a0f60761eae2b3657920cd76852c273b1b0f16ef",
+    "box_private": "00742fc3f081ba70e05d29264217f0838e746d1e9d70605a106daff2a9a00ae4",
+    "input_key": "d2f86ecf6d4c160018b1f95702eb3470096edb16d8389709038d2a44ac69608a",
+    "accepted": [
+        {
+            "name": "start",
+            "after": null,
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "90768864969d5d5ca13a3693e13661ed94db41e0654e7debd91e0d590b690182972769c06df526e15fc78a9e6798e50b38af2f2531f1969e62ea3ada5d6f9f09"
+        },
+        {
+            "name": "renew",
+            "after": "start",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=41\nnonce=0ad308698d642746a0cf518e4a063e75e03008f0791af76e5f8ff7406a336c08\nwho=Maria P. & Co\nteam=\nkind=renew\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=\nsealed=\n",
+            "signature": "b2e5144a773bccc55cc74132325c79f4cca3bf6fae2d0d267298b3cd79ee989313d5baa86a517a68a23d86443a5e970a71719f79c9b40880f8afdcff0336eb05"
+        }
+    ],
+    "refused": [
+        {
+            "name": "a signature of other bytes",
+            "why": "signature",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "b2e5144a773bccc55cc74132325c79f4cca3bf6fae2d0d267298b3cd79ee989313d5baa86a517a68a23d86443a5e970a71719f79c9b40880f8afdcff0336eb05"
+        },
+        {
+            "name": "a managed PC's grant (PLSG2)",
+            "why": "label",
+            "text": "PLSG2\ntunnel=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nlink=9\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Maria\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "64591c9bbdea3bc6e89814ba2d70f9f9c98b86b753e38649ffe2d7271869785aa996d0787813562f9a82372b180f813b95d076e61d6241a4bb21fade101f510f"
+        },
+        {
+            "name": "a CR",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\r\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "ef38c007c2b117a164e7fa0932f57b701ee1cae6340f9f5529f4f23c3d014798b07a43bb98394d0c9d66d224309e8859e76b1e00a0de373a5a94c04f9c292401"
+        },
+        {
+            "name": "a missing line",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "d46aeeb1eff037b7226eaf11fb387153f55fc0fb8d49dcd77fb31475ddfb456987c6818bbcb05ce5efeeb1ec8129c34c1f3a5097ef6fac2f69aba764c6ab640b"
+        },
+        {
+            "name": "an extra line",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\nfiles=1\n",
+            "signature": "c633535d4678c7581387cd08f5c85cc96b2a996887b99c47df72edeece39caa8809e4b76f7977841a2cbf105f991db9a4be9901f66a10de4dbd2b90e5ae5fe0d"
+        },
+        {
+            "name": "a repeated line",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "faff392eb8cfb4cab424afe095fdf57f5756a1eeef414802777e9c4574e2b34145e604ac66d7c872e9f9bd58c0ca41361bd15bbcb1829db7d5401aad104c820f"
+        },
+        {
+            "name": "two lines in the other order",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nvalid=360\nrights=screen,input\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "ff4eb64cd3254dcb2fbab818ee6787d886b4b2d54ec3e21206bd8053257fc99478c7fb227233d5d5678f1dacf4c835387fdc3062c279e06bfb4ebf3713b79903"
+        },
+        {
+            "name": "nobody's name",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "41c4740652b8113fc0b8162ce617b1c0bcfd87d92fdaa7c9f3ca3ac5243460b9a5f750510f802433b0332213be6521edb897b3fe25591bb2653d083223f46204"
+        },
+        {
+            "name": "a first grant that is a renew",
+            "why": "kind",
+            "after": null,
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=41\nnonce=0ad308698d642746a0cf518e4a063e75e03008f0791af76e5f8ff7406a336c08\nwho=Maria P. & Co\nteam=\nkind=renew\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=\nsealed=\n",
+            "signature": "b2e5144a773bccc55cc74132325c79f4cca3bf6fae2d0d267298b3cd79ee989313d5baa86a517a68a23d86443a5e970a71719f79c9b40880f8afdcff0336eb05"
+        },
+        {
+            "name": "a second start",
+            "why": "kind",
+            "after": "start",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "90768864969d5d5ca13a3693e13661ed94db41e0654e7debd91e0d590b690182972769c06df526e15fc78a9e6798e50b38af2f2531f1969e62ea3ada5d6f9f09"
+        }
+    ],
+    "refused_shapes": [
+        {
+            "name": "support=0157",
+            "why": "shape",
+            "text": "PLSS2\nsupport=0157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "ef3fe834921ae1cb8822ebd17b102c7a8fa4b813f81d292eb72f3420e21d2c3904bbbdd3c1c5f6f698fdf75ce247f20e042b1a8321e3442873969ff483268c09"
+        },
+        {
+            "name": "support=0",
+            "why": "shape",
+            "text": "PLSS2\nsupport=0\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "4be8602a3ef9e6ed742fb199b59b849c4f3a782811f38bd351182d48e659f5c8e82db7e7e6cfc542dfd81cf4df3cf0a7f35fddbda0e344858acb1adc92267c06"
+        },
+        {
+            "name": "support=-157",
+            "why": "shape",
+            "text": "PLSS2\nsupport=-157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "c5c5c0a9ca5048624a9479dc6d5be939b232149bfbcdaa772ba7d7fd9a01231e0adf51663cb104fbec16f4d812583d5715233e670dff147685b4dcf9d04b7603"
+        },
+        {
+            "name": "support=1234567890123456789",
+            "why": "shape",
+            "text": "PLSS2\nsupport=1234567890123456789\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "909b840ced716aae2b455dc874a35cfad396772f7c05367088b9f21680982ac406e42b4ccd83c7cd30ab9b714e3d94e3a4cee823c330ca508482f50f48713509"
+        },
+        {
+            "name": "valid=0",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=0\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "b58b8565e8bee534c206a456aa673003fadebc9305a850ece1f751d1d300069487c35fbe60fd3fc5b274241261cc90e9d78ee9d46e0b5ad7825ce39a49976903"
+        },
+        {
+            "name": "valid=361",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=361\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "5b607fc17931f6a71e6cd8803b49f0b3911fc768260c98398bcc81e5fd6ac31743e1404291aa4e2742af61699169ef010d2069f90fdc2067f2b6e418c8b14b04"
+        },
+        {
+            "name": "valid=060",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=060\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "f25677a96e345a8782ea92a51c8b0288f034e40d739fe77180aba38a0411024a51bbf0d54238ed5fb5791c5e645194e5dcc0806c54f6b7695608dda3bc73be0c"
+        },
+        {
+            "name": "rights=screen",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "b0183335306ef379959f27771c6b769129ba5ec783fac17668ed929b7528e0f592854ebf65010e464e8edab831e07d8522b3982fd00b8ab8164eb2ca59f3270c"
+        },
+        {
+            "name": "rights=input,screen",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=input,screen\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "605458818b78fda39cf573d849743e74a8ed8b9badb11db3d0ff558efbafcc172f1a9f5a6ac92237b01fe70f22919f4d005812d03600f9b9e7b3b582223e4707"
+        },
+        {
+            "name": "rights=screen,input,files",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input,files\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "c44bb461bd5014247393029dfbf35701a16a230f06449f5ec3dd0e9b022c76bbbc89fce4ba85481266e466e182e3c9709e2cb1f5a469db7081078da6e9209c09"
+        },
+        {
+            "name": "kind=Start",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=Start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "0491ab48921b868a27284afaeb7fb76dce90cf82bfdbee08e3a9e4f531596164bdf7d0b3fadfd55cc13eb4b85deec79dbdfc842582fa7f7ce1787088579b1a09"
+        },
+        {
+            "name": "kind=",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "b738c5a782c08a8cb9e4e00a5b308bd5efbb7f8b5cb8c0b3eadf08d69fca79132cbe300d9761c476759798b02cd2642260da3ba1e8e45cb8addfe8fbb0150c0c"
+        },
+        {
+            "name": "session=7D1F0C5E-2B64-4C1A-9A3F-5E0D6B7A8C91",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7D1F0C5E-2B64-4C1A-9A3F-5E0D6B7A8C91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=Μαρία Παπά-Λύρα\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "7e96d6bf7443af1dec382f4a776d17ef0b9d432be609696306a6a3a1af37846b6c618bdf30232d923b6bae0fafc86d578b8b20dfdc489d6a4675b2c3a5665107"
+        },
+        {
+            "name": "who=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "7e06188758ca9362f462f4569007fcea6b2f504cd38c9b0fb534ecc4e242304875841c2ef32e2965406e0f4295a339e2260735291e6b4dc69d2156e554be3a06"
+        },
+        {
+            "name": "who=maria@example.test",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=maria@example.test\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "7d05a53e25feb4926b3404d3c1c663f4b137c3c78115c681b750c171f5fc993216200aa275cd103aea86029f24323ee095e89fee68074fa8dc2e9205eec5ab0e"
+        },
+        {
+            "name": "who=a_b",
+            "why": "shape",
+            "text": "PLSS2\nsupport=157\nkey=5ef30e99a65d8e143ca0ee5874fc3da2249f6355b61adf5244d14b8ce32ac64f\nsession=7d1f0c5e-2b64-4c1a-9a3f-5e0d6b7a8c91\nrights=screen,input\nvalid=360\nnonce=6f6c1cda20bbce958db913004a8b89862c0766b3f1ab982a86efafbbd85c1d30\nwho=a_b\nteam=Example IT\nkind=start\nbox=9f41858c5fedb2a0d6241e42a3541c1c2e63fb10d62d0bf99381fa7c98092f10\nsbox=1972259edca6797e6bcc14a5bd225ff2b0ba7441c7d4e3de7c7df58ad2bd611f\nsealed=887567543a0e22ddbffe4900b0cc8e5c7f73518025bc6e8e7f201a442f75a134c62849dd037c84b5f14bd9f089960a8b\n",
+            "signature": "18694f2f6333d2cd8645a3a187e19e213e2d27810e968249396b00f56a5834236e277b89701071f5eeee073a27152f54a2721958f4e4bfc9d0d74f7c57e8a50d"
+        }
+    ]
+}

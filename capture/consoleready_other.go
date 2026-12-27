@@ -7,3 +7,6 @@ package capture
 
 // ConsoleReady: there is no console capture off Windows, so never ready.
 func ConsoleReady() error { return ErrUnsupported }
+
+// HasConsole: there is no console to lose off Windows.
+func HasConsole() bool { return true }

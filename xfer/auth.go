@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"errors"
+	"strings"
 )
 
 // Every transfer is authorised by the authorise step (the ProxyLink server in the product,
@@ -35,6 +36,16 @@ import (
 const (
 	Up   byte = 1 // the technician's file to the PC
 	Down byte = 2 // the PC's file to the technician
+	// MakeFolder: make ONE folder level,
+	// Name, in Folder, as the console user. No data frame either way: the PC
+	// answers with one end. Size, Cap, Offset and ResumeOf are 0, Replace is
+	// false. An older PC refuses it in Check as fields, before any disk.
+	MakeFolder byte = 3
+	// Rename and Delete: signed as
+	// version 3 and as nothing else. No data frame, no commit, one end
+	// (act.go).
+	Rename byte = 4
+	Delete byte = 5
 
 	// MaxCap is this build's ceiling (1 GiB per transfer to start; perhaps
 	// 4 GiB after more measurements, as a new release). A signature naming
@@ -45,6 +56,14 @@ const (
 	labelCommit   = "proxylink-stream-commit-v1\x00"
 	labelClean    = "proxylink-stream-clean-v1\x00"
 	version       = 1
+	// versionBase: a transfer that names a batch base (Base >
+	// 0). The base is signed, so the gate (the service) takes it from the
+	// signature, never from ingest. A transfer with no base keeps version 1
+	// byte for byte; an older PC refuses version 2 as a shape it does not know.
+	versionBase = 2
+	// versionAction: a Rename or a Delete, never another direction.
+	// Versions 1 and 2 stay byte for byte, and never carry one of the two.
+	versionAction = 3
 	MaxClean      = 32
 )
 
@@ -70,10 +89,47 @@ type Transfer struct {
 	Offset   uint64 // > 0 only for a resume
 	ResumeOf uint64 // the transfer this one continues (0: none)
 	Replace  bool   // the technician confirmed "Replace" for this name
+	// Base: the byte length of Folder's prefix that is
+	// the batch's target folder ("known:downloads" of
+	// "known:downloads\Invoices\2024"), 0 = no batch (version 1). The base
+	// itself is resolved as an upload's folder always was; every component
+	// BELOW it is opened without following a link and must be the folder of
+	// exactly that name, so a folder swapped for a junction between
+	// two requests of a batch gives a refusal, never a redirect.
+	Base uint16
+
+	// Version 3 only (Rename, Delete): the item as the person saw
+	// it in the list. All zero in every other direction.
+	Flags       byte   // FlagPermanent; any other bit is refused
+	Kind        byte   // KindFile or KindFolder
+	ItemSize    uint64 // a file's size as listed; 0 for a folder
+	ItemWritten uint64 // a file's last write, raw Windows time (100 ns since 1601); 0 for a folder
+	ItemID      uint64 // ItemFileID: the raw NTFS id, without the volume; 0 on any other file system (files only)
+	NewName     string // Rename only
+
+	// ver: the wire's version when it is NOT the one the fields ask for (0:
+	// it is). Check refuses such a transfer; it is kept, not refused in
+	// ParseTransfer, so the refusal still names the transfer's id.
+	ver byte
+}
+
+// versionFor: the one version that may carry this transfer.
+func (t Transfer) versionFor() byte {
+	switch {
+	case t.Dir == Rename || t.Dir == Delete:
+		return versionAction
+	case t.Base > 0:
+		return versionBase
+	}
+	return version
 }
 
 func (t Transfer) body() []byte {
-	b := append([]byte(labelTransfer), version, byte(len(t.Device)))
+	v := t.versionFor()
+	if t.ver != 0 {
+		v = t.ver
+	}
+	b := append([]byte(labelTransfer), v, byte(len(t.Device)))
 	b = append(b, t.Device...)
 	b = binary.BigEndian.AppendUint64(b, t.Link)
 	b = append(b, t.Session[:]...)
@@ -84,6 +140,16 @@ func (t Transfer) body() []byte {
 	b = binary.BigEndian.AppendUint64(b, t.Offset)
 	b = binary.BigEndian.AppendUint64(b, t.ResumeOf)
 	b = append(b, b2b(t.Replace))
+	if v == versionBase {
+		b = binary.BigEndian.AppendUint16(b, t.Base)
+	}
+	if v == versionAction {
+		b = append(b, t.Flags, t.Kind)
+		b = binary.BigEndian.AppendUint64(b, t.ItemSize)
+		b = binary.BigEndian.AppendUint64(b, t.ItemWritten)
+		b = binary.BigEndian.AppendUint64(b, t.ItemID)
+		b = appendStr(b, t.NewName)
+	}
 	b = binary.BigEndian.AppendUint16(b, uint16(len(t.Folder)))
 	b = append(b, t.Folder...)
 	b = binary.BigEndian.AppendUint16(b, uint16(len(t.Name)))
@@ -108,7 +174,8 @@ func (t Transfer) Sign(priv ed25519.PrivateKey) []byte {
 func ParseTransfer(pub ed25519.PublicKey, wire []byte) (Transfer, error) {
 	var t Transfer
 	r := reader{b: wire}
-	if r.u8() != version {
+	v := r.u8()
+	if v != version && v != versionBase && v != versionAction {
 		return t, ErrShape
 	}
 	t.Device = string(r.bytes(int(r.u8())))
@@ -118,6 +185,19 @@ func ParseTransfer(pub ed25519.PublicKey, wire []byte) (Transfer, error) {
 	t.Dir = r.u8()
 	t.Size, t.Cap, t.Offset, t.ResumeOf = r.u64(), r.u64(), r.u64(), r.u64()
 	rep := r.u8()
+	if v == versionBase {
+		if t.Base = r.u16(); t.Base == 0 {
+			return Transfer{}, ErrShape // one encoding per meaning: no base is version 1
+		}
+	}
+	if v == versionAction {
+		t.Flags, t.Kind = r.u8(), r.u8()
+		t.ItemSize, t.ItemWritten, t.ItemID = r.u64(), r.u64(), r.u64()
+		t.NewName = string(r.bytes(int(r.u16())))
+	}
+	if v != t.versionFor() {
+		t.ver = v
+	}
 	t.Folder = string(r.bytes(int(r.u16())))
 	t.Name = string(r.bytes(int(r.u16())))
 	sig := r.bytes(ed25519.SignatureSize)
@@ -137,8 +217,33 @@ func (t Transfer) Check(device string, link uint64, session [16]byte) error {
 	if t.Device != device || t.Link != link || t.Session != session {
 		return ErrNotThis
 	}
-	if t.ID == 0 || (t.Dir != Up && t.Dir != Down) {
+	if t.ID == 0 || t.ver != 0 {
+		return ErrFields // ver: a direction in a version that may not carry it
+	}
+	switch t.Dir {
+	case Up, Down, MakeFolder:
+		if t.Flags != 0 || t.Kind != 0 || t.ItemSize != 0 || t.ItemWritten != 0 || t.ItemID != 0 || t.NewName != "" {
+			return ErrFields // versions 1 and 2 have no such field
+		}
+	case Rename, Delete:
+		if t.ActionRule() != "" {
+			return ErrFields
+		}
+		return nil
+	default:
 		return ErrFields
+	}
+	if t.Base > 0 && (t.Dir == Down || int(t.Base) > len(t.Folder) || !baseOf(t.Folder[:t.Base], t.Folder)) {
+		return ErrFields // a base only for a batch's uploads and folders, a whole-component prefix
+	}
+	if t.Dir == MakeFolder {
+		if t.Size != 0 || t.Cap != 0 || t.Offset != 0 || t.ResumeOf != 0 || t.Replace {
+			return ErrFields
+		}
+		if CheckUploadFolder(t.Folder) != "" || CheckFolderName(t.Name) != "" || CheckUploadFolder(t.Folder+`\`+t.Name) != "" {
+			return ErrFields // the folder name rule; the joined path keeps the upload rules (PowerShell, length)
+		}
+		return nil
 	}
 	if t.Cap > MaxCap || t.Size > t.Cap || t.Offset > t.Size {
 		return ErrFields
@@ -156,6 +261,15 @@ func (t Transfer) Check(device string, link uint64, session [16]byte) error {
 		return ErrFields // the upload places and the Explorer-file switch: the PC's gates refuse them too
 	}
 	return nil
+}
+
+// baseOf: base is folder or a whole-component prefix of it, and an upload
+// place by the words (the helper judges the RESOLVED base again).
+func baseOf(base, folder string) bool {
+	if base == "" || CheckUploadFolder(base) != "" || !strings.HasPrefix(folder, base) {
+		return false
+	}
+	return len(folder) == len(base) || folder[len(base)] == '\\'
 }
 
 // Commit is the second signature.
@@ -276,4 +390,5 @@ func (r *reader) bytes(n int) []byte {
 
 func (r *reader) u8() byte    { return r.bytes(1)[0] }
 func (r *reader) u16() uint16 { return binary.BigEndian.Uint16(r.bytes(2)) }
+func (r *reader) u32() uint32 { return binary.BigEndian.Uint32(r.bytes(4)) }
 func (r *reader) u64() uint64 { return binary.BigEndian.Uint64(r.bytes(8)) }

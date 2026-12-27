@@ -7,12 +7,14 @@ package capture
 
 import (
 	"fmt"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 
+	"github.com/proxylinkadmin/proxylink-stream/doing"
 	"github.com/proxylinkadmin/proxylink-stream/tools/vtblcheck/winabi"
 )
 
@@ -49,6 +51,11 @@ type follower struct {
 	h       uintptr
 	name    string
 	checked time.Time
+	// at: the Windows call this thread is about to make, for the session's watchdog. It lives here
+	// because every backend holds the follower of its thread.
+	at *doing.Mark
+	// ending: nobody needs a picture any more (Ender). Set from any goroutine.
+	ending atomic.Bool
 }
 
 func desktopName(h uintptr) (string, error) {
@@ -71,6 +78,7 @@ func (f *follower) follow(force bool) (changed bool, err error) {
 		return false, nil
 	}
 	f.checked = now
+	f.at.Set("OpenInputDesktop")
 	h, _, e := procOpenInputDesktop.Call(0, 0, winabi.GENERIC_ALL)
 	if h == 0 {
 		return false, fmt.Errorf("OpenInputDesktop: %w", e)
@@ -84,6 +92,7 @@ func (f *follower) follow(force bool) (changed bool, err error) {
 		procCloseDesktop.Call(h)
 		return false, nil
 	}
+	f.at.Set("SetThreadDesktop")
 	if r, _, e := procSetThreadDesktop.Call(h); r == 0 {
 		procCloseDesktop.Call(h)
 		return false, fmt.Errorf("SetThreadDesktop(%s): %w", name, e)

@@ -79,6 +79,7 @@ type TransferRow struct {
 	Offset     uint64
 	ResumeOf   uint64
 	Replace    bool
+	Base       string // a batch's target folder: signed as Transfer.Base, "" = none
 	State      string // requested, running, done, failed
 	Result     string
 	BytesDone  uint64
@@ -155,6 +156,29 @@ func newTicket() string {
 // Request: POST .../stream/{session}/transfers. The rules, then a row, an
 // audit row and a single-use ticket.
 func (a *AuthorityStandIn) Request(sid [16]byte, user string, dir byte, folder, name string, size uint64, replace bool) (string, uint64, string) {
+	return a.RequestIn(sid, user, dir, folder, name, size, replace, "")
+}
+
+// RequestIn: Request in a batch whose target folder is base (an upload
+// or a make-folder, base a whole-component prefix of folder). The stand-in
+// of the server's batch door, for the PC's tests only.
+func (a *AuthorityStandIn) RequestIn(sid [16]byte, user string, dir byte, folder, name string, size uint64, replace bool, base string) (string, uint64, string) {
+	if base != "" && (dir == Down || !baseOf(base, folder)) {
+		return "", 0, "fields"
+	}
+	if dir == MakeFolder && CheckUploadFolder(folder+`\`+name) != "" {
+		return "", 0, CheckUploadFolder(folder + `\` + name)
+	}
+	t, id, why := a.request(sid, user, dir, folder, name, size, replace)
+	if why == "" && base != "" {
+		a.mu.Lock()
+		a.rows[id].Base = base
+		a.mu.Unlock()
+	}
+	return t, id, why
+}
+
+func (a *AuthorityStandIn) request(sid [16]byte, user string, dir byte, folder, name string, size uint64, replace bool) (string, uint64, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.expireLocked()
@@ -164,7 +188,9 @@ func (a *AuthorityStandIn) Request(sid [16]byte, user string, dir byte, folder, 
 		return "", 0, "no_session"
 	case !FilesAllowed(s.Rights):
 		return "", 0, "no_right"
-	case dir != Up && dir != Down:
+	case dir != Up && dir != Down && dir != MakeFolder:
+		return "", 0, "fields"
+	case dir == MakeFolder && (size != 0 || replace || CheckFolderName(name) != ""):
 		return "", 0, "fields"
 	case dir == Up && CheckUploadFolder(folder) != "":
 		return "", 0, CheckUploadFolder(folder)
@@ -192,6 +218,9 @@ func (a *AuthorityStandIn) Request(sid [16]byte, user string, dir byte, folder, 
 	ev := "stream_file_upload_started"
 	if dir == Down {
 		ev = "stream_file_download_started"
+	}
+	if dir == MakeFolder {
+		ev = "stream_folder_requested"
 	}
 	a.audit(ev, r, "")
 	t := newTicket()
@@ -242,7 +271,7 @@ func (a *AuthorityStandIn) busyLocked(sid [16]byte, dir byte) string {
 	for _, r := range a.rows {
 		if r.State == "requested" || r.State == "running" {
 			running++
-			if r.Session == sid && r.Dir == dir {
+			if r.Session == sid && (r.Dir == Down) == (dir == Down) { // a make-folder takes the up slot
 				return "one_at_a_time"
 			}
 		}
@@ -323,7 +352,10 @@ func (a *AuthorityStandIn) Authorize(ticket string) ([]byte, Transfer, error) {
 	}
 	r.ticketUsed, r.State = true, "running"
 	t := Transfer{Device: s.Device, Link: s.Link, Session: r.Session, ID: r.ID, Dir: r.Dir, Folder: r.Folder, Name: r.Name,
-		Size: r.Size, Cap: MaxCap, Offset: r.Offset, ResumeOf: r.ResumeOf, Replace: r.Replace}
+		Size: r.Size, Cap: MaxCap, Offset: r.Offset, ResumeOf: r.ResumeOf, Replace: r.Replace, Base: uint16(len(r.Base))}
+	if r.Dir == MakeFolder {
+		t.Cap = 0
+	}
 	return t.Sign(a.Priv), t, nil
 }
 
@@ -368,6 +400,11 @@ func (a *AuthorityStandIn) Done(id uint64, res Result, size uint64, sha [32]byte
 		moved = r.BytesDone - r.Offset
 	}
 	a.settleLocked(r, moved)
+	if r.Dir == MakeFolder && (res == OK || res == Exists) {
+		r.State, r.Result, r.PCWord = "done", res.String(), true
+		a.audit("stream_folder_made", r, res.String()+" (the PC reported)")
+		return
+	}
 	if res == OK {
 		r.State, r.Result, r.BytesDone = "done", "ok", size
 		if r.Dir == Up {

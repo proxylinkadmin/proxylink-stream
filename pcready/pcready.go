@@ -30,7 +30,8 @@
 // holds it off for its OWN wait (1 min, doubling to 15 with every further such session), which no
 // encoder check shortens or resets: only a session that sent frames, or a new worker, does. A
 // capture that HANGS cannot say so: the session watchdog ends the worker (exit 3), the service
-// counts such workers in a row and the next worker starts with the same hold (hungBefore).
+// counts such workers in a row and, from the second on, the next worker starts with the same hold
+// (hungBefore).
 //
 // Anything else is NOT ready: a check that failed, a check not yet asked, a word older than Stale
 // (the pass is stuck: a hung encoder probe, a service that does not answer), no tracker at all.
@@ -298,11 +299,14 @@ func (t *Tracker) SessionProved() {
 // hungBefore: the service's FIRST answer to this tracker said that n workers in a row before
 // this one ended because a session hung. A hang is a capture (or
 // encoder) call that never returned: the worker could not say CaptureFailed, it could only exit,
-// and without this a new worker would say ready 35 s later with no memory, for ever. So this
-// worker starts where the n-th CaptureFailed in a row would have left it: ready held off for
-// RetryMin doubled n-1 times (1, 2, 4, 8, 15 min), then said on trial; a session that then hangs
-// makes the service's count n+1 and the next worker's wait the double. Only a session that sent
-// frames and ended clean ends it (SessionProved, which also tells the service).
+// and without this a new worker would say ready within seconds with no memory, for ever.
+//
+// The FIRST hang holds nothing: it may be a hiccup (a PC that was starved for a moment), the
+// new process already is the cure, and a hold only keeps the technician out for a minute more. From
+// the second in a row it is a PC that hangs: ready is held off for RetryMin doubled n-2 times (0, 1,
+// 2, 4, 8, 15 min), then said on trial; a session that then hangs makes the service's count n+1 and
+// the next worker's wait the double. Only a session that sent frames and ended clean ends it
+// (SessionProved, which also tells the service).
 func (t *Tracker) hungBefore(n uint8) {
 	t.mu.Lock()
 	if t.hungSeen {
@@ -314,8 +318,13 @@ func (t *Tracker) hungBefore(n uint8) {
 		t.mu.Unlock()
 		return
 	}
+	if n == 1 {
+		t.mu.Unlock()
+		t.logf("ready: a session of the worker before this one hung, the first in a row: nothing is held off for it (a second one holds ready off for %s)", t.RetryMin)
+		return
+	}
 	back := t.RetryMin
-	for i := uint8(1); i < n && back < t.RetryMax; i++ {
+	for i := uint8(2); i < n && back < t.RetryMax; i++ {
 		back *= 2
 	}
 	if back > t.RetryMax {

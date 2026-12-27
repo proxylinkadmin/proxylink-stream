@@ -22,7 +22,8 @@ var caps = map[byte]rate{
 	KindRelease: {5, 5},
 	KindSAS:     {0.2, 1}, // one per 5 s
 	KindClipPut: {0.5, 2},
-	KindClipGet: {0.5, 2},
+	KindClipGet: {1, 4},       // the page asks again for ~2 s after a Ctrl+C until the PC proves it copied
+	KindOutput:  {1.0 / 3, 3}, // another screen: three at once, then one per 3 s (each is a new encoder and a whole key frame)
 }
 
 type bucket struct {

@@ -39,6 +39,47 @@ func (s *failAfter) Next(d time.Duration) (*media.Frame, error) {
 	return f, err
 }
 
+// A session that ended closes its source, however it ended, while the streamer goes on: on a real PC that
+// lets the display go off again (package screen).
+func TestProductTheSourceIsClosedWhenTheSessionEnds(t *testing.T) {
+	for _, ends := range []string{"the server stops it", "the encoder does not open"} {
+		t.Run(ends, func(t *testing.T) {
+			closed := make(chan struct{})
+			r := newPrigWith(t, func(cfg *streamer.Config) {
+				cfg.NewSource = func() (streamer.FrameSource, error) {
+					return &closes{FrameSource: synth.NewSource(320, 180, 30, "video"), closed: closed}, nil
+				}
+				if ends == "the encoder does not open" {
+					cfg.NewEncoder = func(byte, media.EncoderConfig) (media.Encoder, error) { return nil, errors.New("none") }
+				}
+			})
+			r.start()
+			r.grant(r.fields("screen"))
+			if ends == "the server stops it" {
+				r.running()
+				select {
+				case <-closed:
+					t.Fatal("closed while the session runs")
+				default:
+				}
+				_ = r.srv.Write(pcctl.TypeStop, []byte("closed"))
+			}
+			select {
+			case <-closed:
+			case <-time.After(8 * time.Second):
+				t.Fatal("the source is still open")
+			}
+		})
+	}
+}
+
+type closes struct {
+	streamer.FrameSource
+	closed chan struct{}
+}
+
+func (s *closes) Close() error { close(s.closed); return s.FrameSource.Close() }
+
 func waitWhy(t *testing.T, tr interface{ Why() string }, prefix string) string {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)

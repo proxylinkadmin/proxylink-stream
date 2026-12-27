@@ -26,29 +26,45 @@ import (
 //     A person reads worker.log, fixes the cause and starts the service.
 //
 // A worker the service ended itself (the console session changed) is not a
-// death and counts nothing. A failed START (CreateProcessAsUser refused)
-// creates no running process: it keeps the plain backoff and never gives up,
-// as before.
+// death and counts nothing.
+//
+// A failed START (Windows refused to make the process or to put it in its job)
+// leaves no process behind and is counted apart, with a doubling wait of its own.
+// It NEVER ends the service: nothing would start it again, and the cause may pass
+// by itself (short memory, a security product, a session still being made). From
+// the StartSlow-th (10, about 5 minutes) in a row it is one try every SlowWait
+// (5 minutes), without end. A start that worked forgets all of it. Another
+// console session (there it may well work) forgets the count and cuts what is
+// left of the wait to Max; not to nothing, or a console that flaps would make a
+// process every few seconds.
 //
 // Pure: no clock of its own, so a test drives it with any time.
 type RestartPolicy struct {
 	Min, Max time.Duration
 	Healthy  time.Duration
 	GiveUp   int
+	// StartSlow: from this many failed starts in a row, one try every SlowWait
+	StartSlow int
+	SlowWait  time.Duration
 
-	back  time.Duration
-	quick int
-	next  time.Time
-	dead  bool
+	back      time.Duration // the next wait after a quick end
+	startBack time.Duration // ... and after a failed start
+	quick     int
+	failed    int
+	next      time.Time
+	dead      bool
 }
 
 func NewRestartPolicy() *RestartPolicy {
-	return &RestartPolicy{Min: 2 * time.Second, Max: time.Minute, Healthy: time.Minute, GiveUp: 6}
+	return &RestartPolicy{Min: 2 * time.Second, Max: time.Minute, Healthy: time.Minute, GiveUp: 6, StartSlow: 10, SlowWait: 5 * time.Minute}
 }
 
 func (p *RestartPolicy) init() {
 	if p.back == 0 {
 		p.back = p.Min
+	}
+	if p.startBack == 0 {
+		p.startBack = p.Min
 	}
 }
 
@@ -58,16 +74,33 @@ func (p *RestartPolicy) MayStart(now time.Time) bool { return !p.dead && !now.Be
 // GaveUp: no worker will be started again by this service process.
 func (p *RestartPolicy) GaveUp() bool { return p.dead }
 
-// StartFailed: the start itself failed; wait, doubling, never give up.
+// Started: a start worked.
+func (p *RestartPolicy) Started() { p.failed, p.startBack = 0, p.Min }
+
+// SessionChanged: the console went to another session.
+func (p *RestartPolicy) SessionChanged(now time.Time) {
+	p.failed = 0
+	if soon := now.Add(p.Max); p.next.After(soon) {
+		p.next = soon
+	}
+}
+
+// StartFailed: the start itself failed. Returns the wait before the next try: doubling, then SlowWait.
 func (p *RestartPolicy) StartFailed(now time.Time) time.Duration {
 	p.init()
-	w := p.back
+	w := p.startBack
+	if p.failed++; p.failed >= p.StartSlow {
+		w = p.SlowWait
+	}
 	p.next = now.Add(w)
-	if p.back *= 2; p.back > p.Max {
-		p.back = p.Max
+	if p.startBack *= 2; p.startBack > p.Max {
+		p.startBack = p.Max
 	}
 	return w
 }
+
+// StartsSlow: so many starts failed in a row that they are SlowWait apart now.
+func (p *RestartPolicy) StartsSlow() bool { return p.failed >= p.StartSlow }
 
 // Ended: the worker ended by itself after it lived for `lived`. Returns how
 // long the service waits before the next start, and a line for the log.
@@ -119,11 +152,21 @@ func (p *RestartPolicy) EndedHung(now time.Time, lived time.Duration) (time.Dura
 func WorkerEnded(p *RestartPolicy, b *HealthBoard, now time.Time, lived time.Duration, code uint32) string {
 	if code != svcpipe.ExitHung {
 		_, line := p.Ended(now, lived)
+		if code == svcpipe.ExitStuck {
+			n, ends := b.Stuck(), "ends"
+			if n == 1 {
+				ends = "end"
+			}
+			return fmt.Sprintf("%s (exit code %d: a session did not end in time and no capture or encoder call was hung; worker.log says what it waited for; not counted as a hang; %d such %s since the service started)", line, code, n, ends)
+		}
 		return fmt.Sprintf("%s (exit code %d)", line, code)
 	}
 	_, line := p.EndedHung(now, lived)
 	n := b.Hung()
-	return fmt.Sprintf("%s (exit code %d; %d hung in a row: the next worker holds ready off, 1 min doubling to 15, until a session sends frames and ends clean)", line, code, n)
+	if n == 1 {
+		return fmt.Sprintf("%s (exit code %d; the first hung one in a row: the next worker holds nothing off)", line, code)
+	}
+	return fmt.Sprintf("%s (exit code %d; %d hung in a row: the next worker holds ready off, 1 min after the second, doubling to 15, until a session sends frames and ends clean)", line, code, n)
 }
 
 // Quick: the quick ends in a row counted so far (device signals).
@@ -149,6 +192,17 @@ type HealthBoard struct {
 	// by a worker's age, only by Proved, and it never stops the service. Each new worker reads
 	// it with its health answer and starts its capture hold from it (pcready).
 	hung int
+	// stuck: workers that ended with svcpipe.ExitStuck since the service started. For service.log only:
+	// nothing is decided by it and no worker reads it.
+	stuck int
+}
+
+// Stuck: one more worker ended because a session did not end in time. Returns the count so far.
+func (b *HealthBoard) Stuck() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stuck++
+	return b.stuck
 }
 
 // Hung: one more worker ended because a session hung. Returns the count in a row.

@@ -239,7 +239,7 @@ func TestRefusedHandshakesGoSlowFromTheTenth(t *testing.T) {
 	if got := b.NextRefused(); got != time.Minute {
 		t.Fatalf("the tenth after the reset: %s", got)
 	}
-	// early closes AFTER a handshake keep the third (finding 4), whatever RefusedAfter says
+	// early closes AFTER a handshake keep the third, whatever RefusedAfter says
 	e := early(top)
 	e.RefusedAfter = DefaultRefusedAfter
 	e.NextEnded(time.Second, true)

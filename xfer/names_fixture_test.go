@@ -12,9 +12,10 @@ import (
 type nameFixture struct {
 	Names []struct {
 		Name, Check, Upload string
+		FolderName          string `json:"folder_name"`
 	} `json:"names"`
 	Folders []struct {
-		Folder, Check, Upload string
+		Folder, Check, Upload, Word string
 	} `json:"folders"`
 }
 
@@ -46,6 +47,9 @@ func TestTheNameFixtureIsGos(t *testing.T) {
 		if got := CheckUploadName(c.Name); got != c.Upload {
 			t.Errorf("CheckUploadName(%q) = %q, fixture %q", c.Name, got, c.Upload)
 		}
+		if got := CheckFolderName(c.Name); got != c.FolderName {
+			t.Errorf("CheckFolderName(%q) = %q, fixture %q", c.Name, got, c.FolderName)
+		}
 	}
 	for _, c := range f.Folders {
 		if got := CheckFolder(c.Folder); got != c.Check {
@@ -53,6 +57,9 @@ func TestTheNameFixtureIsGos(t *testing.T) {
 		}
 		if got := CheckUploadFolder(c.Folder); got != c.Upload {
 			t.Errorf("CheckUploadFolder(%q) = %q, fixture %q", c.Folder, got, c.Upload)
+		}
+		if got := FolderWord(c.Folder); got != c.Word {
+			t.Errorf("FolderWord(%q) = %q, fixture %q", c.Folder, got, c.Word)
 		}
 	}
 }

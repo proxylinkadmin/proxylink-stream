@@ -4,6 +4,7 @@
 package winsvc
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -132,5 +133,38 @@ func TestHungWorkersNeverStopTheService(t *testing.T) {
 	}
 	if b.HungInARow() != 255 {
 		t.Fatalf("the count is capped at 255, got %d", b.HungInARow())
+	}
+}
+
+// A PC that ends as "stuck" again and again is seen in service.log. The count is for the
+// log only: it holds nothing off, and neither a proved session nor another end forgets it.
+func TestStuckEndsAreCountedInTheServiceLog(t *testing.T) {
+	p := NewRestartPolicy()
+	var b HealthBoard
+	now := time.Unix(1_800_000_000, 0)
+	for i, want := range []string{"1 such end since the service started", "2 such ends since", "3 such ends since"} {
+		l := WorkerEnded(p, &b, now, time.Hour, svcpipe.ExitStuck)
+		if !strings.Contains(l, want) || !strings.Contains(l, "not counted as a hang") || b.HungInARow() != 0 || p.Quick() != 0 {
+			t.Fatalf("end %d: %s", i+1, l)
+		}
+		b.Proved()
+		WorkerEnded(p, &b, now, time.Hour, 0)
+	}
+}
+
+// The first hang holds nothing and the line says so; a worker that ended because a session did
+// not end in time, with no call hung (exit 4), is not counted as hung.
+func TestTheFirstHangAndAStuckEndSayWhatTheyAre(t *testing.T) {
+	p := NewRestartPolicy()
+	var b HealthBoard
+	now := time.Unix(1_800_000_000, 0)
+	if l := WorkerEnded(p, &b, now, time.Hour, svcpipe.ExitStuck); b.HungInARow() != 0 || p.Quick() != 0 || !strings.Contains(l, "not counted as a hang") {
+		t.Fatalf("board %d: %s", b.HungInARow(), l)
+	}
+	if l := WorkerEnded(p, &b, now, time.Hour, svcpipe.ExitHung); !strings.Contains(l, "holds nothing off") {
+		t.Fatal(l)
+	}
+	if l := WorkerEnded(p, &b, now, time.Hour, svcpipe.ExitHung); !strings.Contains(l, "2 hung in a row") || !strings.Contains(l, "holds ready off") {
+		t.Fatal(l)
 	}
 }

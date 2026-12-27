@@ -3,7 +3,7 @@
 
 package plsg
 
-// The notice-word rule held against what the server's PHP really makes, not
+// The notice-word rule held against what the ProxyLink server really makes, not
 // against its source text. notice-names.json is StreamNotice::named over names in many scripts
 // (marks, digits of several scripts, cut at MAX, control and format characters); every name it
 // makes must pass ValidNoticeWord and ride in a grant Parse accepts.
@@ -36,7 +36,7 @@ func TestNoticeNamesFromPHPAccepted(t *testing.T) {
 		named++
 		w := *n.Named
 		if !ValidNoticeWord(w, false) || !ValidNoticeWord(w, true) {
-			t.Errorf("PHP named %q as %q; the PC refuses it", n.Raw, w)
+			t.Errorf("the server named %q as %q; the PC refuses it", n.Raw, w)
 			continue
 		}
 		var nonce [32]byte

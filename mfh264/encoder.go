@@ -14,7 +14,7 @@ type Options struct {
 	SoftwareOnly bool
 	// IntraRefreshValue is what CODECAPI_AVEncVideoGradualIntraRefresh is set
 	// to when the config asks for a periodic refresh (RefreshPeriod > 0).
-	// 0 means: do NOT ask for it. Measured on a test VM (2026-12-18):
+	// 0 means: do NOT ask for it. Measured on a test VM:
 	// Microsoft's software "H264 Encoder MFT" on Server 2022 ACCEPTS the
 	// property set to 1 (S_OK) and then dies inside its first ProcessInput
 	// with an integer divide by zero (exception 0xc0000094), taking the whole

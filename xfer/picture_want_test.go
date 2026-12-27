@@ -11,7 +11,7 @@ import (
 // The picture's want grows only on its own direction's
 // proof: from what it proved, never by itself, back toward that proof at
 // most 8% a second after a leg congests.
-func TestFiles3PictureCap(t *testing.T) {
+func TestPictureCap(t *testing.T) {
 	var p PictureCap
 	now := time.Unix(0, 0)
 	proven := 2_600_000
@@ -66,7 +66,7 @@ func TestFiles3PictureCap(t *testing.T) {
 // Allocate (the earlier rule) is unchanged: a lossy step may
 // still take files under their floor; AllocateFlow keeps the floor unless
 // starved.
-func TestFiles3AllocateKeepsTheOldRuleAllocateFlowKeepsTheFloor(t *testing.T) {
+func TestAllocateKeepsTheOldRuleAllocateFlowKeepsTheFloor(t *testing.T) {
 	var a, b Split
 	now := time.Unix(0, 0)
 	for i := 0; i < 6; i++ {

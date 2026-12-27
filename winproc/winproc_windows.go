@@ -6,7 +6,10 @@
 package winproc
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -52,15 +55,24 @@ func PipePair(childReads bool) (ours, child windows.Handle, err error) {
 // sets JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 1: the process in it cannot start
 // another (vendor code included).
 func KillOnCloseJob(oneProcess bool) (windows.Handle, error) {
+	if oneProcess {
+		return KillOnCloseJobOf(1)
+	}
+	return KillOnCloseJobOf(0)
+}
+
+// KillOnCloseJobOf: the same job, for at most n processes at a time (0: no
+// limit).
+func KillOnCloseJobOf(n uint32) (windows.Handle, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return 0, err
 	}
 	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
 	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if oneProcess {
+	if n > 0 {
 		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-		info.BasicLimitInformation.ActiveProcessLimit = 1
+		info.BasicLimitInformation.ActiveProcessLimit = n
 	}
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
@@ -96,6 +108,14 @@ type Opts struct {
 	// connection in kernelbase's initialisation, no conhost); NoWindow is
 	// then not used.
 	Detached bool
+	// LeaveOuterJob: the caller may itself be in a job of another program's making, and what it starts is
+	// then born in that one. When Windows refuses to make such a process at all (one for another session:
+	// a job is of one session), or refuses o.Job for it, it is made once more outside the other job
+	// (CREATE_BREAKAWAY_FROM_JOB, which only that job's maker can allow). It is in o.Job before it runs
+	// either way.
+	LeaveOuterJob bool
+	// Logf hears of such a second try, and how it went. nil: nobody.
+	Logf func(string, ...any)
 }
 
 // Started is a process that runs (resumed, in its job).
@@ -170,23 +190,94 @@ func Start(o Opts) (*Started, error) {
 	} else if o.NoWindow {
 		flags |= windows.CREATE_NO_WINDOW
 	}
-	var pi windows.ProcessInformation
-	createMu.Lock()
-	err = windows.CreateProcessAsUser(o.Token, exep, clp, nil, nil, inherit, flags, o.Env, dirp, &six.StartupInfo, &pi)
-	createMu.Unlock()
+	create := func(flags uint32) (pi windows.ProcessInformation, made, inOther bool, err error) {
+		createMu.Lock()
+		err = windows.CreateProcessAsUser(o.Token, exep, clp, nil, nil, inherit, flags, o.Env, dirp, &six.StartupInfo, &pi)
+		createMu.Unlock()
+		if err != nil {
+			return pi, false, false, fmt.Errorf("CreateProcessAsUser: %w", err)
+		}
+		inOther = inAnyJob(pi.Process)
+		if err = windows.AssignProcessToJobObject(o.Job, pi.Process); err != nil {
+			drop(pi)
+			return pi, true, inOther, fmt.Errorf("AssignProcessToJobObject: %w (already in another job: %v)", err, inOther)
+		}
+		return pi, true, inOther, nil
+	}
+	pi, made, inOther, err := create(flags)
+	if err != nil && o.LeaveOuterJob &&
+		outsideMayHelp(made, inOther, errors.Is(err, windows.ERROR_ACCESS_DENIED), func() bool { return inAnyJob(windows.CurrentProcess()) }) {
+		first := err
+		if pi, _, _, err = create(flags | windows.CREATE_BREAKAWAY_FROM_JOB); err != nil {
+			err = fmt.Errorf("%w; tried once more outside the job this program is in: %w", first, err)
+		} else if o.Logf != nil {
+			o.Logf("process start: Windows refused (%v); tried once more outside the job this program is in, and started", first)
+		}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("CreateProcessAsUser: %w", err)
-	}
-	defer windows.CloseHandle(pi.Thread)
-	if err := windows.AssignProcessToJobObject(o.Job, pi.Process); err != nil {
-		windows.TerminateProcess(pi.Process, 1)
-		windows.CloseHandle(pi.Process)
-		return nil, fmt.Errorf("AssignProcessToJobObject: %w", err)
-	}
-	if _, err := windows.ResumeThread(pi.Thread); err != nil {
-		windows.TerminateProcess(pi.Process, 1)
-		windows.CloseHandle(pi.Process)
 		return nil, err
 	}
+	if _, err := windows.ResumeThread(pi.Thread); err != nil {
+		drop(pi)
+		return nil, err
+	}
+	windows.CloseHandle(pi.Thread)
+	return &Started{Proc: pi.Process, Pid: pi.ProcessId}, nil
+}
+
+// drop ends a process that never ran.
+func drop(pi windows.ProcessInformation) {
+	_ = windows.TerminateProcess(pi.Process, 1)
+	windows.CloseHandle(pi.Thread)
+	windows.CloseHandle(pi.Process)
+}
+
+var procIsProcessInJob = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
+
+// inAnyJob: false also when Windows does not say.
+func inAnyJob(p windows.Handle) bool {
+	var in int32
+	r, _, _ := procIsProcessInJob.Call(uintptr(p), 0, uintptr(unsafe.Pointer(&in)))
+	return r != 0 && in != 0
+}
+
+// StartOwn starts THIS program again with a fixed verb, with the caller's own
+// token and IN THE CALLER'S OWN JOB (Files: the holder starts the
+// process that calls the shell). It needs no
+// privilege, which CreateProcessAsUser does and a plain user has not. The child
+// inherits no handle, gets the parent's desktop and environment, no console
+// window, and no show command (a window the shell opens must be SEEN). The job
+// is the parent's by inheritance: no breakaway is asked for.
+func StartOwn(args ...string) (*Started, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	cl := syscall.EscapeArg(exe)
+	for _, a := range args {
+		cl += " " + syscall.EscapeArg(a)
+	}
+	clp, err := windows.UTF16PtrFromString(cl)
+	if err != nil {
+		return nil, err
+	}
+	exep, err := windows.UTF16PtrFromString(exe)
+	if err != nil {
+		return nil, err
+	}
+	dirp, err := windows.UTF16PtrFromString(filepath.Dir(exe))
+	if err != nil {
+		return nil, err
+	}
+	var si windows.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	createMu.Lock()
+	err = windows.CreateProcess(exep, clp, nil, nil, false, windows.CREATE_NO_WINDOW, nil, dirp, &si, &pi)
+	createMu.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("the second process: %w", err)
+	}
+	windows.CloseHandle(pi.Thread)
 	return &Started{Proc: pi.Process, Pid: pi.ProcessId}, nil
 }

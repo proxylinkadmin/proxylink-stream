@@ -17,9 +17,10 @@ const NoSession = 0xFFFFFFFF
 //
 // The service follows the console session: when WTSGetActiveConsoleSessionId
 // changes (sign-out, fast user switch, an RDP connect or disconnect) the
-// worker of the old session is ended AT ONCE (a stream never stays on a
-// session that is no longer the console's) and a new one is started in the
-// new session. In earlier versions that start was at the next 2 s tick, every time,
+// worker of the old session is told to go AT ONCE and ended LeaveWait later at
+// the next look if it has not (loop.go; a stream never stays on a session
+// that is no longer the console's) and a new one is started in the
+// new session. Before, that start was at the next 2 s tick, every time,
 // and a session change is not a death, so the restart policy counted
 // nothing: a local user who can flap the console session (fast user switch
 // in a loop, RDP connect and disconnect) made the service create a new SYSTEM

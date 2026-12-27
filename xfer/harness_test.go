@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,7 +48,8 @@ type rig struct {
 	rights   grant.Rights
 	live     bool
 	liveMu   sync.Mutex
-	listSeq  *ListSeq // nil: the worker's own
+	listSeq  *ListSeq  // nil: the worker's own
+	spent    *SpentIDs // nil: the worker's own
 	desk     string
 	deskMu   sync.Mutex
 
@@ -61,12 +63,19 @@ type rig struct {
 	wdone   chan error
 
 	// helperFn: what StartHelper runs (default: the real helper on fs)
-	helperFn  func(r io.Reader, w io.Writer)
-	helperMu  sync.Mutex
+	helperFn func(r io.Reader, w io.Writer)
+	helperMu sync.Mutex
+	// actorFn: what StartActor runs (default: ServeAction on fs); actorEnds:
+	// how often one was ended, actorUser: whom the last one was started for
+	actorFn   func(r io.Reader, w io.Writer)
+	actorEnds atomic.Int32
+	actorUser atomic.Value
 	helperEnd []func()
 	bare      bool                                             // no ingest: the test is the (hostile) relay on srvConn
 	upAck     func(at time.Time, rtt time.Duration, bytes int) // Ingest.UpAck
-	ackStep   uint64                                           // Worker.ackStep: AckEvery = an older PC that acks per MiB
+	ackStep   uint64                                           // Worker.ackStep: AckEvery = a PC of an older version
+	held      func() bool                                      // Worker.Held
+	shown     func() bool                                      // Worker.Shown
 }
 
 func newRig(t *testing.T) *rig {
@@ -120,19 +129,33 @@ func (rg *rig) startHelper() (io.ReadCloser, io.WriteCloser, func(), error) {
 	return fromR, toW, end, nil
 }
 
+func (rg *rig) startActor(user string) (io.ReadCloser, io.WriteCloser, func(), error) {
+	rg.actorUser.Store(user)
+	toR, toW := io.Pipe()
+	fromR, fromW := io.Pipe()
+	fn := rg.actorFn
+	if fn == nil {
+		fn = func(r io.Reader, w io.Writer) { ServeAction(r, w, rg.fs) }
+	}
+	go func() { fn(toR, fromW); fromW.Close() }()
+	return fromR, toW, func() { rg.actorEnds.Add(1); toR.Close(); fromW.Close() }, nil
+}
+
 // start builds the service, the worker, the real files connection and
 // ingest. between, when not nil, sits on the server side of the connection
 // in place of ingest's plain use (a hostile relay).
 func (rg *rig) start() {
 	t := rg.t
 	t.Helper()
-	rg.svc = &Service{GrantPub: rg.gpub, Device: device, View: rg.view, StartHelper: rg.startHelper, HelperWait: 300 * time.Millisecond}
+	rg.svc = &Service{GrantPub: rg.gpub, Device: device, View: rg.view, StartHelper: rg.startHelper, StartActor: rg.startActor, HelperWait: 300 * time.Millisecond,
+		SlowWait: time.Second}
 	// worker <-> service files pipe
 	w2sR, w2sW := io.Pipe()
 	s2wR, s2wW := io.Pipe()
 	go rg.svc.Serve(w2sR, s2wW)
 	cl := NewClient(s2wR, w2sW)
 	cl.Wait = 3 * time.Second
+	cl.SlowWait = 4 * time.Second
 
 	relayPub, relayPriv, _ := ed25519.GenerateKey(rand.Reader)
 	devPub, devPriv, _ := ed25519.GenerateKey(rand.Reader)
@@ -172,7 +195,7 @@ func (rg *rig) start() {
 	rg.pcConn, rg.srvConn = pc, a.Conn
 
 	rg.worker = &Worker{Conn: pc, Svc: cl, GrantPub: rg.gpub, Device: device, Link: rg.link, Session: rg.sid,
-		Rights: rg.rights, InputKey: rg.inputKey, ListSeq: rg.listSeq, Live: rg.isLive, Desktop: rg.desktop, LockGrace: 600 * time.Millisecond, ackStep: rg.ackStep}
+		Rights: rg.rights, InputKey: rg.inputKey, ListSeq: rg.listSeq, Spent: rg.spent, Live: rg.isLive, Desktop: rg.desktop, LockGrace: 600 * time.Millisecond, ackStep: rg.ackStep, Held: rg.held, Shown: rg.shown}
 	ctx, cancel := context.WithCancel(context.Background())
 	rg.cancel = cancel
 	rg.wdone = make(chan error, 1)
@@ -289,6 +312,7 @@ type upOpts struct {
 	resumeOf     uint64
 	stopAt       int
 	noCommit     bool
+	base         string // a batch's target folder
 }
 
 func (rg *rig) upload(data []byte, o upOpts) (uint64, Result) {
@@ -299,7 +323,7 @@ func (rg *rig) upload(data []byte, o upOpts) (uint64, Result) {
 	if o.resumeOf != 0 {
 		ticket, id, why = rg.auth.Resume(rg.sid, "u1", o.resumeOf, uint64(len(data)))
 	} else {
-		ticket, id, why = rg.auth.Request(rg.sid, "u1", Up, o.folder, o.name, uint64(len(data)), o.replace)
+		ticket, id, why = rg.auth.RequestIn(rg.sid, "u1", Up, o.folder, o.name, uint64(len(data)), o.replace, o.base)
 	}
 	if why != "" {
 		t.Fatalf("the app host refused: %s", why)
@@ -365,11 +389,39 @@ func (rg *rig) upload(data []byte, o upOpts) (uint64, Result) {
 	sum := sha256.Sum256(data)
 	cw, err := rg.auth.Commit(rg.sid, "u1", id, sum, uint64(len(data)))
 	if err != nil {
-		t.Fatal(err)
+		// The PC may have ended the transfer before the page asked for its
+		// commit (a file removed on its first write): the app host then
+		// refuses the commit because the row is no longer running, and the
+		// end the page was sent is the answer. No end within a second: the
+		// refusal itself is the failure.
+		tm := time.After(time.Second)
+		for {
+			select {
+			case e := <-rg.page.ends:
+				if e.id == id {
+					return id, e.r
+				}
+			case <-tm:
+				t.Fatal(err)
+			}
+		}
 	}
 	rg.ingest.FromPage(ctx, append(append([]byte{PCommit}, binary.BigEndian.AppendUint64(nil, id)...), cw...))
 	e := rg.page.waitEnd(t, id, 10*time.Second)
 	return id, e.r
+}
+
+// mkdir: a make-folder (Dir 3) as the page asks it: a ticket, a start, the
+// PC's one end.
+func (rg *rig) mkdir(folder, name, base string) Result {
+	t := rg.t
+	t.Helper()
+	ticket, id, why := rg.auth.RequestIn(rg.sid, "u1", MakeFolder, folder, name, 0, false, base)
+	if why != "" {
+		t.Fatalf("the app host refused: %s", why)
+	}
+	rg.ingest.FromPage(context.Background(), append([]byte{PStart}, ticket...))
+	return rg.page.waitEnd(t, id, 10*time.Second).r
 }
 
 func (rg *rig) download(folder, name string, size uint64) (uint64, Result, []byte) {

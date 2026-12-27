@@ -20,13 +20,15 @@ import (
 // The registry grep (TestNoRegistryWriteAnywhere) cannot see a
 // registry write done by a CHILD process (reg.exe, PowerShell, a .reg
 // import). So: in every package the PC binary is built from (both builds),
-// the ONLY call that starts a process is winproc.Start (CreateProcessAsUser,
-// once), os/exec lives only in enchost's non-Windows spawn, and every start
+// the ONLY calls that start a process are winproc.Start (CreateProcessAsUser,
+// once) and winproc.StartOwn (CreateProcess, once: the files action starting
+// the one that calls the shell), os/exec lives only in enchost's non-Windows spawn, and every start
 // runs our own exe (os.Executable()) with one of the fixed verbs
-// worker | notice | clipboard | files | encoder-host. No other way to start a
+// worker | notice | clipboard | files | files-action | files-recycle |
+// encoder-host. No other way to start a
 // program may appear, and no program name may be written into the binary.
 
-var spawnVerbs = map[string]bool{"worker": true, "notice": true, "clipboard": true, "files": true, "encoder-host": true}
+var spawnVerbs = map[string]bool{"worker": true, "notice": true, "clipboard": true, "files": true, "files-action": true, "encoder-host": true}
 
 // pcPackages: the module's package folders cmd/streamer is built from, for
 // Windows, with and without the input tag.
@@ -116,7 +118,7 @@ func TestOnlyOurExeWithFixedVerbsIsEverStarted(t *testing.T) {
 		"ForkExec": true, "Command": true, "CommandContext": true}
 	programs := []string{".exe", "cmd ", "powershell", "pwsh", "reg ", "regedit", "wscript", "cscript", "rundll32", "mshta",
 		"schtasks", "msiexec", ".reg", ".ps1", ".bat", ".cmd", ".vbs"}
-	var starts, winprocStarts, execImports []string
+	var starts, winprocStarts, ownStarts, execImports []string
 	for _, sf := range pcFiles(t) {
 		for _, im := range sf.f.Imports {
 			if p, _ := strconv.Unquote(im.Path.Value); p == "os/exec" {
@@ -132,6 +134,15 @@ func TestOnlyOurExeWithFixedVerbsIsEverStarted(t *testing.T) {
 				if x.Sel.Name == "Start" {
 					if id, ok := x.X.(*ast.Ident); ok && id.Name == "winproc" {
 						winprocStarts = append(winprocStarts, sf.rel)
+					}
+				}
+				if x.Sel.Name == "StartOwn" {
+					ownStarts = append(ownStarts, sf.rel)
+				}
+			case *ast.CallExpr:
+				if s, ok := x.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "StartOwn" {
+					if c := show(sf.fset, x); c != "winproc.StartOwn(RecycleVerb, item, mark)" {
+						t.Errorf("%s: %s: StartOwn has one verb, files-recycle, and two arguments", sf.rel, c)
 					}
 				}
 			case *ast.BasicLit:
@@ -157,8 +168,17 @@ func TestOnlyOurExeWithFixedVerbsIsEverStarted(t *testing.T) {
 			return true
 		})
 	}
-	// exactly: CreateProcessAsUser once, in winproc; exec.Command once, in enchost's spawn
-	want := map[string]int{"winproc/winproc_windows.go: windows.CreateProcessAsUser": 1, "enchost/spawn.go: exec.Command": 1}
+	if strings.Join(ownStarts, ",") != "xfer/recycle_windows.go" {
+		t.Errorf("winproc.StartOwn is called from %v: only the files action's holder may", ownStarts)
+	}
+	if b, err := os.ReadFile("../xfer/act.go"); err != nil || !strings.Contains(string(b), `const RecycleVerb = "files-recycle"`) {
+		t.Errorf("the second process's verb is not files-recycle (%v)", err)
+	}
+	if b, err := os.ReadFile("../winproc/winproc_windows.go"); err != nil || !strings.Contains(string(b), "func StartOwn(args ...string) (*Started, error) {\n\texe, err := os.Executable()") {
+		t.Errorf("StartOwn does not start our own exe (%v)", err)
+	}
+	// exactly: CreateProcessAsUser and CreateProcess once each, in winproc; exec.Command once, in enchost's spawn
+	want := map[string]int{"winproc/winproc_windows.go: windows.CreateProcessAsUser": 1, "winproc/winproc_windows.go: windows.CreateProcess": 1, "enchost/spawn.go: exec.Command": 1}
 	got := map[string]int{}
 	for _, s := range starts {
 		got[s]++
@@ -204,43 +224,15 @@ func TestEveryStartIsOurExeWithAFixedVerb(t *testing.T) {
 	if !strings.Contains(spawnBody, "exe, err := os.Executable()") || !strings.Contains(spawnBody, "Exe: exe") || strings.Count(spawnBody, "exe =") != 0 {
 		t.Fatalf("winsvc.spawn does not start os.Executable(): %s", spawnBody)
 	}
-	// every call of spawn: a literal verb, or the worker's args
-	ws, _ := filepath.Glob(filepath.Join(root, "winsvc", "*.go"))
-	for _, w := range ws {
-		if strings.HasSuffix(w, "_test.go") {
-			continue
-		}
-		rel := "winsvc/" + filepath.Base(w)
-		fs, f := parse(rel)
-		ast.Inspect(f, func(n ast.Node) bool {
-			fd, ok := n.(*ast.FuncDecl)
-			if !ok {
-				return true
-			}
-			ast.Inspect(fd, func(n ast.Node) bool {
-				c, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "spawn" {
-					a := c.Args[2]
-					if cl, ok := a.(*ast.CompositeLit); ok && len(cl.Elts) > 0 {
-						if bl, ok := cl.Elts[0].(*ast.BasicLit); ok {
-							v, _ := strconv.Unquote(bl.Value)
-							if spawnVerbs[v] && v != "worker" && v != "encoder-host" {
-								return true
-							}
-						}
-					}
-					if id, ok := a.(*ast.Ident); ok && id.Name == "args" && fd.Name.Name == "startWorkerWith" {
-						return true
-					}
-					t.Errorf("%s: %s starts something that is not a fixed verb", rel, show(fs, c))
-				}
-				return true
-			})
-			return false
-		})
+	// every start in winsvc: a literal verb, the worker's args, or spawnHelper's, whose callers all name one
+	files := winsvcFiles(t)
+	faults, helpers := startFaults(files)
+	for _, f := range faults {
+		t.Error(f)
+	}
+	sort.Strings(helpers)
+	if got := strings.Join(helpers, ","); got != "clipboard,files,files-action" {
+		t.Errorf("spawnHelper starts %q: the guard is looking at the wrong code", got)
 	}
 	// the worker's args come from winsvc.Run, which only main.go calls, with "worker"
 	fs, f = parse("cmd/streamer/main.go")
@@ -287,8 +279,12 @@ func TestEveryStartIsOurExeWithAFixedVerb(t *testing.T) {
 	if runs != 1 || hosts != 1 {
 		t.Errorf("main.go: %d winsvc.Run and %d encoder host spawns, want 1 and 1", runs, hosts)
 	}
+	all := pcFiles(t)
+	for _, f := range serviceFaults(all) {
+		t.Error(f)
+	}
 	// nothing else in the module calls the enchost spawners (tests aside)
-	for _, sf := range pcFiles(t) {
+	for _, sf := range all {
 		if sf.rel == "cmd/streamer/main.go" || strings.HasPrefix(sf.rel, "enchost/") {
 			continue
 		}
@@ -298,5 +294,240 @@ func TestEveryStartIsOurExeWithAFixedVerb(t *testing.T) {
 			}
 			return true
 		})
+	}
+}
+
+// helperVerbs: what spawnHelper may start. The other verbs have starts of their own.
+var helperVerbs = map[string]bool{"clipboard": true, "files": true, "files-action": true}
+
+// winsvcFiles: every file of winsvc but the tests, whatever its build tags.
+func winsvcFiles(t *testing.T) []srcFile {
+	t.Helper()
+	names, _ := filepath.Glob("../winsvc/*.go")
+	var out []srcFile
+	for _, n := range names {
+		if strings.HasSuffix(n, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, parsed(t, "winsvc/"+filepath.Base(n), string(b)))
+	}
+	return out
+}
+
+func parsed(t *testing.T, rel, src string) srcFile {
+	t.Helper()
+	fs := token.NewFileSet()
+	f, err := parser.ParseFile(fs, rel, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srcFile{rel, f, fs}
+}
+
+// literalVerb: the first element of a []string{...} written out at the call, when it is a string literal;
+// n is how many elements there are. "" for everything else: a variable, a constant's name, a call.
+func literalVerb(sf srcFile, e ast.Expr) (verb string, n int) {
+	cl, ok := e.(*ast.CompositeLit)
+	if !ok || cl.Type == nil || show(sf.fset, cl.Type) != "[]string" || len(cl.Elts) == 0 {
+		return "", 0
+	}
+	bl, ok := cl.Elts[0].(*ast.BasicLit)
+	if !ok || bl.Kind != token.STRING {
+		return "", 0
+	}
+	verb, _ = strconv.Unquote(bl.Value)
+	return verb, len(cl.Elts)
+}
+
+// handsOn: args is fd's own parameter, and the call is the one place in fd that names it, so what fd's
+// caller wrote is what is started.
+func handsOn(fd *ast.FuncDecl) bool {
+	params, uses := 0, 0
+	for _, p := range fd.Type.Params.List {
+		for _, n := range p.Names {
+			if n.Name == "args" {
+				params++
+			}
+		}
+	}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Name == "args" {
+			uses++
+		}
+		return true
+	})
+	return params == 1 && uses == 1
+}
+
+// startFaults: every use of spawn and spawnHelper in winsvc that is not a call with a fixed verb, and the
+// verbs spawnHelper is called with. Two functions hand their own args on to spawn: startWorkerWith (the
+// worker's, held below by winsvc.Run's caller) and spawnHelper, whose every caller must therefore write one
+// of the helpers' verbs and nothing else.
+func startFaults(files []srcFile) (faults, helpers []string) {
+	for _, sf := range files {
+		for _, d := range sf.f.Decls {
+			fd, _ := d.(*ast.FuncDecl) // nil: a package variable's value, for one
+			called := map[*ast.Ident]bool{}
+			ast.Inspect(d, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var name *ast.Ident
+				switch f := c.Fun.(type) {
+				case *ast.Ident:
+					name = f
+				case *ast.SelectorExpr:
+					name = f.Sel
+				default:
+					return true
+				}
+				if name.Name != "spawn" && name.Name != "spawnHelper" {
+					return true
+				}
+				called[name] = true
+				if len(c.Args) < 3 {
+					faults = append(faults, sf.rel+": "+show(sf.fset, c)+": where are its arguments?")
+					return true
+				}
+				verb, count := literalVerb(sf, c.Args[2])
+				if name.Name == "spawnHelper" {
+					if !helperVerbs[verb] || count != 1 {
+						faults = append(faults, sf.rel+": "+show(sf.fset, c)+" starts a helper that is not one fixed verb")
+					}
+					helpers = append(helpers, verb)
+					return true
+				}
+				if spawnVerbs[verb] && verb != "worker" && verb != "encoder-host" {
+					return true
+				}
+				if id, ok := c.Args[2].(*ast.Ident); ok && id.Name == "args" && fd != nil &&
+					(fd.Name.Name == "startWorkerWith" || fd.Name.Name == "spawnHelper") && handsOn(fd) {
+					return true
+				}
+				faults = append(faults, sf.rel+": "+show(sf.fset, c)+" starts something that is not a fixed verb")
+				return true
+			})
+			// named without being called: kept in a variable, it would be called where nobody looks
+			ast.Inspect(d, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if ok && (id.Name == "spawn" || id.Name == "spawnHelper") && !called[id] && (fd == nil || id != fd.Name) {
+					faults = append(faults, sf.rel+": "+id.Name+" is named without being called")
+				}
+				return true
+			})
+		}
+	}
+	return faults, helpers
+}
+
+// serviceFaults: winsvc.Run is named once in the PC's binary, in main.go (where its verb is looked at), and
+// winsvc.RunQuick, which is for tests on a real PC, nowhere.
+func serviceFaults(files []srcFile) (faults []string) {
+	runs := 0
+	for _, sf := range files {
+		if strings.HasPrefix(sf.rel, "winsvc/") {
+			continue
+		}
+		for _, im := range sf.f.Imports {
+			if p, _ := strconv.Unquote(im.Path.Value); strings.HasSuffix(p, "/winsvc") && im.Name != nil {
+				faults = append(faults, sf.rel+": winsvc is imported under another name, which this guard does not follow")
+			}
+		}
+		ast.Inspect(sf.f, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if sel.Sel.Name == "RunQuick" {
+				faults = append(faults, sf.rel+": "+show(sf.fset, sel)+": only a test program may")
+			}
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "winsvc" && sel.Sel.Name == "Run" {
+				runs++
+				if sf.rel != "cmd/streamer/main.go" {
+					faults = append(faults, sf.rel+": winsvc.Run: only main.go may")
+				}
+			}
+			return true
+		})
+	}
+	if runs != 1 {
+		faults = append(faults, "winsvc.Run is named "+strconv.Itoa(runs)+" times, want once")
+	}
+	return faults
+}
+
+// The guard itself: today's code passes, and each of these changes to it does not.
+func TestS5TheGuardSeesAStartThatIsNotFixed(t *testing.T) {
+	change := func(files []srcFile, rel, old, new string) []srcFile {
+		t.Helper()
+		b, err := os.ReadFile("../" + rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if old != "" && !strings.Contains(string(b), old) {
+			t.Fatalf("%s has no %q", rel, old)
+		}
+		src := strings.Replace(string(b), old, new, 1)
+		if old == "" {
+			src = string(b) + new
+		}
+		out := append([]srcFile{}, files...)
+		for i := range out {
+			if out[i].rel == rel {
+				out[i] = parsed(t, rel, src)
+				return out
+			}
+		}
+		t.Fatalf("%s is not among the files", rel)
+		return nil
+	}
+	const platform = "winsvc/platform_windows.go"
+	const files = `p.spawnHelper(tok, job, []string{"files"}, `
+	ws := winsvcFiles(t)
+	if f, _ := startFaults(ws); len(f) != 0 {
+		t.Errorf("today's winsvc: %v", f)
+	}
+	for _, c := range []struct{ what, old, new string }{
+		{"a caller passes a variable", files, `p.spawnHelper(tok, job, verbs, `},
+		{"a caller passes a variable as the verb", files, `p.spawnHelper(tok, job, []string{verb}, `},
+		{"a caller passes a constant's name", files, `p.spawnHelper(tok, job, []string{xfer.Verb}, `},
+		{"a caller builds the verb", files, `p.spawnHelper(tok, job, []string{"files" + user}, `},
+		{"a caller appends", files, `p.spawnHelper(tok, job, append([]string{"files"}, more...), `},
+		{"a caller adds an argument", files, `p.spawnHelper(tok, job, []string{"files", user}, `},
+		{"a verb that is not ours", files, `p.spawnHelper(tok, job, []string{"shell"}, `},
+		{"a verb that is no helper's", files, `p.spawnHelper(tok, job, []string{"worker"}, `},
+		{"no verb", files, `p.spawnHelper(tok, job, []string{}, `},
+		{"spawnHelper changes what it was given", "	sp, err := spawn(tok, job, args, stdin, stdout, nil,", "	args = other()\n	sp, err := spawn(tok, job, args, stdin, stdout, nil,"},
+		{"spawnHelper starts something else", "spawn(tok, job, args, stdin, stdout, nil,", "spawn(tok, job, other, stdin, stdout, nil,"},
+		{"a new function hands its args on", "", "\nfunc (p *platform) spawnMore(args []string) { spawn(0, 0, args, 0, 0, nil, nil, true, p.logf) }\n"},
+		{"a new caller in a function of its own", "", "\nfunc (p *platform) more(v string) { p.spawnHelper(0, 0, []string{v}, 0, 0, nil) }\n"},
+		{"spawnHelper kept in a variable", "", "\nfunc (p *platform) more(v string) { f := p.spawnHelper; f(0, 0, []string{v}, 0, 0, nil) }\n"},
+		{"spawnHelper kept in a package variable", "", "\nvar more = (*platform).spawnHelper\n"},
+		{"spawn kept in a package variable", "", "\nvar more = spawn\n"},
+	} {
+		if f, _ := startFaults(change(ws, platform, c.old, c.new)); len(f) == 0 {
+			t.Errorf("%s: the guard does not see it", c.what)
+		}
+	}
+
+	const run = `winsvc.Run([]string{"worker"}, `
+	pc := pcFiles(t)
+	if f := serviceFaults(pc); len(f) != 0 {
+		t.Errorf("today's PC binary: %v", f)
+	}
+	for _, c := range []struct{ what, old, new string }{
+		{"main.go runs the test service", run, `winsvc.RunQuick([]string{"worker"}, `},
+		{"main.go names the test service beside it", "", "\nvar quick = winsvc.RunQuick\n"},
+		{"main.go runs the service twice", "", "\nvar again = winsvc.Run\n"},
+		{"winsvc under another name", `"github.com/proxylinkadmin/proxylink-stream/winsvc"`, `ws "github.com/proxylinkadmin/proxylink-stream/winsvc"`},
+	} {
+		if f := serviceFaults(change(pc, "cmd/streamer/main.go", c.old, c.new)); len(f) == 0 {
+			t.Errorf("%s: the guard does not see it", c.what)
+		}
 	}
 }

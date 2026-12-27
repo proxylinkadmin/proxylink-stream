@@ -51,6 +51,14 @@ const (
 	KnownDownloads = "known:downloads"
 	KnownDesktop   = "known:desktop"
 	KnownDocuments = "known:documents"
+
+	// The helper's own words for folders no upload may land in, whatever
+	// known folder a path is reached through (never a folder word the page or
+	// the ProxyLink server may send: IsKnownFolder does not take them).
+	knownProfile      = "profile:home"
+	knownRoamingData  = "profile:appdata-roaming"
+	knownLocalData    = "profile:appdata-local"
+	knownLocalLowData = "profile:appdata-locallow"
 )
 
 // Why a name or folder was refused: closed words, shown to the technician
@@ -87,19 +95,112 @@ const (
 // Desktop is always shown.
 var ExplorerFilesAllowed = false
 
-var explorerExts = []string{".URL", ".LNK", ".SCF", ".LIBRARY-MS", ".SEARCHCONNECTOR-MS"}
+// They include the four theme and web-shortcut names.
+var explorerExts = []string{".URL", ".LNK", ".SCF", ".LIBRARY-MS", ".SEARCHCONNECTOR-MS",
+	".THEME", ".THEMEPACK", ".DESKTOPTHEMEPACK", ".WEBSITE"}
+
+// loadedExts: "a file another program loads by
+// name without the user choosing it". An installer the user starts in
+// Downloads loads a DLL beside it; an .exe reads its .config, .manifest and
+// .local; a DirectShow filter (.ax), a codec (.acm), an input method (.ime),
+// a telephony provider (.tsp) and a resource library (.rll) are LoadLibrary
+// targets too. Refused for an UPLOAD whatever the customer's Explorer switch says.
+// While Classic Files (UltraVNC writes anywhere, any name) sits beside this,
+// the rule protects against a mistake and a compromised page, edge or ingest,
+// not against the technician; it is the boundary on a PC with no UltraVNC.
+var loadedExts = []string{".DLL", ".OCX", ".CPL", ".DRV", ".SYS", ".MUI", ".AX", ".ACM", ".IME", ".TSP", ".RLL", ".LOCAL", ".MANIFEST", ".CONFIG"}
+
+// short3: the refused THREE-letter extensions. Windows gives "x.dllx" the
+// 8.3 alias X~1.DLL, which a "*.dll" enumeration finds, so an extension that
+// BEGINS with one of these is refused like the extension itself.
+var short3Explorer = []string{"URL", "LNK", "SCF"}
+var short3Loaded = []string{"DLL", "OCX", "CPL", "DRV", "SYS", "MUI", "ACM", "IME", "TSP", "RLL"}
+
+// RefLoadedFile: the name is of that class.
+const RefLoadedFile = "name_loaded_by_other_programs"
+
+// RefShellFolder: a folder name that ends in ".{GUID}"
+// (".{645FF040-5081-101B-9F08-00AA002F954E}": Explorer shows such a folder as
+// the shell object that GUID names, the Recycle Bin for that one), the
+// folder-shaped twin of the Explorer-file rule.
+const RefShellFolder = "folder_name_is_a_shell_object"
+
+// The path lengths the PC refuses past, counted in UTF-16
+// units on the RESOLVED final path ("C:\Users\..."), whatever
+// LongPathsEnabled says: Explorer neither opens nor easily deletes a file
+// past MAX_PATH, and a folder past 247 cannot be entered there. The page
+// cannot know the profile's length; the PC decides.
+const (
+	MaxFolderPathUnits = 247
+	MaxFilePathUnits   = 259
+)
+
+// CheckFolderName: the name of a folder the PC is
+// asked to MAKE. CheckUploadName (so a folder named desktop.ini, x.lnk or
+// setup.exe.local, DotLocal DLL redirection beside setup.exe, is refused like
+// the file it looks like), plus the ".{GUID}" shell-object rule. The
+// PowerShell folder names below Documents are refused by CheckUploadFolder on
+// the joined path (the words) and by the helper on the RESOLVED parent.
+// A file's folder segments keep CheckName: an existing folder
+// the user made is still a target for a single file.
+func CheckFolderName(n string) string {
+	if r := CheckUploadName(n); r != "" {
+		return r
+	}
+	if endsInGUID(n) {
+		return RefShellFolder
+	}
+	return ""
+}
+
+// endsInGUID: n ends in "." + "{" + 8-4-4-4-12 hex digits (either case) + "}".
+func endsInGUID(n string) bool {
+	const g = len("{00000000-0000-0000-0000-000000000000}")
+	if len(n) < g+1 || n[len(n)-g-1] != '.' {
+		return false
+	}
+	s := n[len(n)-g:]
+	if s[0] != '{' || s[g-1] != '}' {
+		return false
+	}
+	for i := 1; i < g-1; i++ {
+		c := s[i]
+		dash := i == 9 || i == 14 || i == 19 || i == 24
+		if dash {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// sameName: two names Windows takes as one, compared as isPartName compares
+// (each character upper-cased by itself). The folder opened
+// after a collision must be the folder NAMED, never another one whose 8.3
+// alias is that name.
+func sameName(a, b string) bool { return strings.ToUpper(a) == strings.ToUpper(b) }
 
 // FilesAllowed: the files right as every gate in this package reads it
 // (grant.Rights.FilesUsable: files AND input unless grant.FilesWithoutInput).
 func FilesAllowed(r grant.Rights) bool { return r.FilesUsable() }
 
-// CheckUploadName: CheckName, plus the Explorer-file rule for an UPLOAD.
+// CheckUploadName: CheckName, plus the Explorer-file rule and the
+// loaded-by-name class for an UPLOAD. Case per character, as isPartName.
 func CheckUploadName(n string) string {
 	if r := CheckName(n); r != "" {
 		return r
 	}
+	u := strings.ToUpper(n)
+	ext := "" // after the LAST dot, without it; "" when there is none
+	if i := strings.LastIndexByte(u, '.'); i >= 0 {
+		ext = u[i+1:]
+	}
 	if !ExplorerFilesAllowed {
-		u := strings.ToUpper(n)
 		if u == "DESKTOP.INI" {
 			return RefExplorerFile
 		}
@@ -108,12 +209,27 @@ func CheckUploadName(n string) string {
 				return RefExplorerFile
 			}
 		}
+		for _, e := range short3Explorer {
+			if strings.HasPrefix(ext, e) {
+				return RefExplorerFile
+			}
+		}
+	}
+	for _, e := range loadedExts {
+		if strings.HasSuffix(u, e) {
+			return RefLoadedFile
+		}
+	}
+	for _, e := range short3Loaded {
+		if strings.HasPrefix(ext, e) {
+			return RefLoadedFile
+		}
 	}
 	return ""
 }
 
 // isPartName: the name ends in our part suffix. Case is compared as the
-// three copies of this rule compare it (Go, the page, PHP; the shared
+// three copies of this rule compare it (Go, the page, the server; the shared
 // fixture holds them equal): each character upper-cased by itself, as Windows
 // compares names (never a full mapping like "ß" to "SS").
 func isPartName(n string) bool {
@@ -265,23 +381,18 @@ func CheckFolder(f string) string {
 
 func isDriveLetter(b byte) bool { return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' }
 
-// FolderWord: what the audit log says of a folder: the known
-// word, else only its last part. The full path, which holds a Windows user
-// name, lives on the transfer row, never in audit text.
+// FolderWord: what the audit log says of a folder (ONE rule,
+// the server copy's too, held by the shared fixture): a WORD, never a path and
+// never the folder's last part (it can be a person's name). The full path,
+// which holds a Windows user name, lives on the transfer row only.
 func FolderWord(f string) string {
-	if w, sub, ok := knownRoot(f); ok && sub != "" {
-		return FolderWord(w) + `\` + sub[strings.LastIndexByte(sub, '\\')+1:]
+	w, sub, ok := knownRoot(f)
+	if !ok {
+		return "another folder"
 	}
-	switch f {
-	case KnownDownloads:
-		return "Downloads"
-	case KnownDesktop:
-		return "Desktop"
-	case KnownDocuments:
-		return "Documents"
+	word := map[string]string{KnownDownloads: "Downloads", KnownDesktop: "Desktop", KnownDocuments: "Documents"}[w]
+	if sub != "" {
+		return "a folder in " + word
 	}
-	if i := strings.LastIndexByte(f, '\\'); i >= 0 && i < len(f)-1 {
-		return f[i+1:]
-	}
-	return "the root of a drive"
+	return word
 }

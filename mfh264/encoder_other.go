@@ -5,7 +5,14 @@
 
 package mfh264
 
-import "github.com/proxylinkadmin/proxylink-stream/media"
+import (
+	"time"
+
+	"github.com/proxylinkadmin/proxylink-stream/media"
+)
+
+// Doing: no Media Foundation, no word.
+func Doing() (string, time.Time) { return "", time.Time{} }
 
 // Encoder exists on every platform so that the rest of the streamer builds;
 // off Windows it cannot be made.

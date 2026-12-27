@@ -10,7 +10,14 @@
 // in a job object that kills the worker when the service ends.
 // The worker holds the control connection and does the capture. When the
 // console session changes (sign-out, fast user switch, RDP) the worker is
-// ended and started again in the new one.
+// told to go, ended, and started again in the new one (loop.go).
+//
+// Every worker gets a job of its OWN, closed when that worker ends. "All
+// processes within a job must run within the same session as the job"
+// (AssignProcessToJobObject): one job for the service's whole life took the
+// first worker and refused every worker of another session, for ever, with
+// "Access is denied". A worker never runs without its job: only the job ends
+// it, and what it started, when the service is killed or crashes.
 //
 // Behaviour as documented by Microsoft for CreateProcessAsUser and job
 // objects; the pattern is the one Chromium remoting (BSD) describes. No GPL
@@ -32,6 +39,7 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 
 	"github.com/proxylinkadmin/proxylink-stream/devkey"
+	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 	"github.com/proxylinkadmin/proxylink-stream/winproc"
 )
 
@@ -127,7 +135,7 @@ func Uninstall(store string) ([]Check, error) {
 			return nil, fmt.Errorf("delete the service: %w", err)
 		}
 	}
-	// The service ended its job object, which kills the worker; wait until no
+	// The service closed the worker's job object, which kills the worker; wait until no
 	// process runs from the install folder (up to 15 s) before deleting it.
 	for i := 0; i < 60 && len(ourProcesses(InstallDir)) > 0; i++ {
 		time.Sleep(250 * time.Millisecond)
@@ -335,67 +343,36 @@ func Run(workerArgs []string, logf func(string, ...any), sc ServiceConfig) error
 	return svc.Run(Name, &handler{args: workerArgs, logf: logf, sc: sc})
 }
 
+// RunQuick is Run without the waits after many session changes (SessionPolicy.Hold), for a test
+// program only: it counts what the service keeps after 60 of them.
+func RunQuick(workerArgs []string, logf func(string, ...any), sc ServiceConfig) error {
+	return svc.Run(Name, &handler{args: workerArgs, logf: logf, sc: sc, quick: true})
+}
+
 type handler struct {
-	args []string
-	logf func(string, ...any)
-	sc   ServiceConfig
+	args  []string
+	quick bool
+	logf  func(string, ...any)
+	sc    ServiceConfig
 }
 
 func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.Status) (bool, uint32) {
 	st <- svc.Status{State: svc.StartPending}
-	job, err := killOnCloseJob()
-	if err != nil {
-		h.logf("service: job object: %v", err)
-		return true, 1
-	}
-	defer windows.CloseHandle(job) // closing it ends the worker
-	st <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	// AcceptSessionChange: Windows says at once that the console changed; the tick finds it too.
+	st <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange}
 	h.logf("service: running; one worker in the console session at a time")
 
-	var w *worker
-	var started time.Time
-	pol := NewRestartPolicy() // backoff, and give up after 6 quick ends
-	board := &HealthBoard{}   // device signals: what the worker's pipe may read of pol
-	h.sc.health = board
-	sess := NewSessionPolicy() // a flapping console session is not a restart loop
+	h.sc.health = &HealthBoard{}
+	l := newServiceLoop(h, h.sc.health, h.logf)
+	if h.quick {
+		l.sess.Free = 1 << 30
+	}
+	defer l.end()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
-		now := time.Now()
-		sid := windows.WTSGetActiveConsoleSessionId()
-		sess.Seen(now, sid)
-		if w != nil && (w.exited() || w.sid != sid) {
-			if w.sid != sid {
-				// The console session changed: ended by us at once, not a
-				// death; the NEXT start is what SessionPolicy bounds.
-				if ok, line := sess.Ended(now, w.sid, sid); ok {
-					h.logf("%s", line)
-				}
-				windows.TerminateProcess(w.proc, 0)
-				w.close()
-				w = nil
-			} else {
-				var code uint32
-				_ = windows.GetExitCodeProcess(w.proc, &code)
-				// Exit code 3 (a hung session) is counted on the board,
-				// not as one of the restart policy's quick ends
-				h.logf("%s", WorkerEnded(pol, board, now, now.Sub(started), code))
-				w.close()
-				w = nil
-				if pol.GaveUp() {
-					return true, 3
-				}
-			}
-		}
-		if w == nil && sid != NoSession && pol.MayStart(now) && sess.MayStart(now, sid) {
-			board.Publish(pol.Quick(), now, pol.Healthy) // before the worker exists: its first question finds it
-			nw, err := startWorker(job, sid, h.args, h.sc, h.logf)
-			if err != nil {
-				h.logf("service: start the worker in session %d: %v (again in %s)", sid, err, pol.StartFailed(now))
-			} else {
-				h.logf("service: worker pid %d in session %d", nw.pid, sid)
-				w, started = nw, now
-			}
+		if code := l.step(time.Now()); code != 0 {
+			return true, code
 		}
 		select {
 		case c := <-r:
@@ -404,10 +381,7 @@ func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.
 				st <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
 				st <- svc.Status{State: svc.StopPending}
-				if w != nil {
-					windows.TerminateProcess(w.proc, 0)
-					w.close()
-				}
+				l.end()
 				h.logf("service: stopped")
 				return false, 0
 			}
@@ -416,20 +390,32 @@ func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.
 	}
 }
 
+func (h *handler) Console() uint32 { return windows.WTSGetActiveConsoleSessionId() }
+
+func (h *handler) Start(sid uint32) (loopWorker, error) {
+	w, err := startWorker(sid, h.args, h.sc, h.logf)
+	if err != nil {
+		return nil, err // never a typed nil in the interface
+	}
+	return w, nil
+}
+
 type worker struct {
 	proc windows.Handle
+	job  windows.Handle // its own; closing it ends what is still in it
 	pid  uint32
 	sid  uint32
+	tell *os.File // our end of its pipe (startWorker; nil for a support worker)
 }
 
 // startWorker: the worker also gets its two pipe ends to the service
 // (notice, Ctrl+Alt+Del, clipboard), through the handle list only.
-func startWorker(job windows.Handle, sid uint32, args []string, sc ServiceConfig, logf func(string, ...any)) (*worker, error) {
+func startWorker(sid uint32, args []string, sc ServiceConfig, logf func(string, ...any)) (*worker, error) {
 	p, err := newWorkerPipes()
 	if err != nil {
 		return nil, fmt.Errorf("pipes: %w", err)
 	}
-	w, err := startWorkerWith(job, sid, append(append([]string{}, args...), p.args()...), p.childHandles())
+	w, err := startWorkerWith(sid, append(append([]string{}, args...), p.args()...), p.childHandles(), logf)
 	p.closeChild()
 	if err != nil {
 		windows.CloseHandle(p.oursR)
@@ -438,24 +424,44 @@ func startWorker(job windows.Handle, sid uint32, args []string, sc ServiceConfig
 		windows.CloseHandle(p.filesW)
 		return nil, err
 	}
-	go p.serve(sc, sid, logf)
+	w.tell = os.NewFile(uintptr(p.oursW), "worker-in")
+	go p.serve(sc, sid, w.tell, logf)
 	return w, nil
 }
 
-func (w *worker) exited() bool {
-	ev, err := windows.WaitForSingleObject(w.proc, 0)
-	return err != nil || ev == windows.WAIT_OBJECT_0
+func (w *worker) Session() uint32 { return w.sid }
+func (w *worker) Pid() uint32     { return w.pid }
+
+func (w *worker) Exited() (uint32, bool) {
+	if ev, err := windows.WaitForSingleObject(w.proc, 0); err == nil && ev != windows.WAIT_OBJECT_0 {
+		return 0, false
+	}
+	var code uint32
+	_ = windows.GetExitCodeProcess(w.proc, &code)
+	return code, true
 }
 
-func (w *worker) close() { windows.CloseHandle(w.proc) }
+// Leave: on a goroutine of its own, because a pipe nobody reads blocks its writer. It ends with the
+// worker at the latest: serve closes the file then.
+func (w *worker) Leave() {
+	if w.tell != nil {
+		go func() { _ = svcpipe.WriteFrame(w.tell, svcpipe.TLeave, nil) }()
+	}
+}
+
+func (w *worker) End() {
+	_ = windows.TerminateProcess(w.proc, 0) // it may have ended already
+	windows.CloseHandle(w.proc)
+	windows.CloseHandle(w.job)
+}
 
 func killOnCloseJob() (windows.Handle, error) { return winproc.KillOnCloseJob(false) }
 
-// startWorker: our own token, duplicated, moved to the console session,
+// startWorkerWith: our own token, duplicated, moved to the console session,
 // every privilege but WorkerKeep deleted; the
 // same exe with the worker arguments, on winsta0\default, no window; put in
-// the job before it runs a single instruction (created suspended).
-func startWorkerWith(job windows.Handle, sid uint32, args []string, handles []windows.Handle) (*worker, error) {
+// a NEW job before it runs a single instruction (created suspended).
+func startWorkerWith(sid uint32, args []string, handles []windows.Handle, logf func(string, ...any)) (*worker, error) {
 	var tok windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &tok); err != nil {
 		return nil, fmt.Errorf("OpenProcessToken: %w", err)
@@ -484,11 +490,16 @@ func startWorkerWith(job windows.Handle, sid uint32, args []string, handles []wi
 			return nil, fmt.Errorf("SetTokenInformation(session %d) on the restricted token: %w", sid, err)
 		}
 	}
-	sp, err := spawn(rt, job, args, 0, 0, handles, nil, true)
+	job, err := killOnCloseJob()
 	if err != nil {
+		return nil, fmt.Errorf("job object: %w", err)
+	}
+	sp, err := spawn(rt, job, args, 0, 0, handles, nil, true, logf)
+	if err != nil {
+		windows.CloseHandle(job)
 		return nil, err
 	}
-	return &worker{proc: sp.proc, pid: sp.pid, sid: sid}, nil
+	return &worker{proc: sp.proc, job: job, pid: sp.pid, sid: sid}, nil
 }
 
 // InstallInPlace (the product's install job, StreamInstallPs): the job has already made the

@@ -1,0 +1,32 @@
+{
+  "about": "What the support program says of a file's name where a managed PC says something else: only a download. word: ok, or the PC's word for the refusal. Every other rule for names and folders is a managed PC's (names.json).",
+  "rules": [
+    {"direction": "download", "name": "desktop.ini", "word": "explorer_file"},
+    {"direction": "download", "name": "DESKTOP.INI", "word": "explorer_file"},
+    {"direction": "download", "name": "site.url", "word": "explorer_file"},
+    {"direction": "download", "name": "Site.URL", "word": "explorer_file"},
+    {"direction": "download", "name": "program.lnk", "word": "explorer_file"},
+    {"direction": "download", "name": "command.scf", "word": "explorer_file"},
+    {"direction": "download", "name": "pictures.library-ms", "word": "explorer_file"},
+    {"direction": "download", "name": "find.searchConnector-ms", "word": "explorer_file"},
+    {"direction": "download", "name": "dark.theme", "word": "explorer_file"},
+    {"direction": "download", "name": "dark.themepack", "word": "explorer_file"},
+    {"direction": "download", "name": "dark.desktopthemepack", "word": "explorer_file"},
+    {"direction": "download", "name": "page.website", "word": "explorer_file"},
+    {"direction": "download", "name": "long.urlx", "word": "explorer_file"},
+    {"direction": "download", "name": "long.lnk2", "word": "explorer_file"},
+    {"direction": "download", "name": "long.scfile", "word": "explorer_file"},
+    {"direction": "download", "name": "invoice.pdf.lnk", "word": "explorer_file"},
+    {"direction": "download", "name": "invoice.lnk.pdf", "word": "ok"},
+    {"direction": "download", "name": "url", "word": "ok"},
+    {"direction": "download", "name": "desktop.ini.txt", "word": "ok"},
+    {"direction": "download", "name": "my desktop.ini", "word": "ok"},
+    {"direction": "download", "name": "report.docx", "word": "ok"},
+    {"direction": "download", "name": "setup.exe", "word": "ok"},
+    {"direction": "download", "name": "plugin.dll", "word": "ok"},
+    {"direction": "download", "name": "driver.sys", "word": "ok"},
+    {"direction": "download", "name": "app.exe.config", "word": "ok"},
+    {"direction": "download", "name": "app.exe.manifest", "word": "ok"},
+    {"direction": "download", "name": "Τιμολόγιο.pdf", "word": "ok"}
+  ]
+}

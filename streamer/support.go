@@ -27,8 +27,10 @@ import (
 // session (package supportsvc). What differs from a managed PC, all of it here or asked from here:
 //
 //   - every grant is a PLSS2 text (package plss); a managed PC's grant is refused;
-//   - the screen, the mouse and the keyboard, and nothing else: New takes away the files, the
-//     clipboard's proof and the list of screens, whatever the caller set;
+//   - the screen, the mouse and the keyboard, and files only when the service gave this worker a files
+//     pipe (Config.Files) and the grant names them: New takes away the list of screens, whatever the caller
+//     set. The clipboard only when the grant names it: whether the person agreed to it is the service's to
+//     know, and it refuses such a grant before the window opens;
 //   - it is pinned to ONE Windows session: before every input and around every picture the active
 //     console session is asked for, and while it is another one nothing is applied and no picture goes
 //     out. The service ends this worker as well, on Windows' own notification; this check does not
@@ -75,7 +77,10 @@ func (c *Config) setSupport() error {
 	if s.Console == nil || s.Redial == nil || s.Link == nil {
 		return errors.New("streamer: a support worker needs the console, the redial rule and the link to its service")
 	}
-	c.Files, c.FilesDesktop, c.ClipSeq, c.OnSession = nil, nil, nil, nil
+	c.OnSession = nil
+	if c.Files == nil {
+		c.FilesDesktop = nil
+	}
 	c.NoticeOptional = false
 	if c.Dial == nil {
 		c.Dial = func(ctx context.Context, addr string) (net.Conn, error) {
@@ -117,6 +122,9 @@ func (c *Config) setSupport() error {
 func (a *Agent) verifySupport(pd *pending, wire []byte, want grant.Kind) (checked, error) {
 	g, err := plss.Verify(a.cfg.GrantPub, wire, plss.Expect{Support: a.cfg.Support.ID, KeySHA: plsg.KeySHA(a.cfg.Priv.Public().(ed25519.PublicKey)),
 		Session: pd.start.Session, Nonce: pd.nonce, Box: pd.boxP, Kind: want, IssuedAt: pd.at, Now: time.Now()})
+	if err == nil && want == grant.Start && g.Rights.Has(grant.Files) && a.cfg.Files == nil {
+		err = svcpipe.ErrFilesNotAgreed // a renew that names them ends the window alone (renewed)
+	}
 	switch {
 	case errors.Is(err, plss.ErrExpired):
 		a.link.set(svcpipe.LinkRanOut, true)
@@ -126,7 +134,7 @@ func (a *Agent) verifySupport(pd *pending, wire []byte, want grant.Kind) (checke
 	if err != nil {
 		return checked{}, err
 	}
-	return checked{Rights: plss.Granted, expiry: g.Expiry,
+	return checked{Rights: g.Rights, expiry: g.Expiry,
 		open: func(b *ecdh.PrivateKey) ([]byte, error) { return plss.OpenKey(g, b) }}, nil
 }
 
@@ -157,10 +165,15 @@ func (a *Agent) runSupport(ctx context.Context) error {
 	return nil
 }
 
-// LetGo releases every key and mouse button the technician holds down on this PC, by the same Stop of the
-// applier as at a session's end, and returns when that is done. From then on nothing more is typed or
-// clicked by this worker, in no session. It does not wait for the capture or the network.
-func (a *Agent) LetGo() { <-a.holds.letGo() }
+// LetGo stops the picture at once, releases every key and mouse button the technician holds down on this
+// PC, by the same Stop of the applier as at a session's end, and returns when that is done. From then on
+// no picture leaves and nothing more is typed or clicked by this worker, in no session. It does not wait
+// for the capture or the network. The session itself stays until the service ends the worker: the answer
+// of a rename or a delete that still runs goes out over it.
+func (a *Agent) LetGo() {
+	a.dark.Store(true)
+	<-a.holds.letGo()
+}
 
 // holders: the input loops that may hold something down. asked is nil on a managed PC, where nobody asks.
 type holders struct {
@@ -351,6 +364,11 @@ func (p pinnedInjector) ScreenGeometry() (out, virt input.Rect, monitors int, ok
 	return out, virt, -1, ok // -1: it cannot count monitors
 }
 func (p pinnedInjector) Layout() uint16 { return p.inj.Layout() }
+func (p pinnedInjector) WaitsUntil(over, letGo func() bool) {
+	if w, ok := p.inj.(input.Waiter); ok {
+		w.WaitsUntil(over, letGo) // over asks for the console too (inputLoop)
+	}
+}
 func (p pinnedInjector) Close() {
 	if c, ok := p.inj.(interface{ Close() }); ok {
 		c.Close()

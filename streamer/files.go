@@ -49,6 +49,9 @@ const (
 	// filesEndWait: how long run waits for the files worker's last abort
 	// before it tells the service the session ended.
 	filesEndWait = 20 * time.Second
+	// ... in a support session, whose service deletes what is unfinished at every end by itself: a new
+	// window does not wait long for the old one's files.
+	filesEndWaitSupport = 2 * time.Second
 )
 
 // FilesStats: what this session's files connection did (in the PC's stats).
@@ -69,6 +72,13 @@ type filesCounters struct {
 	dials, connected, ended, unpaired atomic.Uint64
 	last                              atomic.Value // string
 	lockWord                          atomic.Value // string: filesDesktop's last answer
+}
+
+func (x *sess) filesEndWait() time.Duration {
+	if x.a.cfg.Support != nil {
+		return filesEndWaitSupport
+	}
+	return filesEndWait
 }
 
 func (x *sess) filesWanted() bool {

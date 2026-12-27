@@ -40,6 +40,17 @@ type Frame struct {
 	Y, U, V          []byte
 	StrideY, StrideC int
 	Captured         time.Time
+	// FullW, FullH: the size of the screen this picture was made smaller from (package screen's
+	// limit), 0 when it was not. A click on the picture is mapped to the screen with them.
+	FullW, FullH int
+}
+
+// Full: the size of the screen the picture shows: its own unless it was made smaller.
+func (f *Frame) Full() (w, h int) {
+	if f.FullW > 0 && f.FullH > 0 {
+		return f.FullW, f.FullH
+	}
+	return f.W, f.H
 }
 
 // NewFrame allocates a black frame. Odd sizes are rounded down.

@@ -69,6 +69,8 @@ type Applier struct {
 	rights  byte
 	picW    int
 	picH    int
+	fullW   int // the size of the screen the picture shows: picW, picH unless it was made smaller (Full)
+	fullH   int
 	inj     Injector
 	expiry  func() time.Time
 
@@ -119,7 +121,7 @@ type Applier struct {
 // NewApplier: key is the input key opened from the grant (nil for a grant
 // without an input or clipboard right: then nothing ever passes).
 func NewApplier(session [16]byte, key []byte, rights byte, picW, picH int, inj Injector, expiry func() time.Time) *Applier {
-	a := &Applier{key: key, session: session, rights: rights, picW: picW, picH: picH, inj: inj, expiry: expiry,
+	a := &Applier{key: key, session: session, rights: rights, picW: picW, picH: picH, fullW: picW, fullH: picH, inj: inj, expiry: expiry,
 		lim: NewLimiter(), held: map[Key]time.Time{}, buttons: map[byte]bool{}, gen: 1, Counts: map[Result]uint64{},
 		fresh: true}
 	if inj != nil {
@@ -464,7 +466,10 @@ func (a *Applier) apply(fwd []byte, now time.Time) (Result, Event) {
 		}
 		out = a.scr.out
 	}
-	nx, ny, ok := Absolute(ev.X, ev.Y, a.picW, a.picH, out, virt)
+	if int(ev.X) >= a.picW || int(ev.Y) >= a.picH {
+		return OutOfPicture, ev
+	}
+	nx, ny, ok := Absolute(FromScaled(ev.X, a.picW, a.fullW), FromScaled(ev.Y, a.picH, a.fullH), a.fullW, a.fullH, out, virt)
 	if !ok {
 		return OutOfPicture, ev
 	}
@@ -500,8 +505,11 @@ func (a *Applier) apply(fwd []byte, now time.Time) (Result, Event) {
 
 // failed: what an injector error means. Nothing inserted because the input
 // desktop changed = SecureDesktop (it was never typed into). Anything else is
-// InjectFailed, with "n of m" kept when part of the call was inserted.
+// InjectFailed, with "n of m" kept when part of the call was inserted. ErrCut: Stopped, nothing was sent.
 func (a *Applier) failed(err error) Result {
+	if errors.Is(err, ErrCut) {
+		return Stopped
+	}
 	var ie *InsertError
 	if errors.As(err, &ie) {
 		if ie.Changed && ie.N == 0 {
@@ -545,17 +553,21 @@ func (a *Applier) checkDesktop(now time.Time) string {
 // aimed at the old picture is refused as stale, never mapped to the new one), and every held mouse
 // button is let go (its up would name the old generation and be refused, leaving it down). Held keys
 // stay held: typing goes on. Returns false when the size is the one already in use.
-func (a *Applier) Resize(w, h int) bool {
-	if w == a.picW && h == a.picH {
+func (a *Applier) Resize(w, h int) bool { return a.ResizeOf(w, h, w, h) }
+
+// ResizeOf: Resize for a picture of w x h that shows a screen of fullW x fullH, made smaller. The
+// screen's size alone may change (two screen sizes can give one picture size): that counts too.
+func (a *Applier) ResizeOf(w, h, fullW, fullH int) bool {
+	if w == a.picW && h == a.picH && fullW == a.fullW && fullH == a.fullH {
 		return false
 	}
-	a.picW, a.picH = w, h
+	a.picW, a.picH, a.fullW, a.fullH = w, h, fullW, fullH
 	if a.scr.set && !a.scr.none {
-		// The same screen at another size. The PICTURE's size is written, which
+		// The same screen at another size. The size the picture SHOWS is written, which
 		// is the screen's size less at most one odd row or column: enough for
 		// the "picture not larger than its screen" check until SeeScreen says
 		// the rectangle exactly. Its place is not touched.
-		a.scr.out.W, a.scr.out.H = int32(w), int32(h)
+		a.scr.out.W, a.scr.out.H = int32(fullW), int32(fullH)
 	}
 	a.dropButtons()
 	a.gen++
@@ -684,13 +696,28 @@ func (a *Applier) GiveUpSwitch(now time.Time) {
 	}
 }
 
+// Full: the picture of the session's first frame shows a screen of w x h, made smaller. Before Begin.
+func (a *Applier) Full(w, h int) { a.fullW, a.fullH = fullOf(a.picW, a.picH, w, h) }
+
+// fullOf: a size that is not said is the picture's own.
+func fullOf(w, h, fullW, fullH int) (int, int) {
+	if fullW <= 0 || fullH <= 0 {
+		return w, h
+	}
+	return fullW, fullH
+}
+
 // SetScreen: the picture is of this screen from its next frame on (the
 // capture's first picture of it is in hand and nothing of it was encoded
 // yet). The picture size is w x h, the generation moves on, held mouse
 // buttons are let go (keys stay: typing goes on wherever the focus is), and
 // an asked change is over.
-func (a *Applier) SetScreen(s Screen, w, h int, now time.Time) {
-	a.picW, a.picH = w, h
+func (a *Applier) SetScreen(s Screen, w, h int, now time.Time) { a.SetScreenOf(s, w, h, w, h, now) }
+
+// SetScreenOf: SetScreen for a picture of w x h that shows a screen of fullW x fullH, made smaller.
+func (a *Applier) SetScreenOf(s Screen, w, h, fullW, fullH int, now time.Time) {
+	fullW, fullH = fullOf(w, h, fullW, fullH)
+	a.picW, a.picH, a.fullW, a.fullH = w, h, fullW, fullH
 	a.dropButtons()
 	a.gen++
 	if a.gen == 0 {

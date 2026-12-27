@@ -32,8 +32,10 @@ import (
 //	service -> worker   'L'                    the console has gone to another session (TLeave)
 //
 // The service checks every grant itself (package plss), as it does for a managed PC, with its own
-// nonces. It takes no PLSG text and no other grant. Files and the clipboard do not exist
-// here, whatever anybody asks.
+// nonces. It takes no PLSG text and no other grant. The clipboard exists only when the person
+// agreed to it (Support.Clipboard) and the grant names it, and only while Windows says that the session is
+// unlocked (supportClip); the helper is the managed PC's. Files need the same yes twice (Support.Files), on a
+// pipe of their own (package xfer).
 
 const (
 	TIdentity = 'I'
@@ -54,13 +56,22 @@ const (
 type Support struct {
 	ID     int64
 	KeySHA string // plsg.KeySHA of the service's own public key
+	// Files: this session may have files. A start grant that names them where it may not is refused, as a
+	// forged one is: our server would go past what the person agreed to.
+	Files bool
+	// Clipboard: the same for copy and paste of text.
+	Clipboard bool
+	// Unlocked: does Windows say that the session the service is pinned to has the console and is unlocked,
+	// now? Asked for every put and get. nil and "it did not say" are no.
+	Unlocked func() bool
 	// Identity is handed to this worker once.
 	Identity SupportIdentity
 	// Link: the worker's newest link word. Refused: the SERVICE refused a grant.
 	Link    func(word byte)
 	Refused func(why string)
 
-	given bool // under Server.mu
+	given    bool // under Server.mu
+	clipOver bool // the same: EndClipboard was called
 }
 
 // SupportIdentity: what a support worker needs to be one.
@@ -225,10 +236,78 @@ func (s *Server) supportHandle(typ byte, p []byte) (res input.Result, out []byte
 		return input.Applied, nil, true
 	case TClipPut, TClipGet:
 		if s.Support != nil {
-			return input.NoRight, nil, true
+			res, out = s.supportClip(typ, p)
+			return res, out, true
 		}
 	}
 	return 0, nil, false
+}
+
+// supportClip: one put or get. The worker knows a secure screen by the name of its desktop, and the lock
+// screen's first picture, before the password box, is on the ordinary one (capture/sessionlock.go). So the
+// service asks Windows for the lock itself, and once more when a get has its answer: the PC may have been
+// locked while the helper worked.
+func (s *Server) supportClip(typ byte, p []byte) (input.Result, []byte) {
+	if !s.Support.Clipboard {
+		return input.NoRight, nil
+	}
+	right := grant.ClipFromPC
+	if typ == TClipPut {
+		right = grant.ClipToPC
+		if u, ok := bytesUnits(p); !ok || len(u) == 0 {
+			return input.BadBody, nil
+		}
+	}
+	if r := s.allowed(right); r != input.Applied {
+		return r, nil
+	}
+	if s.clipOver() {
+		return input.Stopped, nil
+	}
+	if !s.unlocked() {
+		return input.SecureDesktop, nil
+	}
+	if typ == TClipGet {
+		return s.stillOpen(s.helperDo(TClipGet, nil, 2*input.MaxClipUnits))
+	}
+	res, _ := s.helperDo(TClipPut, p, 0)
+	if s.clipOver() {
+		res = input.Stopped
+	}
+	return res, nil
+}
+
+// stillOpen: the helper's answer to a get goes on as it came, unread, or not at all.
+func (s *Server) stillOpen(res input.Result, body []byte) (input.Result, []byte) {
+	if !s.unlocked() {
+		return input.SecureDesktop, nil
+	}
+	if s.clipOver() { // looked at last: nothing goes out after EndClipboard
+		return input.Stopped, nil
+	}
+	return res, body
+}
+
+func (s *Server) unlocked() bool { return s.Support.Unlocked != nil && s.Support.Unlocked() }
+
+func (s *Server) clipOver() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Support.clipOver
+}
+
+// EndClipboard ends the clipboard of this worker for good and does not wait: no helper starts any more, no text
+// goes to the worker, and a request that waits for the helper is answered as soon as that one is gone. The
+// service calls it before LetGo: the worker's word comes through the pipe that request holds up.
+func (s *Server) EndClipboard() {
+	s.mu.Lock()
+	s.Support.clipOver = true
+	h := s.help
+	s.help = nil
+	s.mu.Unlock()
+	if h != nil {
+		go h.kill() // closing its pipes can wait for the process to end
+	}
 }
 
 // supportRefused: the service refused a grant. One whose time is over is a grant that ran out, not one
@@ -239,6 +318,12 @@ func (s *Server) supportRefused(what string, err error) {
 		s.Support.Refused(err.Error())
 	}
 }
+
+// ErrFilesNotAgreed: a start grant names files, and this support session has none.
+var ErrFilesNotAgreed = errors.New("a grant with files, and the person was not asked for files")
+
+// ErrClipboardNotAgreed: the same for the clipboard.
+var ErrClipboardNotAgreed = errors.New("a grant with the clipboard, and the person was not asked for the clipboard")
 
 var errNonce = errors.New("the nonce is not one this service issued for it, was used, or is too old")
 
@@ -271,24 +356,32 @@ func (s *Server) noticeSupport(n [grant.NonceLen]byte, box [grant.BoxLen]byte, d
 	}
 	g, err := plss.Verify(s.GrantPub, wire, plss.Expect{Support: s.Support.ID, KeySHA: s.Support.KeySHA, Session: pre.Session,
 		Nonce: n, Box: box, Kind: grant.Start, IssuedAt: at, Now: now})
+	if err == nil && g.Rights.Has(grant.Files) && !s.Support.Files {
+		err = ErrFilesNotAgreed
+	}
+	if err == nil && g.Rights&plss.Clipboard != 0 && !s.Support.Clipboard {
+		err = ErrClipboardNotAgreed
+	}
 	if err != nil {
 		return refuse(err)
 	}
 	s.endSession(false)
-	word, err := s.P.ShowNotice(SupportNoticeText(g.Who, g.Team, "en"), SupportNoticeText(g.Who, g.Team, "el"), NoticeMark(g.Who))
+	word, err := s.P.ShowNotice(SupportNoticeText(g.Who, g.Team, "en", g.Rights), SupportNoticeText(g.Who, g.Team, "el", g.Rights), NoticeMark(g.Who))
 	if err != nil {
 		s.countNoticeFailed("notice: " + err.Error())
 		return input.Applied, []byte("failed")
 	}
 	s.mu.Lock()
-	s.rights, s.expiry, s.starts = plss.Granted, g.Expiry, 0
+	s.rights, s.expiry, s.starts = g.Rights, g.Expiry, 0
 	s.session, s.link, s.box = g.Session, 0, box
 	s.mu.Unlock()
 	return input.Applied, []byte(word)
 }
 
 // renewSupport: a renew of the session the service registered: same session and box, a nonce this
-// service issued for a renew and not used yet.
+// service issued for a renew and not used yet. One that is ours and names other rights than the start,
+// more or fewer, ends the technician's window here and now (grant.RenewKeeps), and not the support
+// session: the next window comes with a start grant of its own.
 func (s *Server) renewSupport(p []byte) (input.Result, []byte) {
 	if len(p) <= grant.NonceLen+grant.BoxLen {
 		return input.BadBody, nil
@@ -322,10 +415,18 @@ func (s *Server) renewSupport(p []byte) (input.Result, []byte) {
 		return input.BadMAC, nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.session != sid || s.rights == 0 {
+		s.mu.Unlock()
 		return input.NoRight, nil
 	}
+	if err := grant.RenewKeeps(s.rights, g.Rights); err != nil {
+		s.Counts.RightsChanged++
+		s.mu.Unlock()
+		s.logf("service: %v", err)
+		s.endSession(true)
+		return input.RightsChanged, nil
+	}
+	defer s.mu.Unlock()
 	if g.Expiry.After(s.expiry) {
 		s.expiry = g.Expiry
 	}
@@ -334,16 +435,31 @@ func (s *Server) renewSupport(p []byte) (input.Result, []byte) {
 }
 
 // SupportNoticeText: what the person at a support PC reads, from the signed grant only.
-func SupportNoticeText(who, team, lang string) string {
+func SupportNoticeText(who, team, lang string, r grant.Rights) string {
+	files, clip := r.Has(grant.Files), r&plss.Clipboard != 0
 	if lang == "el" {
 		if team != "" {
 			who += " από " + team
 		}
-		return who + ": μπορεί να βλέπει και να χειρίζεται αυτόν τον υπολογιστή, και τα μηνύματα που ζητούν άδεια και την οθόνη σύνδεσης. " +
+		more := ""
+		if clip {
+			more = ", και να αντιγράφει και να επικολλά κείμενο ανάμεσα σε αυτόν τον υπολογιστή και στον δικό του"
+		}
+		if files {
+			more += ", και να αντιγράφει, να μετονομάζει και να διαγράφει αρχεία"
+		}
+		return who + ": μπορεί να βλέπει και να χειρίζεται αυτόν τον υπολογιστή, και τα μηνύματα που ζητούν άδεια και την οθόνη σύνδεσης" + more + ". " +
 			"Το κλείδωμα του υπολογιστή δεν το σταματά. Πατήστε Τέλος συνεδρίας."
 	}
 	if team != "" {
 		who += " from " + team
 	}
-	return who + " can see and control this PC, also permission prompts and the sign-in screen. Locking the PC does not end this. Press End session."
+	more := ""
+	if clip {
+		more = ", and can copy and paste text between this PC and theirs"
+	}
+	if files {
+		more += ", and can copy, rename and delete files"
+	}
+	return who + " can see and control this PC, also permission prompts and the sign-in screen" + more + ". Locking the PC does not end this. Press End session."
 }

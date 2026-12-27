@@ -46,15 +46,45 @@ the binary are in `THIRD_PARTY_NOTICES`.
   corner of the screen says that a technician is connected and what they can
   do.
 
-## Two builds
+## Three builds
 
 ```
 GOOS=windows go build ./cmd/streamer                 view only: the binary holds no input code
 GOOS=windows go build -tags input ./cmd/streamer     view plus mouse, keyboard, Ctrl+Alt+Del, clipboard
+GOOS=windows go build -tags "support input" ./cmd/streamer     one support session (below)
 ```
 
 `inject/builds_test.go` checks that the input calls of Windows are named only
 in files built with `-tags input`.
+
+## The support build
+
+`-tags "support input"` gives another program: the one that ProxyLink's
+support tool (https://github.com/proxylinkadmin/proxylink-support-tool)
+downloads, checks and starts for ONE support session, on a PC that does not
+have ProxyLink's managed screen service. The PC may be a ProxyLink device or not.
+
+- It cannot install itself, has no device key and no store, and does nothing
+  when it is started by hand. The tool starts it as a temporary Windows
+  service, tells it once what the session is, and deletes it when the session
+  ends. When the tool is gone, the service ends by itself.
+- It connects only to the ProxyLink server inside the tunnel that the tool
+  opened for the session, and shows the screen only for a grant that the
+  server signed for this one session.
+- The person who asked for help agrees first, in the tool's window. Files, and
+  copy and paste, exist only if that person agreed to them as well AND the
+  grant names them. The corner of the screen shows who is connected and a
+  button that ends the session.
+- Files are read and written as the person signed in, never with elevated
+  rights, never in another person's profile. There is no permanent
+  delete: a delete asks for the Recycle Bin, and the answer says so if Windows
+  did not put it there.
+- What a technician pastes is marked so that Windows does not keep it in the
+  clipboard's history or send it to the person's other devices.
+
+`cmd/streamer/support_build_test.go` checks what each of the two Windows
+programs holds: no install and no permanent delete in the support build, no
+support service in the build for managed PCs.
 
 ## Layout
 
@@ -73,6 +103,7 @@ in files built with `-tags input`.
   enrolment and the readiness word.
 - `input`, `inject`, `keyfield`, `keyprobe`, `inputkey`: input (only linked
   with `-tags input`) and the key log rules.
+- `supportsvc`: the temporary service of a support session.
 - `winsvc`, `svcpipe`, `winproc`, `notice`, `crashlog`, `logcap`, `framelog`,
   `xfer`, `screens`, `awake`, `doing`, `synth`, `tools/vtblcheck/winabi`: the
   service, its pipe, process and desktop handling, the notice, logs, files,
@@ -82,7 +113,7 @@ in files built with `-tags input`.
 ## Build it reproducibly
 
 The release binaries are built with Go 1.22.2 (linux/amd64 as the build
-host) and this command, from a clean clone of the release commit:
+host), from a clean clone of the release commit. The program for managed PCs:
 
 ```
 git clone https://github.com/proxylinkadmin/proxylink-stream.git
@@ -93,8 +124,17 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags input -o stream
 sha256sum streamer-input.exe
 ```
 
+The support build, from its own tag:
+
+```
+git checkout support-v0.2.0
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "support input" -o support-streamer.exe ./cmd/streamer
+sha256sum support-streamer.exe
+```
+
 No `-ldflags` are needed: the release version (`0.1.1` for tag `v0.1.1`) is
-written in `pcenrol/pcenrol.go` in the tagged commit. `-trimpath` keeps local
+written in `pcenrol/pcenrol.go` in the tagged commit, and that of a support
+build in `supportsvc/version.go`. `-trimpath` keeps local
 paths out of the binary, and nothing in the build records the time of the
 build, so with the same Go version, the same commit and these flags the output
 is the same bytes on any machine. Dependencies are pinned by `go.mod` and

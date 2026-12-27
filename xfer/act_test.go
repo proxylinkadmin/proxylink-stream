@@ -990,7 +990,7 @@ func TestAnActionHeldTooLongIsNotStarted(t *testing.T) {
 		t.Errorf("a make-folder: %v", r)
 	}
 	// it waited in the service's own queue
-	if r, _ := s.handle(TMkdir, withHeld(time.Now(), makeFolder(rg, 3, "a").Sign(rg.gpriv)), old); r != Busy {
+	if r, _ := s.handle(TMkdir, withHeld(time.Now(), makeFolder(rg, 3, "a").Sign(rg.gpriv)), old, nil); r != Busy {
 		t.Errorf("a make-folder that waited in the queue: %v", r)
 	}
 	if rg.fs.Has(dl+`\a`) || rg.actorEnds.Load() != 0 {

@@ -116,7 +116,10 @@ type Config struct {
 	FPS                        int
 	StartBps, MinBps, MaxBps   int
 	RefreshPeriod, KeyMaxBytes int
-	PacerBurst                 int
+	// StillFPS (still.go): how many times a second a picture that does not change is encoded again by
+	// the software H.264 encoder, once it is sharp. 0 = at every turn of the loop, as always.
+	StillFPS   int
+	PacerBurst int
 
 	// Both are called only after a grant verified, on the session's locked thread.
 	NewSource  func() (FrameSource, error)
@@ -272,6 +275,8 @@ type Stats struct {
 	ScreenOldLists uint64 `json:"screen_old_lists,omitempty"` // lists of an earlier screen that arrived after its hand-over and were dropped
 	// Settling: capture ticks skipped while a new screen size had not yet lasted ResizeSettle.
 	Settling uint64 `json:"settling,omitempty"`
+	// StillSkipped: unchanged pictures that were not encoded again (Config.StillFPS).
+	StillSkipped uint64 `json:"still_skipped,omitempty"`
 }
 
 type Agent struct {
@@ -283,6 +288,7 @@ type Agent struct {
 	holds     holders      // the input loops; LetGo is support mode only (support.go)
 	sessions  atomic.Int32 // sessions that hold a capture now (InSession)
 	leaving   atomic.Bool  // Leave was called: no session starts any more
+	dark      atomic.Bool  // LetGo was called (support.go): no picture leaves and no session starts any more
 	now       atomic.Pointer[sess]
 	left      atomic.Pointer[sess] // the last session whose end was said to the server; nil again when the next one has begun
 	mu        sync.Mutex
@@ -654,7 +660,7 @@ func (a *Agent) serve(parent context.Context, cc *pcctl.Conn, first *error) erro
 				case <-time.After(ReleaseWait):
 				}
 			}
-			if current() != nil || a.leaving.Load() {
+			if current() != nil || a.leaving.Load() || a.dark.Load() {
 				refuse("busy")
 				continue
 			}
@@ -861,16 +867,7 @@ func (a *Agent) serve(parent context.Context, cc *pcctl.Conn, first *error) erro
 			}
 		case pcctl.TypeInput:
 			if s := current(); s != nil {
-				s.ic.Received.Add(1)
-				ch := s.inputCh
-				if !fresh {
-					ch = s.lateCh // typed blind during a silence, perhaps: answered, never applied
-				}
-				select {
-				case ch <- p:
-				default:
-					s.ic.Overflow.Add(1) // never block the control reader
-				}
+				s.takeInput(p, fresh)
 			}
 		case pcctl.TypeRelease:
 			if s := current(); s != nil {
@@ -913,15 +910,16 @@ type sess struct {
 	goCh   chan struct{}
 	goOnce sync.Once
 
-	encMu sync.Mutex // the encoder is swapped on a resize while setRate and askKey use it
-	enc   media.Encoder
-	pace  *pacer.Pacer
-	cache *RTXCache
-	ssrc  uint32
-	pt    uint8
-	t0    time.Time
-	keyAt atomic.Int64
-	maxB  int
+	encMu  sync.Mutex // the encoder is swapped on a resize while setRate and askKey use it
+	enc    media.Encoder
+	pace   *pacer.Pacer
+	cache  *RTXCache
+	ssrc   uint32
+	pt     uint8
+	t0     time.Time
+	keyAt  atomic.Int64
+	keyDue atomic.Bool // a key frame was asked for and no picture was encoded since (still.go)
+	maxB   int
 
 	picMu sync.Mutex // the capture loop writes pic, the input loop reads it
 	pic   picSeen
@@ -963,6 +961,7 @@ type sess struct {
 	link       uint64                        // the link the START grant named (a renew must name the same)
 	gs         *grantState
 	inputCh    chan []byte
+	pageLetGo  atomic.Uint64 // the sequence number of the newest release of the page that was queued
 	releaseCh  chan struct{}
 	ic         inputCounters
 	notice     string
@@ -971,13 +970,14 @@ type sess struct {
 	filesDone  chan struct{}  // closed when the files loop ended (nil: none)
 	listSeq    xfer.ListSeq   // the listing sequence, per SESSION
 	filesSpent xfer.SpentIDs  // the transfer ids this session has seen, per SESSION too (xfer/gate.go)
-	resizeCh   chan [2]int    // the capture loop's new picture size, for the input loop (newest wins)
+	resizeCh   chan [4]int    // the capture loop's new picture size and the screen's, for the input loop (newest wins)
 	screenCh   chan screenMsg // the capture loop hands over another screen; it waits for the input loop (screens.go)
 	listCh     chan screenMsg // the PC's list of screens changed, the shown one did not (newest wins)
 	wantOut    atomic.Uint64  // the screen asked of the capture: sequence<<8 | id (0 = the main one)
 	calm       atomic.Bool    // the screens flap: no screen can be asked for until they hold still
 	ownWish    atomic.Uint32  // the sequence number of the session's own last wish (the calm, a change given up), 0: none
 	view0      screens.View   // the capture's view when the session's source opened
+	full       [2]int         // the size of the screen the session's first picture shows, for the input loop (0: the picture's own)
 	target     atomic.Int64   // the server's last target (bit/s), for an encoder made mid-session
 	rates      rateTrack      // under mu: target and encoded kbps per second
 }
@@ -1017,7 +1017,7 @@ func (x *sess) renewToService(n [grant.NonceLen]byte, box [grant.BoxLen]byte, wi
 func newSess(parent context.Context, a *Agent, cc *pcctl.Conn, st pcctl.Start) *sess {
 	ctx, cancel := context.WithCancelCause(parent)
 	x := &sess{a: a, cc: cc, start: st, ctx: ctx, cancel: cancel, done: make(chan struct{}), goCh: make(chan struct{}), released: make(chan struct{}), endSaid: make(chan struct{}), answered: make(chan struct{}), gaveUp: make(chan struct{}),
-		inputCh: make(chan []byte, 256), lateCh: make(chan []byte, 256), releaseCh: make(chan struct{}, 1), resizeCh: make(chan [2]int, 1),
+		inputCh: make(chan []byte, 256), lateCh: make(chan []byte, 256), releaseCh: make(chan struct{}, 1), resizeCh: make(chan [4]int, 1),
 		screenCh: make(chan screenMsg), listCh: make(chan screenMsg, 1),
 		gs: &grantState{rights: grant.View}}
 	x.target.Store(int64(a.cfg.StartBps))
@@ -1169,6 +1169,7 @@ type ready struct {
 	enc     string
 	capture string
 	w, h    int
+	full    [2]int // the size of the screen that picture shows (media.Frame.Full)
 	view    screens.View
 	err     error
 }
@@ -1243,7 +1244,7 @@ func (x *sess) run() (err error) {
 	if cfg.NewInjector != nil {
 		inputBuild = "scancode"
 	}
-	x.view0 = r.view
+	x.view0, x.full = r.view, r.full
 	h := pcctl.Hello{Proto: 3, Codec: string(r.codec), W: r.w, H: r.h, FPS: cfg.FPS, Encoder: r.enc, Capture: r.capture, UDPPort: port, SSRC: x.ssrc,
 		Input: inputBuild, Gen: 1, Notice: x.notice}
 	if r.codec == media.H264 {
@@ -1275,6 +1276,9 @@ func (x *sess) run() (err error) {
 
 	var sendMu sync.Mutex
 	go x.pace.Run(x.ctx.Done(), func(k *rtp.Packet) {
+		if x.a.dark.Load() {
+			return
+		}
 		now := time.Now()
 		cfg.Frames.Line("P", k.Timestamp, k.SequenceNumber, framelog.Us(now), b2i(k.Marker))
 		hd := pcleg.Stamp(k.Header, x.t0, now)
@@ -1314,8 +1318,8 @@ func (x *sess) run() (err error) {
 		x.waiting("the files part's end")
 		select {
 		case <-x.filesDone:
-		case <-time.After(filesEndWait):
-			x.a.logf("session %x: the files part did not end within %s", x.start.Session[:4], filesEndWait)
+		case <-time.After(x.filesEndWait()):
+			x.a.logf("session %x: the files part did not end within %s", x.start.Session[:4], x.filesEndWait())
 		}
 	}
 	return context.Cause(x.ctx)
@@ -1400,6 +1404,7 @@ func (x *sess) askKey(now time.Time) {
 	e := x.enc
 	if e != nil {
 		e.RequestKeyFrame()
+		x.keyDue.Store(true) // after the request: whoever sees this encodes a picture that is a key frame
 	}
 	x.encMu.Unlock()
 	if e != nil {
@@ -1415,6 +1420,7 @@ func (x *sess) forceKey(now time.Time) {
 	e := x.enc
 	if e != nil {
 		e.RequestKeyFrame()
+		x.keyDue.Store(true)
 	}
 	x.encMu.Unlock()
 	if e != nil {
@@ -1507,7 +1513,14 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 	if ss != nil {
 		view = ss.Screen()
 	}
-	rdy <- ready{codec: enc.Codec(), enc: enc.Name(), capture: src.Name(), w: w, h: h, view: view}
+	full := [2]int{w, h}
+	if s, ok := src.(interface{ Full() (int, int) }); ok {
+		full[0], full[1] = s.Full()
+	}
+	if full != [2]int{w, h} {
+		x.a.logf("session %x: the screen is %dx%d, its picture is made smaller: %dx%d", x.start.Session[:4], full[0], full[1], w, h)
+	}
+	rdy <- ready{codec: enc.Codec(), enc: enc.Name(), capture: src.Name(), w: w, h: h, full: full, view: view}
 
 	var pz *packetize.Packetizer
 	select {
@@ -1522,7 +1535,9 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 	var last *media.Frame
 	var encSum, srcSum float64
 	var rs resizes
-	inW, inH := w, h  // the size the input loop has
+	inW, inH := w, h // the size the input loop has
+	inFull := full   // and the screen's
+	st := still{every: stillEvery(cfg.StillFPS)}
 	var settle [2]int // a new size waiting to last ResizeSettle
 	var settleAt time.Time
 	// More than one screen (screens.go): the wish last given to the source, whether the session's
@@ -1539,6 +1554,9 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 		next = next.Add(interval)
 		if time.Since(next) > 5*interval {
 			next = time.Now()
+		}
+		if x.a.dark.Load() {
+			continue // the worker is about to be ended: no picture is taken either
 		}
 		if np, oldest := x.pace.Backlog(time.Now()); oldest > 120*time.Millisecond {
 			cfg.Frames.Line("K", framelog.Us(time.Now()), np, oldest.Milliseconds())
@@ -1576,8 +1594,11 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 			}
 			f = last
 			f.Captured = time.Now()
-		} else if last == nil {
-			x.gotPicture.Store(true)
+		} else {
+			st.owe()
+			if last == nil {
+				x.gotPicture.Store(true)
+			}
 		}
 		if ss != nil {
 			// Another screen in the picture: the input loop takes its rectangle and moves the
@@ -1591,6 +1612,7 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 			view, listSaid = nv, true
 			if remake {
 				inW, inH = f.W, f.H
+				inFull[0], inFull[1] = f.Full()
 				w, h = 0, 0 // an encoder is owed for this screen, whatever its size
 			}
 			if w == 0 {
@@ -1610,16 +1632,17 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 					return
 				}
 				enc, w, h = ne, f.W, f.H
+				st.owe()
 			}
 		}
-		if f.W != inW || f.H != inH {
+		if fw, fh := f.Full(); f.W != inW || f.H != inH || inFull != [2]int{fw, fh} {
 			// A size the input loop does not have: it hears it now, before anything else.
 			if n := rs.add(time.Now()); n > MaxResizesPerMinute {
 				x.cancel(errTooManyResizes) // the person's doing: not a fault of this PC
 				return
 			}
-			x.tellInput(f.W, f.H)
-			inW, inH = f.W, f.H
+			x.tellInput(f.W, f.H, fw, fh)
+			inW, inH, inFull = f.W, f.H, [2]int{fw, fh}
 		}
 		if f.W != w || f.H != h {
 			// The screen changed resolution: once the new size has lasted ResizeSettle, the
@@ -1643,10 +1666,16 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 				return
 			}
 			enc, w, h = ne, f.W, f.H
+			st.owe()
 		}
 		settle = [2]int{}
 		last = f
 		t1 := time.Now()
+		if st.every > 0 && enc.Name() == softwareH264 && !x.keyDue.Load() && st.skip(t1) {
+			x.count(func(s *Stats) { s.StillSkipped++ })
+			continue
+		}
+		x.keyDue.Store(false)
 		x.enter("encoder Encode", enc)
 		ef, err := enc.Encode(f)
 		x.leave()
@@ -1660,8 +1689,10 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 		t2 := time.Now()
 		if ef == nil {
 			x.count(func(s *Stats) { s.EncoderNil++ })
+			st.owe()
 			continue
 		}
+		st.sent(t1)
 		pk := pz.Packets(ef)
 		for _, p := range pk {
 			p.SSRC, p.PayloadType = x.ssrc, x.pt

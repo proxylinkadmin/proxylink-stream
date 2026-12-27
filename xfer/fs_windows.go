@@ -178,7 +178,7 @@ func asDir(h windows.Handle) (*winDir, error) {
 // ever following a name-surrogate reparse point (a junction, a symbolic
 // link, or any other kind that names another object).
 //
-//   - The ROOT: a drive letter only when QueryDosDevice says it is a local
+//   - The ROOT: a drive letter only when Windows says it is a local
 //     volume, a volume GUID only when GetDriveType says it is not remote. A
 //     UNC path, a mapped drive, a SUBST or an unknown device is opened only
 //     where it IS the user's own Folder Redirection: the path is one of this
@@ -294,24 +294,22 @@ func openByPath(path string) (windows.Handle, error) {
 	}
 	h, err := windows.CreateFile(p, windows.GENERIC_READ,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if errors.Is(err, windows.ERROR_NOT_READY) {
+		return 0, ErrNoMedium // only here: further in, a drive that stops answering says nothing about a name
+	}
 	if err != nil {
 		return 0, werr(err)
 	}
 	return h, nil
 }
 
-// localRoot: QueryDosDevice for a drive letter (localDevice), GetDriveType
+// localRoot: what a drive letter stands for (deviceOf, localDevice), GetDriveType
 // for a volume GUID; a UNC root never.
 func localRoot(root string, kind int) bool {
 	switch kind {
 	case rootDrive:
-		name, _ := windows.UTF16PtrFromString(root)
-		buf := make([]uint16, 1024)
-		n, err := windows.QueryDosDevice(name, &buf[0], uint32(len(buf)))
-		if err != nil || n == 0 {
-			return false
-		}
-		return localDevice(windows.UTF16ToString(buf[:n]))
+		dev, err := deviceOf(root)
+		return err == nil && localDevice(dev)
 	case rootVolume:
 		p, _ := windows.UTF16PtrFromString(root + `\`)
 		switch windows.GetDriveType(p) {
@@ -647,8 +645,10 @@ func (d *winDir) RemovePart(name string) error {
 	return deleteByHandle(h)
 }
 
-func deleteByHandle(h windows.Handle) error {
-	del := uint32(1)
+func deleteByHandle(h windows.Handle) error { return setDelete(h, 1) }
+
+// setDelete: the file's delete mark, 1 or 0. Marked, it is gone when its last handle closes.
+func setDelete(h windows.Handle, del uint32) error {
 	return werr(windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&del)), 4))
 }
 
@@ -968,6 +968,14 @@ func (w *winPart) ClearHidden() error {
 }
 
 func (w *winPart) Delete() error { return deleteByHandle(w.h) }
+
+// MarkDelete: from now on Windows itself removes the part when this handle closes, so also when this
+// process ends in any way. While the mark is set nobody opens the part again, not even its own streams
+// (the internet mark is written before and looked at after), and it cannot be renamed.
+func (w *winPart) MarkDelete() error { return setDelete(w.h, 1) }
+
+// ClearDelete takes the mark away: right before the rename.
+func (w *winPart) ClearDelete() error { return setDelete(w.h, 0) }
 
 func (w *winPart) ID() uint64 { id, _ := fileID(w.h); return id }
 

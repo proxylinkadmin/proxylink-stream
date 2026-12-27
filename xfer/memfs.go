@@ -62,8 +62,12 @@ type MemFS struct {
 	// swap between the create and the check, which MemFS cannot make).
 	MadeFinalForTest func(string) string
 	// Act: what the renames, the deletes and the drives need (memact.go).
-	Act    MemAct
-	nextID uint64
+	Act MemAct
+	// People (the support program, rules_support.go): whose profile is where, by SID;
+	// nil: MemSID alone, in C:\Users\anna. PeopleErr: the list cannot be read.
+	People    map[string]string
+	PeopleErr error
+	nextID    uint64
 
 	files map[string]*memFile // key: lower(final path)
 	dirs  map[string]string   // lower(final path) -> as created
@@ -101,6 +105,8 @@ type memFile struct {
 	links int
 	// record: what the FOLDER still says of it (Stale); nil: the truth
 	record *memRecord
+	// marked: a handle holds it with the delete mark, so nobody else opens it
+	marked bool
 }
 
 type memRecord struct {
@@ -439,8 +445,8 @@ func (d *memDir) RemovePart(name string) error {
 	if f == nil {
 		return ErrNotFound
 	}
-	if f.reparse {
-		return ErrDenied // never a reparse point
+	if f.reparse || f.marked {
+		return ErrDenied // never a reparse point; a marked one is its own handle's
 	}
 	delete(d.m.files, k)
 	return nil
@@ -586,6 +592,7 @@ type memPart struct {
 	f      *memFile
 	wrote  bool
 	closed bool
+	marked bool // MarkDelete: gone when it is closed
 }
 
 func (h *memPart) live() bool { return h.d.m.files[strings.ToLower(h.f.path)] == h.f }
@@ -638,6 +645,9 @@ func (h *memPart) WriteStream(stream string, data []byte) error {
 	if !h.live() {
 		return ErrNotFound
 	}
+	if h.marked {
+		return ErrDenied
+	}
 	if h.d.vol.FS != "NTFS" && h.d.vol.FS != "ReFS" {
 		return ErrDenied
 	}
@@ -648,7 +658,7 @@ func (h *memPart) WriteStream(stream string, data []byte) error {
 func (h *memPart) HasStream(stream string) bool {
 	h.d.m.mu.Lock()
 	defer h.d.m.mu.Unlock()
-	return h.live() && h.f.streams[stream] != nil
+	return h.live() && !h.marked && h.f.streams[stream] != nil
 }
 
 // Rename: by the handle, into the directory the part was made in; the
@@ -659,6 +669,9 @@ func (h *memPart) Rename(to string, replace bool) error {
 	defer m.mu.Unlock()
 	if !h.live() {
 		return ErrGone
+	}
+	if h.marked {
+		return ErrDenied
 	}
 	tp, link := m.leaf(h.d.path, to, false)
 	kt := strings.ToLower(tp)
@@ -696,12 +709,30 @@ func (h *memPart) Delete() error {
 	return nil
 }
 
+// MarkDelete, ClearDelete: as on Windows (fs_windows.go): while marked no stream is opened and nothing is
+// renamed, and Close removes the part. A test ends a helper by closing its part.
+func (h *memPart) MarkDelete() error  { return h.mark(true) }
+func (h *memPart) ClearDelete() error { return h.mark(false) }
+
+func (h *memPart) mark(on bool) error {
+	h.d.m.mu.Lock()
+	defer h.d.m.mu.Unlock()
+	if !h.live() {
+		return ErrGone
+	}
+	h.marked, h.f.marked = on, on
+	return nil
+}
+
 func (h *memPart) ID() uint64 { return h.f.id }
 
 func (h *memPart) Close() error {
 	m := h.d.m
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !h.closed && h.marked && h.live() {
+		delete(m.files, strings.ToLower(h.f.path))
+	}
 	if !h.closed && m.AVOnClose != "" && strings.Contains(strings.ToLower(h.f.path), strings.ToLower(m.AVOnClose)) && h.live() {
 		delete(m.files, strings.ToLower(h.f.path))
 	}

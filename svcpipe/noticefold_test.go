@@ -50,7 +50,7 @@ func TestANewTechnicianStartsANewNotice(t *testing.T) {
 func TestNewRightsAreANewNotice(t *testing.T) {
 	f := newFx(t)
 	f.start(t, grant.View, "Anna")
-	f.srv.endSession(true) // what a renew with other rights does (TestS4...)
+	f.srv.endSession(true) // what a renew with other rights does
 	f.start(t, grant.View|grant.Input, "Anna")
 	if len(f.plat.notices) != 2 || f.plat.ended != 1 {
 		t.Fatalf("notices %d ended %d", len(f.plat.notices), f.plat.ended)

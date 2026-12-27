@@ -74,10 +74,20 @@ func spawn(tok windows.Token, job windows.Handle, args []string, stdin, stdout w
 // itself is closed at once: the service would else keep one for every helper it ever started.
 func (p *platform) spawnHelper(tok windows.Token, job windows.Handle, args []string, stdin, stdout windows.Handle, env *uint16) error {
 	sp, err := spawn(tok, job, args, stdin, stdout, nil, env, true, p.logf)
-	if err == nil {
+	if err == nil && p.started != nil {
+		p.started(sp.proc, job)
+	} else if err == nil {
 		windows.CloseHandle(sp.proc)
 	}
 	return err
+}
+
+// person: the token the files processes and the clipboard helper get, which takes t's place. On a managed PC it is t.
+func (p *platform) person(t windows.Token) (windows.Token, error) {
+	if p.asPerson == nil {
+		return t, nil
+	}
+	return p.asPerson(t)
 }
 
 // userToken: the console user's OWN token (WTSQueryUserToken; the service
@@ -117,6 +127,10 @@ type platform struct {
 	args   [3]string      // its text (en, el) and mark, for NudgeNotice
 	gen    uint64         // which notice is the current one
 	closed bool           // the current notice ended on the PC (not by us)
+	// The files and the clipboard of a support session only (supportfiles_windows.go), nil on a managed PC. started gets
+	// the process handle spawnHelper would close, and closes it; job is the caller's.
+	asPerson func(windows.Token) (windows.Token, error)
+	started  func(proc, job windows.Handle)
 }
 
 func (p *platform) ShowNotice(en, el, mark string) (string, error) {
@@ -202,6 +216,9 @@ func (p *platform) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) 
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if tok, err = p.person(tok); err != nil {
+		return nil, nil, nil, err
+	}
 	defer tok.Close()
 	toHelper, helperIn, err := pipePair(true)
 	if err != nil {
@@ -244,6 +261,9 @@ func (p *platform) StartFilesHelper() (io.ReadCloser, io.WriteCloser, func(), er
 		return nil, nil, nil, xfer.ErrNoUser
 	}
 	if err != nil {
+		return nil, nil, nil, err
+	}
+	if tok, err = p.person(tok); err != nil {
 		return nil, nil, nil, err
 	}
 	defer tok.Close()
@@ -289,6 +309,9 @@ func (p *platform) StartFilesActor(user string) (io.ReadCloser, io.WriteCloser, 
 		return nil, nil, nil, xfer.ErrNoUser
 	}
 	if err != nil {
+		return nil, nil, nil, err
+	}
+	if tok, err = p.person(tok); err != nil {
 		return nil, nil, nil, err
 	}
 	defer tok.Close()

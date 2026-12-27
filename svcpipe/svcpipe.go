@@ -756,6 +756,9 @@ func (s *Server) helperDo(op byte, payload []byte, budget int) (input.Result, []
 			s.dropHelper(h, fmt.Sprintf("%d bytes over a budget of %d", len(body), budget))
 			return input.ClipFailed, nil
 		}
+		if s.Support != nil && op == TClipGet && r == input.ClipTooLong && len(body) == 0 {
+			return r, nil
+		}
 		if r != input.Applied {
 			return input.ClipFailed, nil
 		}
@@ -813,6 +816,11 @@ func (s *Server) ensureHelper() (*helper, input.Result) {
 		}
 	}()
 	s.mu.Lock()
+	if s.Support != nil && s.Support.clipOver { // EndClipboard came while it started
+		s.mu.Unlock()
+		h.kill()
+		return nil, input.Stopped
+	}
 	s.help = h
 	s.mu.Unlock()
 	return h, input.Applied
@@ -828,6 +836,9 @@ func (s *Server) dropHelper(h *helper, why string) {
 	s.logf("service: clipboard helper ended: %s", why)
 	h.kill()
 }
+
+// ErrClipTooLong: get's word for a text over input.MaxClipUnits. Only the support program's get gives it.
+var ErrClipTooLong = errors.New("svcpipe: the clipboard's text is longer than the limit")
 
 // ServeHelper is the helper process's loop (it runs as the user): one
 // request, one answer, until stdin ends. put and get do the work.
@@ -853,7 +864,9 @@ func ServeHelper(r io.Reader, w io.Writer, put func([]uint16) error, get func() 
 			}
 		case TClipGet:
 			u, err := get()
-			if err != nil {
+			if errors.Is(err, ErrClipTooLong) {
+				res = input.ClipTooLong
+			} else if err != nil {
 				res = input.ClipFailed
 			} else {
 				body = unitsBytes(u)

@@ -217,12 +217,17 @@ func cleanAbs(p string) (string, error) {
 	return joinWinPath(root, comps), nil
 }
 
-// localDevice: what QueryDosDevice says a drive letter is. Only a local
-// volume's device passes; a mapped drive (LanmanRedirector, Mup, a WebDAV
+// localDevice: target is what a drive letter stands for (deviceOf). Only a local
+// volume's device or an optical drive's passes (what lies on a disc is read like any other
+// disk; nothing can be written there, and our rules allow changes in the known folders only);
+// a mapped drive (LanmanRedirector, Mup, a WebDAV
 // or third-party redirector), a SUBST to anything and every device we do
 // not know are not local (refused unless they are the user's own Folder
 // Redirection, which the walk opens as before).
 func localDevice(target string) bool {
+	if n, ok := strings.CutPrefix(target, `\Device\CdRom`); ok {
+		return n != "" && strings.Trim(n, "0123456789") == ""
+	}
 	return strings.HasPrefix(target, `\Device\HarddiskVolume`) || strings.HasPrefix(target, `\Device\HarddiskDmVolumes\`)
 }
 

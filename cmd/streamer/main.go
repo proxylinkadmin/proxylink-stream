@@ -3,12 +3,12 @@
 
 // streamer is the PC side of ProxyLink's screen stream (shape B: the PC dials out).
 //
-// Two builds from this one source:
+// Three builds from this one source; the third, -tags "support input", is in support.go:
 //
 //	GOOS=windows go build -tags input ./cmd/streamer   input: mouse, keyboard, Ctrl+Alt+Del, clipboard
 //	GOOS=windows go build ./cmd/streamer               view only: no input code in the binary
 //
-// In both, the being-viewed notice and the service pipe exist.
+// In these two, the being-viewed notice and the service pipe exist.
 //
 //	streamer install -server 10.100.0.1:P -device ID -grant-pub HEX -token-file F [-opt k=v ...]
 //	                 (as an administrator: writes the store, copies the exe to
@@ -505,6 +505,13 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 		capt = "auto"
 	}
 	fps := n("fps", 30)
+	// For a PC that encodes in software and is slow at it. Both are off unless the option is there.
+	//	max_kpx=N    a screen with more than N thousand pixels is shown smaller (screen.Open, media.FitPixels)
+	//	still_fps=N  a picture that does not change is encoded N times a second once it is sharp (streamer/still.go)
+	maxKpx, stillFPS := max(0, n("max_kpx", 0)), max(0, n("still_fps", 0))
+	if maxKpx > 0 || stillFPS > 0 {
+		lg.Printf("slow PC options: max_kpx=%d still_fps=%d", maxKpx, stillFPS)
+	}
 	mfo := mfh264.Options{SoftwareOnly: o["h264"] != "mf", BufferMs: n("h264_buffer_ms", 0), MinQP: uint32(n("h264_min_qp", 0)),
 		MaxQP: uint32(n("h264_max_qp", 0)), RateMode: o["h264_rate_mode"], KeyAtKbps: n("h264_key_kbps", 0),
 		OwnRC: o["h264_own_rc"] == "1", RCRiskPct: n("h264_rc_risk", 0), RCStartPct: n("h264_rc_start", 0), CutCapMs: n("h264_cap_ms", 0), CutMAD: float64(n("h264_cut_mad", 0)),
@@ -568,7 +575,7 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 	}
 	acfg := streamer.Config{
 		FPS: fps, StartBps: n("start", 1500) * 1000, MinBps: n("min", 150) * 1000, MaxBps: n("max", 4000) * 1000,
-		RefreshPeriod: n("refresh", 60), KeyMaxBytes: n("keymax", 30000), PacerBurst: n("burst", 3),
+		RefreshPeriod: n("refresh", 60), KeyMaxBytes: n("keymax", 30000), PacerBurst: n("burst", 3), StillFPS: stillFPS,
 		Logf: lg.Printf, Dial: dial, Frames: frameLog(st, o["frame_log"] == "1", lg),
 		Service: svc, FilesDesktop: capture.FilesDesktopName, // the session's lock state AND the input desktop
 		SourceDoing:  doing.Latest(capture.Doing, openAt.Get),
@@ -580,7 +587,7 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 			// Only here, so only after a grant verified: the display is on while a technician is
 			// connected, and Windows may switch it off again when the session closes the source.
 			openAt.Set("waking the display")
-			s, err := screen.Open(capt, 0, func() func() { return awake.Hold(openLogf, lg.Printf, nudge) })
+			s, err := screen.Open(capt, 0, maxKpx*1000, func() func() { return awake.Hold(openLogf, lg.Printf, nudge) })
 			if err != nil {
 				return nil, err
 			}

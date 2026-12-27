@@ -73,6 +73,15 @@ type Service struct {
 	// nil: an action is helper_failed.
 	StartActor func(user string) (io.ReadCloser, io.WriteCloser, func(), error)
 	Logf       func(string, ...any)
+	// Person, EndWait: the support program only (rules_support.go, ends_support.go).
+	// Person: the SID all files are bound to, for as long as this Service lives; with
+	// no Person or no User nobody gets files. EndWait: the most the end of a session may
+	// take, with all its deleting (0 = 2 s). Ends come one after the other: End waits for a
+	// new window that is still cleaning up after the old one and for an end that runs, and
+	// the end of Serve is one more. So count with three times that, EndsWait, and let
+	// neither the picture nor the keys wait for it.
+	Person  string
+	EndWait time.Duration
 	// actionMax: tests only (0 = ActionRunMax).
 	actionMax time.Duration
 
@@ -108,6 +117,7 @@ type Service struct {
 	// for a slow request and end the helper instead (lockHelper)
 	hsemOnce sync.Once
 	hsem     chan struct{}
+	ends     ends // the support program's deleting ends (ends_support.go)
 
 	Counts struct {
 		Refused, Started, Done, HelperStarts, HelperKilled, Lists, Removed, EndDeleted uint64
@@ -123,6 +133,10 @@ type Service struct {
 }
 
 const (
+	// EndsWait: what the owner of a Service counts with when it ends for good in the support
+	// program: three ends in a row (EndWait), or a rename or a delete that still runs.
+	// Whatever has a limit for the whole support program must have room for it.
+	EndsWait = 6 * time.Second
 	// DefaultSlowWait: an open, a listing, a read or a delete (Service.SlowWait).
 	DefaultSlowWait = 60 * time.Second
 	// FinishRate: the slowest disk the final hash of an upload is allowed for,
@@ -221,10 +235,11 @@ func (s *Service) logf(f string, a ...any) {
 // maxActs renames and deletes unanswered is nothing more read, so a worker that sends
 // them and reads no answers fills its own pipe and not this process.
 func (s *Service) Serve(r io.Reader, w io.Writer) error {
-	defer s.End(false)
+	mine := s.pipeBegins()
+	defer mine.end()
 	var wmu sync.Mutex
 	answer := func(q pipeRequest) error {
-		res, out := s.handle(q.typ, q.p[4:], q.came)
+		res, out := s.handle(q.typ, q.p[4:], q.came, mine)
 		a := append(append(append([]byte{}, q.p[:4]...), byte(res)), out...)
 		wmu.Lock()
 		defer wmu.Unlock()
@@ -251,7 +266,8 @@ func (s *Service) Serve(r io.Reader, w io.Writer) error {
 				case <-done:
 					return
 				}
-				go func() { answer(q); <-acts }() // the up slot lets one run at a time
+				acted := s.acting()
+				go func() { answer(q); acted(); <-acts }() // the up slot lets one run at a time
 				continue
 			}
 			select {
@@ -283,10 +299,12 @@ type pipeRequest struct {
 func (s *Service) current() (SessionView, bool) {
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
+	defer s.holdEnds()()
 	v, ok := s.View()
-	if !ok {
-		return v, false
+	if !ok || s.over() {
+		return SessionView{}, false
 	}
+	s.oldWindow(v.Session)
 	s.mu.Lock()
 	if v.Session != s.session {
 		s.resetLocked(v.Session)
@@ -313,6 +331,14 @@ func (s *Service) resetLocked(sid [16]byte) {
 		s.help = nil
 	}
 	s.slowEnds, s.user = 0, ""
+	s.newWindowLocked()
+}
+
+// servedPipe is one worker's files pipe while Serve answers it. Its end ends the session's files; in the support
+// program, where one Service serves one worker after the other, only of the window it served (ends_support.go).
+type servedPipe struct {
+	s *Service
+	pipeWindow
 }
 
 // End: the session ended (svcpipe's endSession, or the pipe closed). revoke:
@@ -324,7 +350,15 @@ func (s *Service) resetLocked(sid [16]byte) {
 // nothing written is deleted either way. Whatever is left (a helper that
 // died, a pipe that broke) is on the server's clean list until the PC confirms
 // it gone (AuthorityStandIn.CleanFor).
+//
+// The support program has no resume and no clean list: there every end deletes
+// (ends_support.go), whatever revoke says.
 func (s *Service) End(revoke bool) {
+	if supportRules {
+		defer s.holdEnds()()
+		s.endWindow()
+		return
+	}
 	s.mu.Lock()
 	up, kept := s.up, s.kept
 	s.up, s.down, s.kept = nil, nil, nil
@@ -354,6 +388,11 @@ func (s *Service) End(revoke bool) {
 			}
 		}
 	}
+	s.forgetSession()
+}
+
+// forgetSession: nothing of the session is left but the ids it used, and its helper ends.
+func (s *Service) forgetSession() {
 	s.mu.Lock()
 	h := s.help
 	s.help, s.up, s.down, s.starts, s.kept, s.listed = nil, nil, nil, 0, nil, nil
@@ -386,11 +425,16 @@ func (s *Service) refuse(r Result) (Result, []byte) {
 }
 
 // Handle one worker request (exported for the tests).
-func (s *Service) Handle(typ byte, p []byte) (Result, []byte) { return s.handle(typ, p, time.Now()) }
+func (s *Service) Handle(typ byte, p []byte) (Result, []byte) {
+	return s.handle(typ, p, time.Now(), nil)
+}
 
-// handle: came is when the request came off the pipe.
-func (s *Service) handle(typ byte, p []byte, came time.Time) (Result, []byte) {
+// handle: came is when the request came off the pipe. pipe: that one, or nil.
+func (s *Service) handle(typ byte, p []byte, came time.Time, pipe *servedPipe) (Result, []byte) {
 	v, ok := s.current()
+	if ok {
+		pipe.serves(v.Session)
+	}
 	switch typ {
 	case TTransfer: // it looks at the id before the grant (gate.go)
 		return s.transfer(v, ok, typ, p, came)
@@ -401,7 +445,7 @@ func (s *Service) handle(typ byte, p []byte, came time.Time) (Result, []byte) {
 		held := time.Duration(binary.BigEndian.Uint32(p)) * time.Millisecond
 		return s.transfer(v, ok, typ, p[4:], came.Add(-held))
 	}
-	r := NoRight
+	r := noWindow
 	if ok {
 		r = v.usable()
 	}
@@ -411,23 +455,28 @@ func (s *Service) handle(typ byte, p []byte, came time.Time) (Result, []byte) {
 		}
 		return s.refuse(r)
 	}
+	var out []byte
 	switch typ {
 	case TWrite:
-		return s.write(p)
+		r, out = s.write(p)
 	case TCommit:
-		return s.commit(v, p)
+		if r, out = s.commit(v, p); r == HelperFailed {
+			return r, out // the file may have its name: nobody knows
+		}
 	case TRead:
-		return s.read(p)
+		r, out = s.read(p)
 	case TEndDown:
-		return s.endDown(p)
+		r, out = s.endDown(p)
 	case TAbort:
 		return s.abort(p)
 	case TList:
-		return s.list(v, p)
+		r, out = s.list(v, p)
 	case TClean:
 		return s.clean(v, p)
+	default:
+		return s.refuse(BadFrame)
 	}
-	return s.refuse(BadFrame)
+	return s.wordOf(v, r), out
 }
 
 // transfer: registered is false when no session is (v is then empty). came: when
@@ -448,7 +497,7 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 		if t.Device == s.Device && !s.spent.Take(t.Session, t.ID) {
 			return s.refuse(Replayed)
 		}
-		return s.refuse(NoRight)
+		return s.refuse(noWindow)
 	}
 	slot := &s.up
 	if t.Dir == Down {
@@ -475,7 +524,7 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 		return OK
 	}, func() Result {
 		if !isAct(t.Dir) {
-			return OK // ensureHelper looks, when it starts one
+			return s.personNow() // ensureHelper looks, when it starts one
 		}
 		r := s.sameUser()
 		s.mu.Lock()
@@ -505,7 +554,12 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 		// The time it was held is looked at again right before it is handed over:
 		// the helper may have had to be started.
 		res, _ := s.helperDoUpToFor(HMkdir, appendStr(appendStr(appendStr(nil, t.Folder), t.Name), base), 0, s.answerWait(HMkdir),
-			func() Result { return heldTooLong(t.Dir, came) })
+			func() Result {
+				if r := s.windowOf(t); r != OK {
+					return r
+				}
+				return heldTooLong(t.Dir, came)
+			})
 		s.mu.Lock()
 		if s.session != v.Session {
 			s.mu.Unlock()
@@ -514,6 +568,13 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 		s.Counts.Folders++
 		s.mu.Unlock()
 		return res, nil
+	}
+	if t.Dir == Up {
+		s.sweep()
+	}
+	look, opened, r := s.opening(v, t)
+	if r != OK {
+		return s.refuse(s.wordOf(v, r))
 	}
 	var req []byte
 	op := byte(HOpen)
@@ -528,9 +589,10 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 		req = appendStr(appendStr(nil, t.Folder), t.Name)
 		req = binary.BigEndian.AppendUint64(req, t.Size)
 	}
-	res, _ := s.helperDo(op, req, 0)
+	res, _ := s.helperDo(op, req, 0, look)
+	opened(res)
 	if res != OK {
-		return s.refuse(res)
+		return s.refuse(s.wordOf(v, res))
 	}
 	a := &active{t: t, next: t.Offset, resumed: t.Offset > 0}
 	if !a.resumed {
@@ -585,14 +647,18 @@ func (s *Service) write(p []byte) (Result, []byte) {
 	if off != a.next {
 		return s.refuse(BadOrder)
 	}
+	if r := s.personStays(a); r != OK {
+		return s.refuse(r)
+	}
 	if off+uint64(len(data)) > a.t.Size {
 		s.failActive(a, AbortDelete)
 		return s.refuse(TooBig)
 	}
 	req := binary.BigEndian.AppendUint64(nil, off)
-	res, _ := s.helperDo(HWrite, append(req, data...), 0)
+	res, _ := s.helperDo(HWrite, append(req, data...), 0, s.still(a))
 	if res != OK {
 		s.drop(a)
+		s.givenUp(a)
 		return s.refuse(res)
 	}
 	if a.h != nil {
@@ -618,6 +684,9 @@ func (s *Service) commit(v SessionView, p []byte) (Result, []byte) {
 	if a == nil {
 		return s.refuse(NotActive)
 	}
+	if r := s.personStays(a); r != OK {
+		return s.refuse(r)
+	}
 	if c.Size != a.t.Size || a.next != a.t.Size {
 		s.failActive(a, AbortDelete)
 		return s.refuse(SizeChanged)
@@ -631,7 +700,7 @@ func (s *Service) commit(v SessionView, p []byte) (Result, []byte) {
 		}
 	}
 	req := append(append([]byte{}, c.SHA256[:]...), b2b(a.t.Replace))
-	res, _ := s.helperDoFor(HFinish, req, 0, s.finishWait(a.t.Size))
+	res, _ := s.helperDoFor(HFinish, req, 0, s.finishWait(a.t.Size), s.still(a))
 	s.drop(a)
 	if res != OK {
 		if res == Removed {
@@ -641,6 +710,7 @@ func (s *Service) commit(v SessionView, p []byte) (Result, []byte) {
 		}
 		return s.refuse(res)
 	}
+	s.finished(a)
 	s.mu.Lock()
 	s.Counts.Done++
 	s.mu.Unlock()
@@ -667,6 +737,9 @@ func (s *Service) read(p []byte) (Result, []byte) {
 	if off != a.next || n == 0 || n > BlockMsg {
 		return s.refuse(BadOrder)
 	}
+	if r := s.personStays(a); r != OK {
+		return s.refuse(r)
+	}
 	left := a.t.Size - a.next
 	if left == 0 {
 		return s.refuse(TooBig)
@@ -676,7 +749,7 @@ func (s *Service) read(p []byte) (Result, []byte) {
 		want = left
 	}
 	req := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint64(nil, off), uint32(want))
-	res, body := s.helperDo(HRead, req, int(want))
+	res, body := s.helperDo(HRead, req, int(want), s.still(a))
 	if res != OK || uint64(len(body)) != want {
 		if res == OK {
 			s.failActive(a, AbortKeep) // short read: the file changed under us
@@ -726,8 +799,8 @@ func (s *Service) abort(p []byte) (Result, []byte) {
 	if a == nil {
 		return NotActive, nil
 	}
-	if mode == AbortKeep && a.t.Dir == Up && a.next == 0 {
-		mode = AbortDelete // nothing written: nothing to resume
+	if mode == AbortKeep && a.t.Dir == Up && (a.next == 0 || supportRules) {
+		mode = AbortDelete // nothing written: nothing to resume; and in the support program never
 	}
 	s.drop(a)
 	if mode == AbortKeep && a.t.Dir == Up {
@@ -746,6 +819,9 @@ func (s *Service) abort(p []byte) (Result, []byte) {
 func (s *Service) list(v SessionView, p []byte) (Result, []byte) {
 	if CheckListFolder(string(p)) != "" {
 		return s.refuse(Fields)
+	}
+	if r := s.personNow(); r != OK {
+		return s.refuse(r)
 	}
 	s.mu.Lock()
 	s.Counts.Lists++
@@ -776,6 +852,9 @@ const maxListed = 4096
 func listedKey(folder string) string { return strings.ToLower(strings.TrimRight(folder, `\`)) }
 
 func (s *Service) clean(v SessionView, p []byte) (Result, []byte) {
+	if supportRules {
+		return s.refuse(Fields) // there is no part of an earlier session to delete for the ProxyLink server
+	}
 	c, err := ParseClean(s.GrantPub, p)
 	if err != nil {
 		return s.refuse(BadAuth)
@@ -806,7 +885,8 @@ func (s *Service) clean(v SessionView, p []byte) (Result, []byte) {
 // "From here on" is the moment the request is written. Starting the process has no
 // limit of its own (a slow disk, security software), so the clocks are looked at
 // again when it is there, as for a make-folder: too late, and it is ended with
-// nothing written (busy).
+// nothing written (busy). In the support program the window is looked at again too: an
+// action that had not begun when the session ended does not begin (windowOf).
 func (s *Service) act(t Transfer, listed uint32, user string, came time.Time) Result {
 	if s.StartActor == nil {
 		return HelperFailed
@@ -818,6 +898,11 @@ func (s *Service) act(t Transfer, listed uint32, user string, came time.Time) Re
 	late := time.NewTimer(most)
 	defer late.Stop()
 	out, in, end, err := s.StartActor(user)
+	if err != nil {
+		if r := s.windowOf(t); r != OK {
+			return r // nothing was handed over
+		}
+	}
 	switch {
 	case errors.Is(err, ErrNoUser): // nothing was handed over
 		return NoUser
@@ -839,6 +924,9 @@ func (s *Service) act(t Transfer, listed uint32, user string, came time.Time) Re
 	default:
 	}
 	if r := heldTooLong(t.Dir, came); r != OK {
+		return r
+	}
+	if r := s.windowOf(t); r != OK {
 		return r
 	}
 	id := newID()
@@ -865,6 +953,9 @@ func (s *Service) act(t Transfer, listed uint32, user string, came time.Time) Re
 	case <-late.C:
 		s.logf("service: files action ended: no answer in time")
 		return HelperFailed
+	case <-s.lastCall(): // never in a managed PC's program (ends_support.go, Close)
+		s.logf("service: files action ended: the service ends, and there was no answer in time")
+		return HelperFailed // after it was handed over: nobody knows whether it was done
 	}
 }
 
@@ -905,12 +996,12 @@ func newID() uint32 {
 }
 
 // helperDo: one request whose answer body must be EXACTLY budget bytes.
-func (s *Service) helperDo(op byte, payload []byte, budget int) (Result, []byte) {
-	return s.helperDoFor(op, payload, budget, s.answerWait(op))
+func (s *Service) helperDo(op byte, payload []byte, budget int, last ...func() Result) (Result, []byte) {
+	return s.helperDoFor(op, payload, budget, s.answerWait(op), last...)
 }
 
-func (s *Service) helperDoFor(op byte, payload []byte, budget int, wait time.Duration) (Result, []byte) {
-	res, body := s.helperDoUpToFor(op, payload, budget, wait)
+func (s *Service) helperDoFor(op byte, payload []byte, budget int, wait time.Duration, last ...func() Result) (Result, []byte) {
+	res, body := s.helperDoUpToFor(op, payload, budget, wait, last...)
 	if res == OK && len(body) != budget {
 		s.dropHelperNow("an answer of another length than asked")
 		return HelperFailed, nil
@@ -932,6 +1023,9 @@ func (s *Service) helperDoUpTo(op byte, payload []byte, budget int) (Result, []b
 func (s *Service) helperDoUpToFor(op byte, payload []byte, budget int, answer time.Duration, last ...func() Result) (Result, []byte) {
 	s.lockHelper(0)
 	defer s.unlockHelper()
+	if r := s.closed(); r != OK {
+		return r, nil
+	}
 	h, res := s.ensureHelper()
 	if h == nil {
 		return res, nil
@@ -941,6 +1035,12 @@ func (s *Service) helperDoUpToFor(op byte, payload []byte, budget int, answer ti
 			return r, nil
 		}
 	}
+	return s.exchange(h, op, payload, budget, s.wait(), answer)
+}
+
+// exchange: the request and its answer (helperDoUpTo), the helper being ours. read: how
+// long h may take to read it.
+func (s *Service) exchange(h *fhelper, op byte, payload []byte, budget int, read, answer time.Duration) (Result, []byte) {
 	id := newID()
 	req := append(binary.BigEndian.AppendUint32(nil, id), payload...)
 	werr := make(chan error, 1)
@@ -954,7 +1054,7 @@ func (s *Service) helperDoUpToFor(op byte, payload []byte, budget int, answer ti
 	case <-h.dead:
 		s.dropHelper(h, "it ended")
 		return HelperFailed, nil
-	case <-time.After(s.wait()):
+	case <-time.After(read):
 		s.dropHelper(h, "it did not read the request in time")
 		return HelperFailed, nil
 	}
@@ -1002,7 +1102,7 @@ func (s *Service) ensureHelper() (*fhelper, Result) {
 	s.starts++
 	s.Counts.HelperStarts++
 	s.mu.Unlock()
-	out, in, end, err := s.StartHelper()
+	out, in, end, err := s.launch()
 	if err != nil {
 		if errors.Is(err, ErrNoUser) {
 			return nil, NoUser
@@ -1010,6 +1110,15 @@ func (s *Service) ensureHelper() (*fhelper, Result) {
 		s.logf("service: files helper: %v", err)
 		return nil, HelperFailed
 	}
+	h := s.watch(out, in, end)
+	s.mu.Lock()
+	s.help = h
+	s.mu.Unlock()
+	return h, OK
+}
+
+// watch: a helper that was just started, and what it says.
+func (s *Service) watch(out io.ReadCloser, in io.WriteCloser, end func()) *fhelper {
 	h := &fhelper{out: out, in: in, end: end, frames: make(chan pipeFrame), dead: make(chan struct{})}
 	go func() {
 		defer close(h.dead)
@@ -1028,10 +1137,7 @@ func (s *Service) ensureHelper() (*fhelper, Result) {
 			}
 		}
 	}()
-	s.mu.Lock()
-	s.help = h
-	s.mu.Unlock()
-	return h, OK
+	return h
 }
 
 func (s *Service) dropHelper(h *fhelper, why string) {
@@ -1064,6 +1170,9 @@ func (s *Service) dropSlowHelper(h *fhelper) {
 // console now. Another user refuses (session_ended), nobody refuses (no_user).
 // The first answer binds the session.
 func (s *Service) sameUser() Result {
+	if r := s.named(); r != OK {
+		return r
+	}
 	if s.User == nil {
 		return OK
 	}
@@ -1079,7 +1188,7 @@ func (s *Service) sameUser() Result {
 	}
 	s.mu.Lock()
 	if s.user == "" {
-		s.user = u
+		s.user = s.boundTo(u)
 	}
 	other := s.user != u
 	if other {

@@ -22,6 +22,7 @@ import (
 	"github.com/proxylinkadmin/proxylink-stream/media"
 	"github.com/proxylinkadmin/proxylink-stream/pcctl"
 	"github.com/proxylinkadmin/proxylink-stream/plsg"
+	"github.com/proxylinkadmin/proxylink-stream/plss"
 	"github.com/proxylinkadmin/proxylink-stream/screens"
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 	"github.com/proxylinkadmin/proxylink-stream/xfer"
@@ -70,9 +71,13 @@ func TestSupportWorkerTakesTheFixtureRowByRow(t *testing.T) {
 	sid, _ := plsg.ParseSessionID(f.Session)
 	// only the public half of the fixture's key is known: the worker's key is public there too
 	priv := append(make([]byte, 32), unhex(f.PCPublic)...)
+	files := true
 	verify := func(r row) (*Agent, checked, error) {
 		a := &Agent{cfg: supportConfig(func() uint32 { return 1 })}
 		a.cfg.Priv, a.cfg.GrantPub = priv, unhex(f.GrantPublic)
+		if files {
+			a.cfg.Files = noFiles{}
+		}
 		pd := &pending{start: pcctl.Start{Session: sid}, at: time.Now(), box: box, boxP: [32]byte(box.PublicKey().Bytes())}
 		for _, l := range strings.Split(r.Text, "\n") {
 			if v, ok := strings.CutPrefix(l, "nonce="); ok {
@@ -88,7 +93,14 @@ func TestSupportWorkerTakesTheFixtureRowByRow(t *testing.T) {
 	}
 	for _, r := range f.Accepted {
 		a, g, err := verify(r)
-		if err != nil || g.Rights != grant.View|grant.Input || a.link.now() != 0 {
+		named := plss.Granted
+		if strings.Contains(r.Text, "files") {
+			named |= grant.Files
+		}
+		if strings.Contains(r.Text, "clipboard") {
+			named |= plss.Clipboard
+		}
+		if err != nil || g.Rights != named || a.link.now() != 0 {
 			t.Fatalf("%s: %v rights %v link %x", r.Name, err, g.Rights, a.link.now())
 		}
 		if r.After == nil {
@@ -97,6 +109,16 @@ func TestSupportWorkerTakesTheFixtureRowByRow(t *testing.T) {
 			}
 		}
 	}
+	// a worker with no files pipe: a start that names files is refused as a forged one is; a renew that
+	// does is not (renewed ends the window alone)
+	files = false
+	for _, r := range f.Accepted {
+		a, _, err := verify(r)
+		if bad := r.After == nil && strings.Contains(r.Text, "\nrights=screen,input,files"); bad != (err != nil) || bad != (a.link.now() == svcpipe.LinkRefused) {
+			t.Errorf("no files pipe, %s: %v, link %x", r.Name, err, a.link.now())
+		}
+	}
+	files = true
 	rows := append(f.Refused, f.RefusedShapes...)
 	if len(rows) < 11 {
 		t.Fatal("the fixture is empty")
@@ -276,25 +298,29 @@ func TestSupportInputLoopRefusesWithNoNotification(t *testing.T) {
 	<-r.done
 }
 
-// Whatever the caller set: no files, no clipboard proof, no list of screens, and never beside Product.
+// Whatever the caller set: no list of screens, and never beside Product. Files only with the pipe of the
+// service. The clipboard's proof stays: the input loop uses it only in a session whose grant names the clipboard.
 func TestSupportTakesAwayWhatItNeverHas(t *testing.T) {
 	c := supportConfig(func() uint32 { return 1 })
 	c.ClipSeq = func() uint32 { return 7 }
 	c.OnSession = func(bool) error { return errors.New("a store") }
 	c.FilesDesktop = func() string { return "Default" }
-	c.Files = noFiles{}
 	c.NewSource = func() (FrameSource, error) { return &screensSource{}, nil }
 	c.NoticeOptional = true
 	a, err := New(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.cfg.Files != nil || a.cfg.ClipSeq != nil || a.cfg.OnSession != nil || a.cfg.FilesDesktop != nil || a.cfg.NoticeOptional {
+	if a.cfg.Files != nil || a.cfg.ClipSeq == nil || a.cfg.OnSession != nil || a.cfg.FilesDesktop != nil || a.cfg.NoticeOptional {
 		t.Fatal("something of a managed PC is left")
 	}
 	src, _ := a.cfg.NewSource()
 	if _, is := src.(ScreenSource); is {
 		t.Fatal("a support session would list its screens")
+	}
+	c.Files = noFiles{}
+	if a, err := New(c); err != nil || a.cfg.Files == nil || a.cfg.FilesDesktop == nil {
+		t.Fatalf("with a files pipe: %v", err)
 	}
 	c.Product = &Product{Tunnel: 157}
 	if _, err := New(c); err == nil {
@@ -337,5 +363,69 @@ func TestLinkWordIsSaidUntilHeard(t *testing.T) {
 	l.set(svcpipe.LinkUp, false)
 	if w := next(); w != 0 {
 		t.Fatalf("%x", w)
+	}
+}
+
+// asSupport makes a rig's worker that of a support session.
+func asSupport(console func() uint32) func(*Config) {
+	return func(c *Config) {
+		s := supportConfig(console)
+		c.Device, c.Support = s.Device, s.Support
+		if err := c.setSupport(); err != nil {
+			panic(err)
+		}
+	}
+}
+
+func inSession1() uint32 { return 1 }
+
+// Ctrl+C in a support session: the text only with the proof, and nothing is read without it. Never once
+// another Windows session has the console.
+func TestSupportCopyNeedsTheProofAndTheConsole(t *testing.T) {
+	var console atomic.Uint32
+	console.Store(1)
+	r := newProofRig(t, true, asSupport(console.Load))
+	r.key(t, "ControlLeft", true)
+	k := r.key(t, "KeyC", true)
+	if a := r.get(t, k); !noText(a) || r.svc.count() != 0 {
+		t.Fatalf("nothing was copied: %+v, read %d times", a, r.svc.count())
+	}
+	r.clipSeq.Add(1)
+	if a := r.get(t, k); a.Flags != input.ClipChanged || len(a.Units) != 3 || r.svc.count() != 1 {
+		t.Fatalf("copied: %+v, read %d times", a, r.svc.count())
+	}
+	console.Store(2)
+	r.send(t, input.Event{Kind: input.KindClipGet})
+	for i := 0; r.results()[input.SecureDesktop] == 0; i++ {
+		if i > 300 {
+			t.Fatalf("a get after the console moved: %v", r.results())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if r.svc.count() != 1 {
+		t.Fatal("the clipboard was read after the console moved")
+	}
+}
+
+// A window without the clipboard in its grant: the clipboard's number is not even asked for.
+func TestSupportWithoutTheClipboardAsksNothingOfIt(t *testing.T) {
+	r := newLoopRig(t)
+	var asked atomic.Int32
+	r.x.a.cfg.ClipSeq = func() uint32 { asked.Add(1); return 7 }
+	asSupport(inSession1)(&r.x.a.cfg)
+	go r.x.inputLoop(320, 180, r.done)
+	ch, msg := r.seal.Seal(input.Event{Kind: input.KindKey, Flags: input.FlagDown, Scan: scanC})
+	fwd, _, _, _ := r.gate.Check(ch, msg, time.Now())
+	r.x.inputCh <- fwd
+	for i := 0; r.results()[input.Applied] == 0; i++ {
+		if i > 300 {
+			t.Fatal("no answer")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	r.x.cancel(nil)
+	<-r.done
+	if asked.Load() != 0 {
+		t.Fatal("it was asked")
 	}
 }

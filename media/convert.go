@@ -3,7 +3,10 @@
 
 package media
 
-import "sync"
+import (
+	"encoding/binary"
+	"sync"
+)
 
 // Colour conversion, pure Go, integer math.
 //
@@ -59,35 +62,53 @@ func BGRAToI420Par(dst *Frame, src *BGRA, workers int) {
 
 // convertRows converts row pairs [from, to) (a pair is two picture rows).
 func convertRows(dst *Frame, src *BGRA, w, from, to int) {
-	cw := w / 2
 	for p := from; p < to; p++ {
 		y := p * 2
-		s0 := src.Pix[y*src.Stride : y*src.Stride+w*4 : y*src.Stride+w*4]
-		s1 := src.Pix[(y+1)*src.Stride : (y+1)*src.Stride+w*4 : (y+1)*src.Stride+w*4]
-		y0 := dst.Y[y*dst.StrideY : y*dst.StrideY+w : y*dst.StrideY+w]
-		y1 := dst.Y[(y+1)*dst.StrideY : (y+1)*dst.StrideY+w : (y+1)*dst.StrideY+w]
-		u := dst.U[p*dst.StrideC : p*dst.StrideC+cw : p*dst.StrideC+cw]
-		v := dst.V[p*dst.StrideC : p*dst.StrideC+cw : p*dst.StrideC+cw]
-		for c := 0; c < cw; c++ {
-			a := s0[c*8 : c*8+8 : c*8+8]
-			b := s1[c*8 : c*8+8 : c*8+8]
-			b00, g00, r00 := int32(a[0]), int32(a[1]), int32(a[2])
-			b01, g01, r01 := int32(a[4]), int32(a[5]), int32(a[6])
-			b10, g10, r10 := int32(b[0]), int32(b[1]), int32(b[2])
-			b11, g11, r11 := int32(b[4]), int32(b[5]), int32(b[6])
-			yy0 := y0[c*2 : c*2+2 : c*2+2]
-			yy1 := y1[c*2 : c*2+2 : c*2+2]
-			yy0[0] = uint8((66*r00+129*g00+25*b00+128)>>8 + 16)
-			yy0[1] = uint8((66*r01+129*g01+25*b01+128)>>8 + 16)
-			yy1[0] = uint8((66*r10+129*g10+25*b10+128)>>8 + 16)
-			yy1[1] = uint8((66*r11+129*g11+25*b11+128)>>8 + 16)
-			r := (r00 + r01 + r10 + r11 + 2) >> 2
-			g := (g00 + g01 + g10 + g11 + 2) >> 2
-			bl := (b00 + b01 + b10 + b11 + 2) >> 2
-			u[c] = uint8((-38*r-74*g+112*bl+128)>>8 + 128)
-			v[c] = uint8((112*r-94*g-18*bl+128)>>8 + 128)
-		}
+		convertPair(dst, p, w, src.Pix[y*src.Stride:y*src.Stride+w*4], src.Pix[(y+1)*src.Stride:(y+1)*src.Stride+w*4])
 	}
+}
+
+// convertPair converts the two picture rows s0 and s1 (w pixels each, w even) into row pair p of dst.
+//
+// A pixel is read as one number, 0xAARRGGBB, and blue and red are worked on together: they lie 16 bits
+// apart and no sum here reaches the other's bits. The bytes are those of the formulas at the top.
+func convertPair(dst *Frame, p, w int, s0, s1 []byte) {
+	cw := w / 2
+	y := p * 2
+	y0 := dst.Y[y*dst.StrideY : y*dst.StrideY+w : y*dst.StrideY+w]
+	y1 := dst.Y[(y+1)*dst.StrideY : (y+1)*dst.StrideY+w : (y+1)*dst.StrideY+w]
+	u := dst.U[p*dst.StrideC : p*dst.StrideC+cw : p*dst.StrideC+cw]
+	v := dst.V[p*dst.StrideC : p*dst.StrideC+cw : p*dst.StrideC+cw]
+	for c := 0; c < cw; c++ {
+		a := s0[c*8 : c*8+8 : c*8+8]
+		b := s1[c*8 : c*8+8 : c*8+8]
+		p00, p01 := binary.LittleEndian.Uint32(a), binary.LittleEndian.Uint32(a[4:])
+		p10, p11 := binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint32(b[4:])
+		rb00, g00 := p00&maskRB, p00>>8&255
+		rb01, g01 := p01&maskRB, p01>>8&255
+		rb10, g10 := p10&maskRB, p10>>8&255
+		rb11, g11 := p11&maskRB, p11>>8&255
+		yy0 := y0[c*2 : c*2+2 : c*2+2]
+		yy1 := y1[c*2 : c*2+2 : c*2+2]
+		yy0[0] = luma(rb00, g00)
+		yy0[1] = luma(rb01, g01)
+		yy1[0] = luma(rb10, g10)
+		yy1[1] = luma(rb11, g11)
+		rb := rb00 + rb01 + rb10 + rb11 + 0x20002
+		r := int32(rb >> 18)
+		bl := int32(rb >> 2 & 255)
+		g := int32((g00 + g01 + g10 + g11 + 2) >> 2)
+		u[c] = uint8((-38*r-74*g+112*bl+128)>>8 + 128)
+		v[c] = uint8((112*r-94*g-18*bl+128)>>8 + 128)
+	}
+}
+
+const maskRB = 0x00ff00ff
+
+// luma: rb holds blue in its low half and red in its high half. The product holds 25 B + 66 R in the
+// bits 16 to 31 (at most 23205) and nothing carries into them from below (66 B is at most 16830).
+func luma(rb, g uint32) uint8 {
+	return uint8((uint32(uint64(rb)*(25<<16|66)>>16)&0xffff+129*g+128)>>8 + 16)
 }
 
 // NV12Size is the number of bytes of an NV12 picture of f's size with no row

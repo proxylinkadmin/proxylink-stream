@@ -184,6 +184,7 @@ func TestHostileHelperNamedCases(t *testing.T) {
 		{"an honest answer (get)", true, hAnswer, ok},
 		{"an honest answer (put, no body)", false, hAnswer, []byte{0, byte(input.Applied)}},
 		{"its own refusal", true, hAnswer, []byte{0, byte(input.ClipFailed)}},
+		{"too long, a word a managed service does not pass on", true, hAnswer, []byte{0, byte(input.ClipTooLong)}},
 		{"L5a an unasked answer frame", true, hRaw, append([]byte{TAnswer, 0, 0, 0, 7, 0, 0, 0, 1, byte(input.Applied)}, 0, 'x')},
 		{"L5b an answer for a guessed id", true, hWrongID, ok},
 		{"L5c a length of 2^31", true, hRaw, big},

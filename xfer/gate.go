@@ -57,7 +57,7 @@ func sameAnswer(t Transfer, device string, link uint64, session [16]byte) Result
 	} else if err != nil || !pcActsOn(t.Dir) {
 		return Fields
 	}
-	return OK
+	return refusedHere(t)
 }
 
 // deliver: the gate's answer to one delivery of a verified transfer; ok: go

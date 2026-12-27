@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/proxylinkadmin/proxylink-stream/streamer"
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 	"github.com/proxylinkadmin/proxylink-stream/winsvc"
+	"github.com/proxylinkadmin/proxylink-stream/xfer"
 )
 
 // Host is Windows, or a test. The order Run calls it in is part of the contract: ReadConfig,
@@ -34,8 +36,22 @@ type Host interface {
 	// Platform: the notice and Ctrl+Alt+Del for one worker. personEnd: End session was pressed.
 	// noticeLost: the notice is gone while the technician's window is open, and stays gone.
 	Platform(session uint32, lang string, personEnd, noticeLost func(), logf func(string, ...any)) svcpipe.Platform
-	// StartWorker starts the worker in that session and serves its pipe with srv until it is gone.
-	StartWorker(session uint32, srv *svcpipe.Server, logf func(string, ...any)) (Worker, error)
+	// Files: Windows' side of files for the person signed in at that session. Asked for once, and only
+	// when the config says files.
+	Files(session uint32, logf func(string, ...any)) (Files, error)
+	// Clipboard: this session may have the clipboard, for the person signed in at that Windows session now.
+	// Asked for once, before the first worker, and only when the config says clipboard. An error: Windows
+	// did not say who that is, and there is no clipboard; everything else works.
+	Clipboard(session uint32, logf func(string, ...any)) error
+	// SessionLock: "" when Windows says that this Windows session is unlocked; else a word for the log: it is
+	// locked, or Windows did not say.
+	SessionLock(session uint32) string
+	// StartWorker starts the worker in that session and serves its pipe with srv until it is gone. files:
+	// it gets a second pipe, served with files. nil: it gets none.
+	StartWorker(session uint32, srv *svcpipe.Server, files *xfer.Service, logf func(string, ...any)) (Worker, error)
+	// Gone waits until every worker, notice and clipboard helper that was started is gone, never longer than most.
+	// false: one was still there.
+	Gone(most time.Duration) bool
 }
 
 // Parent is the process that started us, through ONE handle that is kept.
@@ -46,8 +62,8 @@ type Parent interface {
 	Close()
 }
 
-// Worker is one running worker. Kill ends it by force and does not wait; service.endWorker is the one
-// caller. Done gives its exit code once.
+// Worker is one running worker. Kill ends it by force and does not wait; endWorker and close are the
+// callers, and close waits (Host.Gone). Done gives its exit code once.
 type Worker interface {
 	Done() <-chan uint32
 	Kill()
@@ -72,7 +88,9 @@ const (
 	// worker itself asks for the console around each (streamer.Support). With it the window is over
 	// within the 500 ms the contract gives.
 	leaveWait = 400 * time.Millisecond
-	giveUp    = 3 // workers in a row that ended soon after their start, or could not be started
+	// answerWait: how long the worker then has to pass on the answer of a rename or a delete.
+	answerWait = 200 * time.Millisecond
+	giveUp     = 3 // workers in a row that ended soon after their start, or could not be started
 )
 
 // Run is the whole life of the service. stop: the service manager asked. moved: Windows said that the
@@ -109,7 +127,10 @@ type service struct {
 	link    byte // its link word
 	ready   bool // the first ready was said, by whichever worker
 	refused string
-	lost    int // the worker (its gen) whose notice is gone for good; 0 = none
+	lock    string // what SessionLock said last
+	lost    int    // the worker (its gen) whose notice is gone for good; 0 = none
+
+	files *files // nil: the config says no files
 
 	w       Worker
 	srv     *svcpipe.Server // of w
@@ -157,6 +178,16 @@ func begin(h Host) (*service, error) {
 	if err := productHere(h); err != nil {
 		return s, err
 	}
+	if cfg.Files {
+		if s.files, err = newFiles(h, cfg, s.logf); err != nil {
+			return s, err
+		}
+	}
+	if cfg.Clipboard {
+		if err := h.Clipboard(cfg.Session, s.logf); err != nil {
+			s.logf("support: no clipboard in this session: Windows did not say who is signed in: %v", err)
+		}
+	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return s, err
@@ -183,30 +214,75 @@ func productHere(h Host) error {
 	return nil
 }
 
+// close is the end of the service, in this order: the clipboard ends, because a copy that hangs would hold up
+// the worker's word that it let go; the files gate shuts, so nothing new begins, and at the
+// same moment the worker is asked to let go; it stops the picture and all input with that. The deleting end
+// of the files runs meanwhile, and a rename or a delete that was under way gets the time to finish. Neither
+// the picture nor the keys wait for it: a worker that does not answer is ended at once, and one that does
+// lives on without them, only to carry the answer of that rename or delete to our server. Last, every process
+// that runs from our folder is waited for: the tool deletes the folder when the service has ended.
 func (s *service) close() {
 	if s.w != nil {
-		s.endWorker()
+		s.srv.EndClipboard()
 	}
+	var files <-chan bool
+	if s.files != nil {
+		files = s.files.end()
+	}
+	acted := false
+	if s.w != nil {
+		if s.letGo() && files != nil {
+			if acted, files = <-files, nil; acted {
+				time.Sleep(answerWait)
+			}
+		}
+		s.w.Kill()
+		s.w = nil
+	}
+	if files != nil {
+		<-files
+	}
+	s.gone()
 	s.parent.Close()
 	clear(s.key)
 }
 
-// endWorker ends the worker by force. First it lets go of what the technician holds down: Windows would
-// keep that key or button down for the person at the PC. While another Windows session has the console it
-// is not asked: nothing at all is sent to Windows then. It only says to our server that the window ended.
+// gone: all of them side by side, within one goneWait.
+func (s *service) gone() {
+	ours := make(chan bool, 1)
+	go func() { ours <- s.h.Gone(goneWait) }()
+	if s.files != nil {
+		s.files.gone()
+	}
+	if !<-ours {
+		s.logf("support: the worker or the notice was still there after %s", goneWait)
+	}
+}
+
+// endWorker ends the worker by force. Its window's files are ended beside it (files.go).
 func (s *service) endWorker() {
+	s.srv.EndClipboard() // as in close
+	s.letGo()
+	s.w.Kill()
+	s.w = nil
+}
+
+// letGo: the worker lets go of what the technician holds down: Windows would keep that key or button down
+// for the person at the PC. While another Windows session has the console it is not asked: nothing at all is
+// sent to Windows then. It only says to our server that the window ended. true: it said that it let go.
+func (s *service) letGo() bool {
 	if s.h.Console() == s.cfg.Session {
-		if !s.srv.LetGo(letGoWait) {
-			s.logf("support: the worker did not say within %s that it let go of the keys: ended all the same", letGoWait)
+		if s.srv.LetGo(letGoWait) {
+			return true
 		}
+		s.logf("support: the worker did not say within %s that it let go of the keys: ended all the same", letGoWait)
 	} else if s.srv.Leave() {
 		select {
 		case <-s.w.Done():
 		case <-time.After(leaveWait):
 		}
 	}
-	s.w.Kill()
-	s.w = nil
+	return false
 }
 
 func (s *service) left() time.Duration { return s.expiry.Left(s.h.Now()) }
@@ -335,7 +411,7 @@ func (s *service) start(now time.Duration) (why string) {
 	gen := s.newWorker()
 	s.board.Publish(s.pol.Quick(), epoch(now), s.pol.Healthy)
 	srv := s.server(gen)
-	w, err := s.h.StartWorker(s.cfg.Session, srv, s.logf)
+	w, err := s.h.StartWorker(s.cfg.Session, srv, s.files.service(), s.logf)
 	if err != nil {
 		s.failed++
 		if s.failed >= giveUp {
@@ -366,12 +442,13 @@ func (s *service) server(gen int) *svcpipe.Server {
 		s.mu.Unlock()
 		s.wake()
 	}, s.logf)
-	return &svcpipe.Server{
+	srv := &svcpipe.Server{
 		P:        pinned{Platform: p, s: s},
 		GrantPub: append(ed25519.PublicKey(nil), s.cfg.GrantPublic[:]...),
 		Device:   streamer.SupportDeviceID(s.cfg.Support),
 		Logf:     s.logf,
 		Support: &svcpipe.Support{ID: s.cfg.Support, KeySHA: plsg.KeySHA(s.key.Public().(ed25519.PublicKey)), Identity: id,
+			Files: s.cfg.Files, Clipboard: s.cfg.Clipboard, Unlocked: s.unlocked,
 			Link:    func(word byte) { s.said(gen, word) },
 			Refused: func(why string) { s.refuse(why) }},
 		Health: func() (int, int, int) {
@@ -381,6 +458,30 @@ func (s *service) server(gen int) *svcpipe.Server {
 		},
 		Proved: s.board.Proved,
 	}
+	if s.files != nil {
+		s.files.serves(srv)
+	}
+	return srv
+}
+
+// unlocked: may the clipboard be used as far as Windows knows: the pinned session has the console and is
+// unlocked. The console is asked for here as well, because a helper that runs already is not started again
+// (pinned). The log has each change of the lock once; the service's loop says that the console moved.
+func (s *service) unlocked() bool {
+	if s.h.Console() != s.cfg.Session {
+		return false
+	}
+	word := s.h.SessionLock(s.cfg.Session)
+	s.mu.Lock()
+	changed := word != s.lock
+	s.lock = word
+	s.mu.Unlock()
+	if changed && word != "" {
+		s.logf("support: no copy and paste now: the Windows session is not known to be unlocked (%s)", word)
+	} else if changed {
+		s.logf("support: copy and paste again: the Windows session is unlocked")
+	}
+	return word == ""
 }
 
 func (s *service) said(gen int, word byte) {
@@ -403,7 +504,8 @@ func (s *service) refuse(why string) {
 }
 
 // pinned: Ctrl+Alt+Del is input too, and it is the service that sends it. Windows gives it to the
-// console session, whichever that is: so the console is asked for first.
+// console session, whichever that is: so the console is asked for first. And no clipboard helper starts for a
+// person whose screen the technician does not see.
 type pinned struct {
 	svcpipe.Platform
 	s *service
@@ -414,4 +516,11 @@ func (p pinned) CtrlAltDel() error {
 		return errors.New("another Windows session has the console")
 	}
 	return p.Platform.CtrlAltDel()
+}
+
+func (p pinned) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) {
+	if p.s.h.Console() != p.s.cfg.Session {
+		return nil, nil, nil, svcpipe.ErrNoUser
+	}
+	return p.Platform.StartHelper()
 }

@@ -30,6 +30,9 @@ type Source struct {
 	workers int
 	first   *media.BGRA
 	letGo   func()
+	// maxPixels: a screen with more pixels than this is shown smaller (media.FitPixels). 0: never.
+	maxPixels int
+	scale     media.Scaler
 }
 
 // Open starts the capturer and waits up to 3 seconds for a first picture,
@@ -37,11 +40,14 @@ type Source struct {
 //
 // hold is called before the capture is opened, and what it returns once the capture is closed, or when
 // this open fails: a session holds the PC's display on with it (package awake). nil: nothing is held.
-func Open(path string, workers int, hold func() (letGo func())) (*Source, error) {
-	return open(capture.Open, path, workers, hold)
+//
+// maxPixels: a screen with more pixels is handed out as a smaller picture (media.FitPixels), whose
+// frames say the screen's own size too. 0: every screen as it is.
+func Open(path string, workers, maxPixels int, hold func() (letGo func())) (*Source, error) {
+	return open(capture.Open, path, workers, maxPixels, hold)
 }
 
-func open(capt func(string) (capture.Capturer, error), path string, workers int, hold func() func()) (_ *Source, err error) {
+func open(capt func(string) (capture.Capturer, error), path string, workers, maxPixels int, hold func() func()) (_ *Source, err error) {
 	letGo := func() {}
 	if hold != nil {
 		letGo = hold()
@@ -61,7 +67,7 @@ func open(capt func(string) (capture.Capturer, error), path string, workers int,
 			workers = 4
 		}
 	}
-	s := &Source{cap: c, workers: workers, letGo: letGo}
+	s := &Source{cap: c, workers: workers, letGo: letGo, maxPixels: maxPixels}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		pic, err := c.Next(200 * time.Millisecond)
@@ -70,9 +76,9 @@ func open(capt func(string) (capture.Capturer, error), path string, workers int,
 			return nil, fmt.Errorf("screen: first picture: %w", err)
 		}
 		if pic != nil {
-			s.w, s.h = pic.W&^1, pic.H&^1
+			s.w, s.h = media.FitPixels(pic.W, pic.H, s.maxPixels)
 			s.f = media.NewFrame(s.w, s.h)
-			media.BGRAToI420Par(s.f, pic, s.workers)
+			s.convert(pic)
 			s.first = pic
 			return s, nil
 		}
@@ -85,7 +91,10 @@ func open(capt func(string) (capture.Capturer, error), path string, workers int,
 func (s *Source) Name() string { return s.cap.Name() }
 
 // Size: the size of the last picture handed out (it changes when the screen changes resolution).
-func (s *Source) Size() (int, int)     { return s.w, s.h }
+func (s *Source) Size() (int, int) { return s.w, s.h }
+
+// Full: the size of the screen that picture shows: Size, unless it was made smaller.
+func (s *Source) Full() (int, int)     { return s.f.Full() }
 func (s *Source) Stats() capture.Stats { return s.cap.Stats() }
 
 func (s *Source) Close() error {
@@ -123,17 +132,27 @@ func (s *Source) Next(timeout time.Duration) (*media.Frame, error) {
 	if err != nil || pic == nil {
 		return nil, err
 	}
-	if w, h := pic.W&^1, pic.H&^1; w != s.w || h != s.h {
+	if w, h := media.FitPixels(pic.W, pic.H, s.maxPixels); w != s.w || h != s.h {
 		// The screen changed resolution: the session goes on at the new size. The caller sees a
 		// frame of another size and makes its encoder again (streamer, captureLoop).
-		if w < 2 || h < 2 || w > MaxSide || h > MaxSide {
+		if w < 2 || h < 2 || pic.W&^1 > MaxSide || pic.H&^1 > MaxSide {
 			return nil, fmt.Errorf("screen: a picture of %dx%d", pic.W, pic.H)
 		}
 		s.w, s.h = w, h
 		s.f = media.NewFrame(w, h)
 	}
-	media.BGRAToI420Par(s.f, pic, s.workers)
+	s.convert(pic)
 	return s.f, nil
+}
+
+// convert: the capture's picture into s.f, which is of its size or smaller (FitPixels).
+func (s *Source) convert(pic *media.BGRA) {
+	if s.w == pic.W&^1 && s.h == pic.H&^1 {
+		s.f.FullW, s.f.FullH = 0, 0
+		media.BGRAToI420Par(s.f, pic, s.workers)
+		return
+	}
+	s.scale.Convert(s.f, pic, s.workers)
 }
 
 // Screen: the PC's screens and which one the last picture handed out is of

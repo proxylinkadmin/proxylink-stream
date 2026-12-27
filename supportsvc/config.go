@@ -32,6 +32,8 @@ type Config struct {
 	Expires     time.Duration
 	StartToken  [16]byte
 	Lang        string // "el", else English
+	Files       bool   // the person was asked for files too, and our server knows it
+	Clipboard   bool   // the same for copy and paste of text
 }
 
 // ToolID is the process that started us, as the config names it.
@@ -46,7 +48,7 @@ const NoSession = 0xFFFFFFFF
 
 var (
 	configKeys = []string{"v", "support", "ingest", "relay_public", "grant_public", "version", "tool", "windows_session",
-		"expires_in_ms", "start_token", "lang"}
+		"expires_in_ms", "start_token", "lang", "files", "clipboard"}
 	toolKeys = []string{"pid", "image", "created"}
 
 	idRE   = regexp.MustCompile(`\A[1-9][0-9]{0,17}\z`)
@@ -111,7 +113,23 @@ func ParseConfig(raw []byte, version string) (Config, error) {
 	if c.Lang, err = text(m["lang"]); err != nil || !langRE.MatchString(c.Lang) {
 		return c, errors.New("config: lang is not two letters")
 	}
+	if c.Files, err = yesNo(m["files"]); err != nil {
+		return c, errors.New("config: files is not true or false")
+	}
+	if c.Clipboard, err = yesNo(m["clipboard"]); err != nil {
+		return c, errors.New("config: clipboard is not true or false")
+	}
 	return c, nil
+}
+
+func yesNo(raw json.RawMessage) (bool, error) {
+	switch string(raw) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, errors.New("not true or false")
 }
 
 func tool(t map[string]json.RawMessage) (ToolID, error) {

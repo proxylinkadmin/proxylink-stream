@@ -39,10 +39,11 @@ import (
 
 // Version: this build's release, as the product registers it. A release tag vX.Y.Z of this
 // repository carries Version = "X.Y.Z" here, so the plain build command gives the release's bytes.
+// Between such tags it is 0.0.0.
 // It can still be set at build time: -ldflags "-X github.com/proxylinkadmin/proxylink-stream/pcenrol.Version=1.2.3".
 // The install refuses to enrol with a version of another shape (the job matches the line against
 // its own release).
-var Version = "0.1.1"
+var Version = "0.0.0"
 
 var (
 	// VersionRE: StreamInstallPs::VERSION_SHAPE.

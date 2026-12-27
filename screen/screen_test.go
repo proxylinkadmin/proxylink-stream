@@ -83,7 +83,7 @@ func TestWhatIsHeldIsLetGo(t *testing.T) {
 		}
 		return c, nil
 	}
-	s, err := open(opens, "auto", 1, hold)
+	s, err := open(opens, "auto", 1, 0, hold)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,12 +94,39 @@ func TestWhatIsHeldIsLetGo(t *testing.T) {
 		t.Fatal("still held after Close")
 	}
 	c = &pics{err: errors.New("broken")}
-	if _, err := open(opens, "auto", 1, hold); err == nil || held != 0 {
+	if _, err := open(opens, "auto", 1, 0, hold); err == nil || held != 0 {
 		t.Fatalf("held %d after a capture that gave no picture, %v", held, err)
 	}
 	c.closed = true // there is none to close
 	no := func(string) (capture.Capturer, error) { return nil, errors.New("no capture") }
-	if _, err := open(no, "auto", 1, hold); err == nil || held != 0 {
+	if _, err := open(no, "auto", 1, 0, hold); err == nil || held != 0 {
 		t.Fatalf("held %d after a capture that did not open, %v", held, err)
+	}
+}
+
+// A screen over the limit is handed out smaller and says its own size; one that fits is handed out as it is.
+func TestALargeScreenIsShownSmaller(t *testing.T) {
+	c := &pics{q: []*media.BGRA{pic(2736, 1824), pic(2736, 1824), pic(1920, 1080), pic(3840, 2160)}}
+	s, err := open(func(string) (capture.Capturer, error) { return c, nil }, "auto", 2, 2_100_000, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, h := s.Full(); w != 2736 || h != 1824 {
+		t.Fatalf("Full %dx%d before the first picture is taken", w, h)
+	}
+	for i, want := range [][4]int{{1368, 912, 2736, 1824}, {1368, 912, 2736, 1824}, {1920, 1080, 1920, 1080}, {1920, 1080, 3840, 2160}} {
+		f, err := s.Next(time.Millisecond)
+		if err != nil || f == nil {
+			t.Fatal(i, err)
+		}
+		w, h := s.Size()
+		if fw, fh := f.Full(); f.W != want[0] || f.H != want[1] || w != f.W || h != f.H || fw != want[2] || fh != want[3] || len(f.Y) != f.W*f.H {
+			t.Fatalf("picture %d: %dx%d of %dx%d, Size %dx%d, want %v", i, f.W, f.H, fw, fh, w, h, want)
+		}
+	}
+	// back to a screen that fits at the picture size of the large one: the old "smaller" does not stay
+	c.q = []*media.BGRA{pic(1920, 1080)}
+	if f, _ := s.Next(time.Millisecond); f == nil || f.FullW != 0 {
+		t.Fatalf("%+v", f)
 	}
 }

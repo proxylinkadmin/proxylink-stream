@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -38,6 +39,10 @@ var (
 	procGetUserObjectInformationW           = user32.NewProc("GetUserObjectInformationW")
 	procGetSystemMetrics                    = user32.NewProc("GetSystemMetrics")
 	procGetForegroundWindow                 = user32.NewProc("GetForegroundWindow")
+	procGetGUIThreadInfo                    = user32.NewProc("GetGUIThreadInfo")
+	procGetClassNameW                       = user32.NewProc("GetClassNameW")
+	procPostMessageW                        = user32.NewProc("PostMessageW")
+	procSendMessageTimeoutW                 = user32.NewProc("SendMessageTimeoutW")
 	procGetWindowThreadProcessId            = user32.NewProc("GetWindowThreadProcessId")
 	procGetKeyboardLayout                   = user32.NewProc("GetKeyboardLayout")
 	procSetProcessDpiAwarenessContext       = user32.NewProc("SetProcessDpiAwarenessContext")
@@ -77,6 +82,20 @@ const (
 	smCYVirtualScreen = 79
 	smCMonitors       = 80
 
+	wmGetTextLength = 0x000E
+	smtoAbortIfHung = 0x0002
+	errorTimeout    = syscall.Errno(1460)
+
+	// GUITHREADINFO.flags: a menu of that window is open and has the keys.
+	guiInMenu, guiSystemMenu, guiPopupMenu = 0x4, 0x8, 0x10
+
+	wmKeyDown = 0x0100
+	wmKeyUp   = 0x0101
+	wmChar    = 0x0102
+	vkReturn  = 0x0D
+	enterDown = 0x001C0001 // lParam: one press of scan code 1C
+	enterUp   = 0xC01C0001
+
 	uoiName = 2
 	// desktopReadObjects (DESKTOP_READOBJECTS): all a name read needs. Attaching
 	// keeps GENERIC_ALL, the open the capture thread uses, as our tests showed.
@@ -106,13 +125,18 @@ func Prepare() error {
 // thread's desktop is what SendInput writes to). It owns no window and no
 // hook, or SetThreadDesktop fails.
 type winInjector struct {
+	input.Wait
 	calls    chan func()
 	desk     uintptr
 	name     string // the desktop the thread is attached to
 	approved string // the desktop the applier approved; nothing is sent elsewhere
 	dpiOK    bool
-	home     uintptr // the thread's own desktop at the start (not ours to close)
-	closed   bool    // Close ran: every later call does nothing
+	home     uintptr   // the thread's own desktop at the start (not ours to close)
+	closed   bool      // Close ran: every later call does nothing
+	settled  time.Time // the last key's or button's effect has arrived (Text)
+	posted   uintptr   // the field that may still be taking the characters of post; 0: none
+	wantLen  int       // the length of its text once it has them all; < 0: not known
+	postedAt time.Time
 }
 
 // New starts the injector's thread. It attaches to nothing until the applier
@@ -301,17 +325,168 @@ func (w *winInjector) Key(scan uint16, ext, down bool) error {
 	if !down {
 		f |= keyUp
 	}
+	if down && w.posted != 0 && modifier(scan) {
+		if err := w.taken(); err != nil {
+			return err
+		}
+	}
+	w.acts(keySettle)
 	return w.send([]winabi.INPUT{keyInput(scan, f)})
 }
 
 // Text: Unicode units typed as they are, whatever the PC's layout (a phone's
 // keyboard, an IME, "Type text"). Never used for a key that has a code.
 func (w *winInjector) Text(units []uint16) error {
+	if w.lateReader() != 0 {
+		// Characters go to the window past the keys: what was pressed just before must have arrived first
+		// (an Enter between two texts, the click that chose the place).
+		if err := w.Rest(w.settled); err != nil {
+			return err
+		}
+		if h := w.lateReader(); h != 0 {
+			return w.post(h, units)
+		}
+	}
 	in := make([]winabi.INPUT, 0, 2*len(units))
 	for _, u := range units {
 		in = append(in, keyInput(u, keyUnicode), keyInput(u, keyUnicode|keyUp))
 	}
 	return w.send(in)
+}
+
+// lateReaderClass: the text field of Windows 11's Notepad. A Unicode key event does not carry its
+// character: the program asks Windows for it when it handles the event. This field handles events late and
+// gets the LAST character that was sent, for each of them: "The quick" became "The ......", and with a
+// pause of even 100 ms between two characters some were still wrong. A character
+// message carries its character, and this field takes it. Every other program read the events right, so
+// nothing changes for them.
+const lateReaderClass = "RichEditD2DPT"
+
+// How long after a key or a button its effect is taken to have arrived in that field. A click may bring
+// another window to the front, and that window may be slow to take the keyboard.
+const (
+	keySettle    = 150 * time.Millisecond
+	buttonSettle = 500 * time.Millisecond
+)
+
+func (w *winInjector) acts(settle time.Duration) {
+	if t := time.Now().Add(settle); t.After(w.settled) {
+		w.settled = t
+	}
+}
+
+type guiThreadInfo struct {
+	size, flags                                           uint32
+	active, focus, capture, menuOwner, moveSize, caretWnd uintptr
+	caret                                                 [4]int32
+}
+
+// lateReader: the window that has the keyboard, when it is such a field; else 0. Also 0 while a menu is
+// open: the menu has the keys then, and the focus still names the field behind it.
+func (w *winInjector) lateReader() (h uintptr) {
+	w.do(func() {
+		if w.approved != "Default" || w.name != w.approved {
+			return
+		}
+		g := guiThreadInfo{}
+		g.size = uint32(unsafe.Sizeof(g))
+		if r, _, _ := procGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&g))); r == 0 || g.focus == 0 || g.flags&(guiInMenu|guiSystemMenu|guiPopupMenu) != 0 {
+			return // 0: the foreground thread
+		}
+		var class [64]uint16
+		if n, _, _ := procGetClassNameW.Call(g.focus, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class))); n != 0 && windows.UTF16ToString(class[:]) == lateReaderClass {
+			h = g.focus
+		}
+	})
+	return h
+}
+
+// post: the text as character messages to that one window. As with send, a character that was not taken
+// ends it, nothing is sent twice, and nothing is sent when the input desktop is another one by now. It
+// counts two events for a character, as send does.
+func (w *winInjector) post(h uintptr, units []uint16) (err error) {
+	if w.posted != h {
+		w.posted = h
+		w.wantLen, _ = w.textLen(h)
+	}
+	if w.wantLen >= 0 {
+		w.wantLen += len(units)
+	}
+	w.postedAt = time.Now()
+	w.do(func() {
+		m := 2 * len(units)
+		if n, e := w.inputName(); e != nil || n != w.approved {
+			err = &input.InsertError{N: 0, M: m, Changed: true}
+			return
+		}
+		for i, u := range units {
+			if u == '\n' && i > 0 && units[i-1] == '\r' {
+				continue // one line end, not two
+			}
+			var r uintptr
+			if u == '\n' || u == '\r' {
+				// The field takes a new line only from the Enter key, not from its character. Posted too, so
+				// it keeps its place among the characters.
+				if r, _, _ = procPostMessageW.Call(h, wmKeyDown, vkReturn, enterDown); r != 0 {
+					r, _, _ = procPostMessageW.Call(h, wmKeyUp, vkReturn, enterUp)
+				}
+			} else {
+				r, _, _ = procPostMessageW.Call(h, wmChar, uintptr(u), 1)
+			}
+			if r == 0 {
+				err = &input.InsertError{N: 2 * i, M: m}
+				return
+			}
+		}
+	})
+	return err
+}
+
+// modifier: Ctrl, Shift, Alt or the Windows key.
+func modifier(scan uint16) bool {
+	switch scan {
+	case 0x1D, 0x2A, 0x36, 0x38, 0x5B, 0x5C:
+		return true
+	}
+	return false
+}
+
+// takenOver: so long after the text nothing is waited for.
+const takenOver = 40 * time.Second
+
+// taken waits until the field has taken the characters of post. It needs about 15 ms for each and asks for
+// Ctrl only when it comes to the key behind it, when Ctrl is long up again: Ctrl+A right after a text was
+// the letter "a" at its end. Other keys keep their place without a wait. An error: the key is not to be
+// sent, because the technician let go meanwhile (input.Wait) or Windows shows another desktop by now.
+func (w *winInjector) taken() (err error) {
+	if time.Since(w.postedAt) <= takenOver {
+		h := w.posted
+		if err := w.Taken(func() (int, bool) { return w.textLen(h) }, w.wantLen); err != nil {
+			return err // the field may still be at it: the next one waits again
+		}
+		w.do(func() {
+			if n, e := w.inputName(); e != nil || n != w.approved {
+				err = &input.InsertError{N: 0, M: 1, Changed: true}
+			}
+		})
+	}
+	w.posted, w.wantLen = 0, 0
+	return err
+}
+
+// textLen: how long the field's text is; -1 when it does not say, busy when it did not in time. Not a long
+// time: letting go waits behind it (supportsvc gives that 200 ms in all).
+func (w *winInjector) textLen(h uintptr) (n int, busy bool) {
+	n = -1
+	w.do(func() {
+		var l uintptr
+		if r, _, e := procSendMessageTimeoutW.Call(h, wmGetTextLength, 0, 0, smtoAbortIfHung, 100, uintptr(unsafe.Pointer(&l))); r != 0 {
+			n = int(l)
+		} else {
+			busy = e == errorTimeout
+		}
+	})
+	return n, busy
 }
 
 func mouse(flags uint32, data int32, nx, ny int32) winabi.INPUT {
@@ -363,6 +538,7 @@ func (w *winInjector) Button(b byte, down, move bool, nx, ny int32) error {
 	if move {
 		f |= at
 	}
+	w.acts(buttonSettle)
 	return w.send([]winabi.INPUT{mouse(f, data, nx, ny)})
 }
 

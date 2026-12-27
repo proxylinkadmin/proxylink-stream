@@ -26,7 +26,7 @@ func goRun(t *testing.T, env []string, args ...string) string {
 func TestSupportBuildRefusesAManagedPCsVerbs(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "support")
 	goRun(t, nil, "build", "-tags", "support input", "-o", bin, ".")
-	for _, verb := range []string{"install", "uninstall", "service", "options", "run", "status", "files", "files-action", "files-recycle", "files-recycle C:\\a.txt 1", "clipboard", "encoder-probe", "x", "support-service now", "worker"} {
+	for _, verb := range []string{"install", "uninstall", "service", "options", "run", "status", "files here", "files-action now", "clipboard x", "encoder-probe", "x", "support-service now", "worker"} {
 		c := exec.Command(bin, strings.Fields(verb)...)
 		c.Dir = t.TempDir()
 		out, _ := c.CombinedOutput()
@@ -45,10 +45,9 @@ func TestSupportBuildRefusesAManagedPCsVerbs(t *testing.T) {
 }
 
 // What the linker left in the two Windows programs. The support build holds none of a managed PC's
-// install, service, store, update or clipboard code, and nothing that opens, renames or deletes a file for
-// Files. It is NOT free of Files code: the worker's relay is in it (xfer.(*Worker).act, xfer.(*Client).act),
-// switched off, because setSupport sets Files to nil and the support service has no files pipe. The managed build cannot BE a support
-// session: it has no support service, no verb for one and no marker. It is not free of support code: the
+// install, service, store or update code, and nothing that deletes a file for good. It holds Files
+// with rules of its own, which are not in the managed build: they are chosen by the build and by nothing that
+// can be set. The managed build cannot BE a support session: it has no support service, no verb for one and no marker. It is not free of support code: the
 // grant's parser (package plss) and the support branches of the streamer and svcpipe packages are in it
 // and are never entered, because only the support service sets Support.
 func TestWhatEachWindowsBuildHolds(t *testing.T) {
@@ -66,18 +65,29 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 		return goRun(t, nil, "tool", "nm", bin), b
 	}
 	managedOnly := []string{" main.install\n", " main.installProduct\n", " main.uninstall\n", " main.options\n", " main.agent\n", " main.enrol\n",
-		m + "winsvc.Install\n", m + "winsvc.InstallInPlace\n", m + "winsvc.Uninstall\n", m + "winsvc.(*handler).Execute\n", m + "winsvc.(*platform).StartHelper\n",
-		m + "devkey.PrepareRoot\n", m + "devkey.Store.DeviceKey\n", m + "xfer.ServeHelper\n", m + "xfer.(*Service).Serve\n", m + "svcpipe.ServeHelper\n",
-		m + "inject.ClipGet\n", m + "pcenrol.Line\n",
-		// files: a rename, a delete, the shell's Recycle Bin
-		m + "xfer.ServeAction\n", m + "xfer.RecycleCaller\n", m + "xfer.WinFS.Recycle\n", m + "winproc.StartOwn\n", m + "winsvc.(*platform).StartFilesActor\n"}
-	inBoth := []string{m + "xfer.(*Worker).act\n", m + "xfer.(*Client).act\n", // the relay, see above
+		m + "winsvc.Install\n", m + "winsvc.InstallInPlace\n", m + "winsvc.Uninstall\n", m + "winsvc.(*handler).Execute\n",
+		m + "devkey.PrepareRoot\n", m + "devkey.Store.DeviceKey\n", m + "pcenrol.Line\n",
+		m + "inject.ClipPut\n",      // the put without marks (inject/clipmarked_windows.go)
+		m + "xfer.(*actor).erase\n"} // the delete for good
+	inBoth := []string{m + "xfer.(*Worker).act\n", m + "xfer.(*Client).act\n", // the worker's relay
+		// files: the helper and the service, a rename, a delete, the shell's Recycle Bin. The support program
+		// uses them only when config.json AND the grant say so (package supportsvc's tests).
+		m + "xfer.ServeHelper\n", m + "xfer.(*Service).Serve\n",
+		m + "xfer.ServeAction\n", m + "xfer.RecycleCaller\n", m + "xfer.WinFS.Recycle\n", m + "winproc.StartOwn\n", m + "winsvc.(*platform).StartFilesActor\n",
+		// the clipboard: the same, only when config.json AND the grant say so
+		m + "svcpipe.ServeHelper\n", m + "inject.ClipGet\n", m + "winsvc.(*platform).StartHelper\n",
 		m + "plss.Verify\n", m + "svcpipe.(*Server).noticeSupport\n",
 		// No black picture for the screen, managed or support: the display is woken, GDI is asked.
 		// awake.hold is in them only because cmd/streamer gives it to screen.Open; what screen and capture
 		// do with it and with a black picture is tested in those packages.
 		m + "awake.hold\n", m + "inject.Nudge\n", m + "capture.(*paths).notOnlyBlack\n"}
-	supportOnly := []string{" main.supportWorker\n", m + "supportsvc.Run\n", m + "supportsvc.(*handler).Execute\n", m + "winsvc.(*SupportHost).StartWorker\n"}
+	supportOnly := []string{" main.supportWorker\n", m + "supportsvc.Run\n", m + "supportsvc.(*handler).Execute\n", m + "winsvc.(*SupportHost).StartWorker\n",
+		// its own rules for files (xfer/rules_support.go, ends_support.go) and the person's token, never elevated
+		m + "xfer.WinFS.Profiles\n", m + "xfer.(*helperState).foreign\n", m + "xfer.(*Service).endWindow\n", m + "xfer.(*Service).sweep\n",
+		m + "winsvc.(*SupportFiles).StartHelper\n", m + "winsvc.(*SupportFiles).StartActor\n", m + "winsvc.lowered\n", m + "winsvc.(*SupportHost).Gone\n",
+		m + "inject.ClipPutMarked\n", // what is pasted there is not to be kept (inject/clipmarked_windows.go)
+		m + "winsvc.(*SupportHost).Clipboard\n", m + "winsvc.(*supportPlatform).StartHelper\n",
+		m + "xfer.procOpenLink\n"} // a drive letter is asked itself (xfer/letter_support_windows.go)
 	sup, supBytes := symbols("support input")
 	man, manBytes := symbols("input")
 	for _, s := range managedOnly {
@@ -120,9 +130,34 @@ func TestSupportWorkerInSource(t *testing.T) {
 	if tok < 0 || id < tok || ag < id {
 		t.Fatal("the order: token, identity, agent")
 	}
-	for _, no := range []string{"files-in", "defaultStore", "ReadFile", "os.Getenv"} {
+	for _, no := range []string{"defaultStore", "ReadFile", "os.Getenv"} {
 		if strings.Contains(string(b), no) {
 			t.Errorf("support.go names %s", no)
 		}
+	}
+}
+
+// To Windows an open clipboard is its thread's: on another one it cannot be closed, and then nobody on the PC can
+// copy or paste. So the verb keeps its thread, and the loop calls put and get on the goroutine it was called on.
+func TestTheClipboardVerbKeepsItsThread(t *testing.T) {
+	read := func(f, from, to string) string {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, s, ok := strings.Cut(string(b), from)
+		s, _, end := strings.Cut(s, to)
+		if !ok || !end {
+			t.Fatalf("%s has no %q", f, from)
+		}
+		return s
+	}
+	verb := read("support.go", `case "clipboard":`, "\n\tcase ")
+	lock, serve := strings.Index(verb, "\n\t\truntime.LockOSThread()\n"), strings.Index(verb, "svcpipe.ServeHelper(")
+	if lock < 0 || serve < lock || strings.Contains(verb, "UnlockOSThread") {
+		t.Error("the clipboard verb does not lock its thread before ServeHelper")
+	}
+	if loop := read("../../svcpipe/svcpipe.go", "\nfunc ServeHelper(", "\n}\n"); strings.Contains(loop, "go ") {
+		t.Error("ServeHelper starts a goroutine: put and get may be on another thread")
 	}
 }

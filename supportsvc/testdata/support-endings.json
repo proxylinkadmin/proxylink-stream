@@ -1,5 +1,5 @@
 {
-    "about": "Remote Support over our stream, contract 1.5.7: every way the temporary service can stop and every reason the stream did not start. Written by hand in the app repo, copied byte for byte into the PC repo and the support tool repo, tested in all three. After ready ANY exit ends the whole support session. Before ready either the session ends (reason null) or one reason is stored, the session stays pending and there is no second try. No row leads to another picture.",
+    "about": "Remote Support: every way the temporary service can stop and every reason the stream did not start. The server and the support tool read the same table. After ready ANY exit ends the whole support session. Before ready either the session ends (reason null) or one reason is stored, the session stays pending and there is no second try. No row leads to another picture.",
     "exits": [
         {
             "code": 1,

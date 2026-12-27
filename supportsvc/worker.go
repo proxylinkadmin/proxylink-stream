@@ -14,7 +14,9 @@ import (
 
 // WorkerOptions: the encoder options of a support worker, the same as on a managed PC. They are not
 // in config.json: nothing there can change them.
-var WorkerOptions = map[string]string{"h264_own_rc": "1", "h264_rc_start": "50"}
+//
+// max_kpx: a screen of more than 2.1 million pixels is shown as a smaller picture.
+var WorkerOptions = map[string]string{"h264_own_rc": "1", "h264_rc_start": "50", "max_kpx": "2100"}
 
 // TuneWorker makes a worker's config that of a support session: who it is, from the service's pipe,
 // and the rules of package streamer's Support. console: the active console session now.

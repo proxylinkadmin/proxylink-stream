@@ -116,14 +116,25 @@ type Config struct {
 	FPS                        int
 	StartBps, MinBps, MaxBps   int
 	RefreshPeriod, KeyMaxBytes int
-	// StillFPS (still.go): how many times a second a picture that does not change is encoded again by
-	// the software H.264 encoder, once it is sharp. 0 = at every turn of the loop, as always.
+	// Repair: a lost picture (PLI) is repaired without a key frame when the encoder can (keyflight.go). Only
+	// with a server that sends FIR and not PLI for whoever has no picture yet: a new viewer, the recorder.
+	Repair bool
+	// MoveFPS: while the screen changes it is fetched and encoded at most so many times a second; the first
+	// change after a rest does not wait. 0 = no limit, but what the PC can afford with an encoder that asks for
+	// that (move.go); below 0 = never a limit.
+	MoveFPS int
+	// StillFPS (still.go): how many times a second a picture that does not change is sent again with the
+	// software H.264 encoder, once it is as sharp as it gets. 0 = encoded at every turn of the loop, as always.
 	StillFPS   int
 	PacerBurst int
 
 	// Both are called only after a grant verified, on the session's locked thread.
 	NewSource  func() (FrameSource, error)
 	NewEncoder func(codecPref byte, c media.EncoderConfig) (media.Encoder, error)
+	// EncoderUsed hears what came of each session's encoder, for the choice of the next one: that it has given
+	// pictures for encoderProved, a fault while encoding, and the end with what the pictures cost. Nothing is said
+	// when the worker dies in it. On the capture thread or the watchdog's; it returns soon. nil = nobody asks.
+	EncoderUsed func(EncoderUse)
 	// SourceDoing, EncoderDoing: the call the capture thread is in while NewSource or NewEncoder has
 	// not returned yet (package doing); afterwards the object says it itself. Without them a slow open
 	// is ONE call to the watchdog, so a hang once it takes HangAfter. They answer at once. nil = unknown.
@@ -211,6 +222,16 @@ type Config struct {
 	FilesLockGrace time.Duration
 }
 
+// EncoderUse: Config.EncoderUsed.
+type EncoderUse struct {
+	Codec    media.Codec
+	Pictures uint64    // so many it has given
+	Fault    string    // it opened and then failed, hung or gave nothing
+	Proved   bool      // it has given pictures for encoderProved, and goes on
+	Over     bool      // the session is over, or the check
+	Shares   []float64 // with Over: this process's share of all the PC's processors, for each second or more in which the screen changed (afford.shares)
+}
+
 // Counters of the agent since start.
 type Counters struct {
 	Dials, Connected, HandshakeFailed, Starts, GrantRefused, Sessions, ProtocolErrors, Hung, Stuck, RightsChanged, EarlyCloses, HandshakeRefused atomic.Uint64
@@ -235,6 +256,8 @@ type Stats struct {
 	RTXMiss        uint64      `json:"rtx_not_in_cache"`
 	PLIRx          uint64      `json:"pli_received"`
 	PLIActed       uint64      `json:"pli_acted_on"`
+	Repairs        uint64      `json:"repairs_without_key_frame"`
+	PLIAnswered    uint64      `json:"pli_answered_by_one_on_its_way"`
 	TargetBps      int         `json:"target_bps"`
 	RateMsgs       uint64      `json:"rate_messages"`
 	EncodeMsAvg    float64     `json:"encode_ms_avg"`
@@ -275,8 +298,16 @@ type Stats struct {
 	ScreenOldLists uint64 `json:"screen_old_lists,omitempty"` // lists of an earlier screen that arrived after its hand-over and were dropped
 	// Settling: capture ticks skipped while a new screen size had not yet lasted ResizeSettle.
 	Settling uint64 `json:"settling,omitempty"`
-	// StillSkipped: unchanged pictures that were not encoded again (Config.StillFPS).
+	// StillSkipped: turns of the loop at which a settled picture was not sent again. StillSaid: pictures that
+	// said "nothing changed" and were not encoded; they are in Frames too (still.go).
 	StillSkipped uint64 `json:"still_skipped,omitempty"`
+	StillSaid    uint64 `json:"still_said,omitempty"`
+	// CPUMsPicture: what a new picture costs of processor time, measured while the screen changes, and MoveFPS:
+	// the pictures a second the PC can afford with that (move.go).
+	CPUMsPicture float64 `json:"cpu_ms_a_picture,omitempty"`
+	MoveFPS      float64 `json:"move_fps,omitempty"`
+	// Converted: how the screen's pictures became frames, when the source counts it (screen.Source).
+	Converted *media.Converted `json:"converted,omitempty"`
 }
 
 type Agent struct {
@@ -910,15 +941,18 @@ type sess struct {
 	goCh   chan struct{}
 	goOnce sync.Once
 
-	encMu  sync.Mutex // the encoder is swapped on a resize while setRate and askKey use it
-	enc    media.Encoder
-	pace   *pacer.Pacer
-	cache  *RTXCache
-	ssrc   uint32
-	pt     uint8
-	t0     time.Time
-	keyAt  atomic.Int64
-	keyDue atomic.Bool // a key frame was asked for and no picture was encoded since (still.go)
+	encMu sync.Mutex // the encoder is swapped on a resize while setRate and askKey use it
+	enc   media.Encoder
+	pace  *pacer.Pacer
+	cache *RTXCache
+	ssrc  uint32
+	pt    uint8
+	t0    time.Time
+	keyAt atomic.Int64
+	// keyDue: a key frame was asked for and no picture was encoded since (still.go)
+	keyDue atomic.Bool
+	shown  shown     // which picture the viewer surely has
+	flight keyFlight // the key frame on its way (keyflight.go)
 	maxB   int
 
 	picMu sync.Mutex // the capture loop writes pic, the input loop reads it
@@ -934,7 +968,7 @@ type sess struct {
 	lastPic    atomic.Int64
 
 	line   line        // what the server says, and whether input is off for its silence (silence.go)
-	lateCh chan []byte // input that may be from a silence: refused
+	lateCh chan queued // input that may be from a silence: refused
 
 	key           []byte // the input key, opened from the grant (nil: no input right)
 	boxP          [grant.BoxLen]byte
@@ -960,7 +994,7 @@ type sess struct {
 	inDone     atomic.Pointer[chan struct{}] // closed when the input loop has ended; nil: none was started
 	link       uint64                        // the link the START grant named (a renew must name the same)
 	gs         *grantState
-	inputCh    chan []byte
+	inputCh    chan queued
 	pageLetGo  atomic.Uint64 // the sequence number of the newest release of the page that was queued
 	releaseCh  chan struct{}
 	ic         inputCounters
@@ -1017,7 +1051,7 @@ func (x *sess) renewToService(n [grant.NonceLen]byte, box [grant.BoxLen]byte, wi
 func newSess(parent context.Context, a *Agent, cc *pcctl.Conn, st pcctl.Start) *sess {
 	ctx, cancel := context.WithCancelCause(parent)
 	x := &sess{a: a, cc: cc, start: st, ctx: ctx, cancel: cancel, done: make(chan struct{}), goCh: make(chan struct{}), released: make(chan struct{}), endSaid: make(chan struct{}), answered: make(chan struct{}), gaveUp: make(chan struct{}),
-		inputCh: make(chan []byte, 256), lateCh: make(chan []byte, 256), releaseCh: make(chan struct{}, 1), resizeCh: make(chan [4]int, 1),
+		inputCh: make(chan queued, queueAll), lateCh: make(chan queued, 256), releaseCh: make(chan struct{}, 1), resizeCh: make(chan [4]int, 1),
 		screenCh: make(chan screenMsg), listCh: make(chan screenMsg, 1),
 		gs: &grantState{rights: grant.View}}
 	x.target.Store(int64(a.cfg.StartBps))
@@ -1271,6 +1305,9 @@ func (x *sess) run() (err error) {
 	if err != nil {
 		return err
 	}
+	if cfg.Repair {
+		pz.Anchors()
+	}
 	x.setRate(cfg.StartBps)
 	start <- pz
 
@@ -1280,6 +1317,7 @@ func (x *sess) run() (err error) {
 			return
 		}
 		now := time.Now()
+		x.flight.gone(k, now)
 		cfg.Frames.Line("P", k.Timestamp, k.SequenceNumber, framelog.Us(now), b2i(k.Marker))
 		hd := pcleg.Stamp(k.Header, x.t0, now)
 		b, err := (&rtp.Packet{Header: hd, Payload: k.Payload}).Marshal()
@@ -1387,6 +1425,9 @@ func (x *sess) rtcpLoop(uc net.Conn, dec *srtp.Context) {
 				}
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 				x.count(func(s *Stats) { s.PLIRx++ })
+				if _, lost := r.(*rtcp.PictureLossIndication); lost && x.askRepair(now) {
+					continue
+				}
 				x.a.cfg.Frames.Line("L", framelog.Us(now))
 				x.askKey(now)
 			}
@@ -1395,6 +1436,10 @@ func (x *sess) rtcpLoop(uc net.Conn, dec *srtp.Context) {
 }
 
 func (x *sess) askKey(now time.Time) {
+	if x.keyDue.Load() || x.flight.inAir(now) {
+		x.count(func(s *Stats) { s.PLIAnswered++ })
+		return
+	}
 	ms := now.UnixMilli()
 	last := x.keyAt.Load()
 	if ms-last < 500 || !x.keyAt.CompareAndSwap(last, ms) {
@@ -1486,6 +1531,7 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 		rdy <- ready{err: fmt.Errorf("encoder: %w", err)}
 		return
 	}
+	fresh := true // the encoder has given nothing yet: its first picture is a key frame
 	x.encMu.Lock()
 	x.enc = enc
 	x.encMu.Unlock()
@@ -1499,6 +1545,28 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 			x.enter("encoder Close", e)
 			e.Close()
 			x.leave()
+		}
+	}()
+	can := newAfford(cfg.FPS)
+	gave, nothing, fault := uint64(0), 0, ""
+	var since time.Time // this encoder's first picture; zero again once it is proved
+	used := func(over bool) {
+		if cfg.EncoderUsed == nil {
+			return
+		}
+		u := EncoderUse{Codec: enc.Codec(), Pictures: gave, Fault: fault, Proved: !over, Over: over}
+		if over {
+			u.Shares = can.shares
+			if gave == 0 && fault == "" && nothing >= encoderNothing {
+				u.Fault = fmt.Sprintf("it gave nothing for %d pictures", nothing)
+			}
+		}
+		cfg.EncoderUsed(u)
+	}
+	inside := false // in the encoder: a panic in there ends the worker, and that is no end in good order
+	defer func() {
+		if !inside {
+			used(true) // before the encoder's Close, which may hang
 		}
 	}()
 	x.count(func(s *Stats) {
@@ -1537,7 +1605,15 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 	var rs resizes
 	inW, inH := w, h // the size the input loop has
 	inFull := full   // and the screen's
-	st := still{every: stillEvery(cfg.StillFPS)}
+	var mismatches uint64
+	var mismatchSaid time.Time
+	st := still{every: stillEvery(cfg.StillFPS), turn: interval}
+	paced := func() bool { return st.every > 0 && enc.Name() == softwareH264 }
+	var changed time.Time // when the last picture that differed was fetched
+	var moves moveLimit
+	var limitSaid float64 // the limit the log has, and since when
+	var limitAt time.Time
+	var taken bool    // and whether the encoder had it: the source writes every picture into the same frame
 	var settle [2]int // a new size waiting to last ResizeSettle
 	var settleAt time.Time
 	// More than one screen (screens.go): the wish last given to the source, whether the session's
@@ -1547,20 +1623,27 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 	var flaps unasked
 	var calmUntil time.Time
 	for x.ctx.Err() == nil {
-		now := time.Now()
-		if d := next.Sub(now); d > 0 {
-			time.Sleep(d)
+		// A settled picture: nothing is owed at the turn, so the time until it is spent waiting for a change,
+		// which then goes out at once and not at the next turn. Only where Windows wakes us (dxgi): the gdi path
+		// waits by copying the screen again and again.
+		rest := max(0, time.Until(next))
+		calm := rest > 0 && paced() && st.calm() && !x.keyDue.Load() && src.Name() == "dxgi"
+		if !calm {
+			time.Sleep(rest)
+			rest = 0
 		}
 		next = next.Add(interval)
 		if time.Since(next) > 5*interval {
 			next = time.Now()
 		}
 		if x.a.dark.Load() {
+			time.Sleep(rest)
 			continue // the worker is about to be ended: no picture is taken either
 		}
 		if np, oldest := x.pace.Backlog(time.Now()); oldest > 120*time.Millisecond {
 			cfg.Frames.Line("K", framelog.Us(time.Now()), np, oldest.Milliseconds())
 			x.count(func(s *Stats) { s.SkippedBacklog++ })
+			time.Sleep(rest)
 			continue
 		}
 		if ss != nil {
@@ -1570,9 +1653,19 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 			}
 		}
 		t0 := time.Now()
+		limit := moveFPS(cfg.MoveFPS, enc, can)
+		if moves.soon(limit, interval, t0) {
+			continue // the last change is too young
+		}
 		x.enter("capture Next", src)
-		f, err := src.Next(interval / 2)
+		f, err := src.Next(rest + waitFor(enc, interval, time.Since(changed)))
 		x.leave()
+		if calm && f != nil {
+			// it came before its turn: the next turn is a whole one after it, never two in one
+			if n := time.Now().Add(interval); n.Before(next) {
+				next = n
+			}
+		}
 		if err != nil {
 			if x.ctx.Err() == nil { // not an error of a session that is already ending
 				x.pcFault.Store(true)
@@ -1586,6 +1679,17 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 			// input loop's hold waits for one of the new input desktop (pictureOf)
 			x.lastPic.Store(time.Now().UnixNano())
 			x.notePicture(src)
+			if c, ok := src.(interface{ Converted() media.Converted }); ok {
+				n := c.Converted()
+				x.count(func(s *Stats) { s.Converted = &n })
+				if n.Mismatches != mismatches {
+					// the first ten, then one line in ten seconds: the count is in every session line too
+					if mismatches = n.Mismatches; mismatches <= 10 || time.Since(mismatchSaid) >= 10*time.Second {
+						mismatchSaid = time.Now()
+						x.a.logf("session %x: Windows did not say all that changed on the screen; the picture was put right: %+v", x.start.Session[:4], n)
+					}
+				}
+			}
 		}
 		if f == nil {
 			x.count(func(s *Stats) { s.Unchanged++ })
@@ -1593,8 +1697,11 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 				continue
 			}
 			f = last
-			f.Captured = time.Now()
+			f.Captured, f.Same = time.Now(), taken
 		} else {
+			f.Same, taken = false, false
+			changed = t0
+			moves.took(limit, t0)
 			st.owe()
 			if last == nil {
 				x.gotPicture.Store(true)
@@ -1631,7 +1738,7 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 					x.cancel(err)
 					return
 				}
-				enc, w, h = ne, f.W, f.H
+				enc, w, h, fresh = ne, f.W, f.H, true
 				st.owe()
 			}
 		}
@@ -1665,34 +1772,71 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 				x.cancel(err)
 				return
 			}
-			enc, w, h = ne, f.W, f.H
+			enc, w, h, fresh = ne, f.W, f.H, true
 			st.owe()
 		}
 		settle = [2]int{}
 		last = f
 		t1 := time.Now()
-		if st.every > 0 && enc.Name() == softwareH264 && !x.keyDue.Load() && st.skip(t1) {
-			x.count(func(s *Stats) { s.StillSkipped++ })
-			continue
+		var ef *media.EncodedFrame
+		first := false // the first picture of this encoder
+		if paced() && !x.keyDue.Load() {
+			if st.skip(t1) {
+				x.count(func(s *Stats) { s.StillSkipped++ })
+				continue
+			}
+			if u, ok := enc.(unchanger); ok && st.calm() {
+				x.enter("encoder Unchanged", enc)
+				inside = true
+				ef = u.Unchanged(f.Captured)
+				inside = false
+				x.leave()
+			}
 		}
-		x.keyDue.Store(false)
-		x.enter("encoder Encode", enc)
-		ef, err := enc.Encode(f)
-		x.leave()
+		if ef != nil {
+			x.count(func(s *Stats) { s.StillSaid++ })
+		} else {
+			x.flight.making.Store(true) // before keyDue goes: there is no moment in which neither says so
+			if !x.keyDue.Swap(false) && !fresh {
+				x.flight.making.Store(false)
+			}
+			x.enter("encoder Encode", enc)
+			inside = true
+			ef, err = enc.Encode(f)
+			inside = false
+			x.leave()
+			if ef == nil || !ef.Key {
+				x.flight.making.Store(false)
+			}
+			first = fresh && ef != nil
+			fresh = fresh && ef == nil
+		}
 		if err != nil {
 			if x.ctx.Err() == nil { // not an error of a session that is already ending
 				x.pcFault.Store(true)
+				fault = trim(err.Error(), 120)
 			}
 			x.cancel(fmt.Errorf("encoder: %w", err))
 			return
 		}
+		taken = true
 		t2 := time.Now()
+		measured := !f.Same && can.picture(t2)
+		if e, ok := enc.(byCost); ok && e.Paced() && measured {
+			n, ms := can.fps(shareOf(enc)), float64(can.cost.Microseconds())/1000
+			x.count(func(s *Stats) { s.MoveFPS, s.CPUMsPicture = n, ms })
+			if d := n - limitSaid; cfg.MoveFPS == 0 && (d >= 3 || d <= -3) && time.Since(limitAt) >= 10*time.Second {
+				limitSaid, limitAt = n, t2
+				x.a.logf("session %x: a new picture costs %.1f ms of processor time on %d processors: at most %.0f a second while the screen changes", x.start.Session[:4], ms, can.procs, n)
+			}
+		}
 		if ef == nil {
 			x.count(func(s *Stats) { s.EncoderNil++ })
+			nothing++
 			st.owe()
 			continue
 		}
-		st.sent(t1)
+		st.sent(t1, ef.Settled)
 		pk := pz.Packets(ef)
 		for _, p := range pk {
 			p.SSRC, p.PayloadType = x.ssrc, x.pt
@@ -1702,7 +1846,18 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 			np, oldest := x.pace.Backlog(t2)
 			cfg.Frames.Line("F", pk[0].Timestamp, framelog.Us(f.Captured), framelog.Us(t0), framelog.Us(t1), framelog.Us(t2), len(ef.Data), b2i(ef.Key), len(pk), np, oldest.Milliseconds())
 		}
+		if ef.Key {
+			x.flight.pushed(pk)
+			x.flight.making.Store(false)
+		}
 		x.pace.Push(pk, t2)
+		if gave++; first {
+			since = t2
+		}
+		if !since.IsZero() && t2.Sub(since) >= encoderProved {
+			since = time.Time{}
+			used(false)
+		}
 		em := float64(t2.Sub(t1).Microseconds()) / 1000
 		encSum += em
 		srcSum += float64(t1.Sub(t0).Microseconds()) / 1000
@@ -1711,6 +1866,9 @@ func (x *sess) captureLoop(rdy chan<- ready, start <-chan *packetize.Packetizer,
 			nals, slices = media.H264NALs(ef.Data)
 		}
 		x.sent.Add(1)
+		if n, ok := enc.(repairer); ok && cfg.Repair {
+			x.shown.add(n.Number(), t2, ef.Key)
+		}
 		x.count(func(s *Stats) {
 			s.Frames++
 			s.EncodedBytes += uint64(len(ef.Data))

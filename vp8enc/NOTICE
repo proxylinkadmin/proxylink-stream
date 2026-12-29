@@ -10,11 +10,12 @@ at the top of the repository.
 1. libvpx, https://chromium.googlesource.com/webm/libvpx (BSD-3-Clause)
    Copyright (c) 2010, The WebM Project authors. All rights reserved.
 
-   boolenc.go     reset, put, flush: vp8_start_encode, vp8_encode_bool,
-                  vp8_stop_encode
+   boolenc.go     reset, put, putAll, flush: vp8_start_encode,
+                  vp8_encode_bool, vp8_stop_encode
    dct.go         fdct4: vp8_short_fdct4x4_c
-   encoder.go     quantize: vp8_fast_quantize_b, with the rounding (codeMB)
-                  and the inverse steps (init) that it is given
+   encoder.go     quantize: vp8_fast_quantize_b
+   mb.go          the rounding and inverse tables of the quantiser
+   mb_amd64.s     fwdMB and quantMB: the arithmetic of fdct4 and quantize
 
 2. The code in RFC 6386, in its text and in its reference decoder
    (BSD-3-Clause; the code in the text also under the IETF Trust's
@@ -23,14 +24,21 @@ at the top of the repository.
    Copyright (c) 2011 IETF Trust and the persons identified as authors of
    the code. All rights reserved.
 
+   motion.go      putInter: vp8_find_near_mvs and vp8_mv_ref_probs
+                  mvPart: the inverse of read_mvcomponent
+   film.go        between: the six-tap filter for half a pixel
+   mb_amd64.s     tap6: the same filter
    tables.go      the probabilities of modes and vectors
 
 3. golang.org/x/image/vp8, module golang.org/x/image v0.23.0 (BSD-3-Clause)
    Copyright 2009, 2011 The Go Authors. All rights reserved.
 
    dct.go         iwht4, idctAdd, clip8
+   mb_amd64.s     invMB and y2inv: the arithmetic of idctAdd and iwht4
    tables.go      tokenProbUpdateProb, defaultTokenProb, dequantTableDC,
                   dequantTableAC, bands, zigzag, cat3456
+   btables.go     the modes' order and kfBModeProb
+   sharp.go       pred4
    encoder.go     the quantiser steps of each plane (init)
 
 The values of all tables are those published in RFC 6386.

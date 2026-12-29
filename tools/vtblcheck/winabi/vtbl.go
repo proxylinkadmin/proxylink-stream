@@ -41,15 +41,18 @@ const (
 
 	IDXGIOutputDuplication_GetDesc             = 7
 	IDXGIOutputDuplication_AcquireNextFrame    = 8
+	IDXGIOutputDuplication_GetFrameDirtyRects  = 9
+	IDXGIOutputDuplication_GetFrameMoveRects   = 10
 	IDXGIOutputDuplication_MapDesktopSurface   = 12
 	IDXGIOutputDuplication_UnMapDesktopSurface = 13
 	IDXGIOutputDuplication_ReleaseFrame        = 14
 
-	ID3D11Device_CreateTexture2D     = 5
-	ID3D11Texture2D_GetDesc          = 10
-	ID3D11DeviceContext_Map          = 14
-	ID3D11DeviceContext_Unmap        = 15
-	ID3D11DeviceContext_CopyResource = 47
+	ID3D11Device_CreateTexture2D              = 5
+	ID3D11Texture2D_GetDesc                   = 10
+	ID3D11DeviceContext_Map                   = 14
+	ID3D11DeviceContext_Unmap                 = 15
+	ID3D11DeviceContext_CopySubresourceRegion = 46
+	ID3D11DeviceContext_CopyResource          = 47
 
 	IMFAttributes_GetUINT32          = 7
 	IMFAttributes_GetUINT64          = 8

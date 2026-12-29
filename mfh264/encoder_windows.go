@@ -851,6 +851,8 @@ type Encoder struct {
 	rcPlans  []rcFrame // FIFO like captured
 	rcSet    int       // the EncodeQP last set
 	prevCapt time.Time
+	same     unchanged // worker thread: pictures that say "nothing changed"
+	set      settling  // worker thread: is the last picture as fine as it gets
 	mu       sync.Mutex
 	pub      Stats
 	closed   bool
@@ -926,7 +928,7 @@ func (e *Encoder) open(tryHardware bool) error {
 }
 
 func (e *Encoder) adopt(m *mft) {
-	e.m = m
+	e.m, e.same, e.set = m, unchanged{}, settling{}
 	e.captured = e.captured[:0]
 	e.floorFor, e.bpsFor, e.rcPlans = e.floorFor[:0], e.bpsFor[:0], e.rcPlans[:0]
 	e.st.Name = "mf-h264-sw"
@@ -1134,6 +1136,13 @@ func (e *Encoder) encode(f *media.Frame) (*media.EncodedFrame, error) {
 		when = e.captured[0]
 		e.captured = e.captured[1:]
 	}
+	if !e.m.hw {
+		var broken bool
+		if u.data, broken = e.same.fix(u.data); broken {
+			e.wantKey.Store(true)
+		}
+		e.st.UnchangedNot = e.same.why
+	}
 	e.st.FramesOut++
 	e.st.LastQP = u.qp
 	sl := &e.st.Slices
@@ -1191,7 +1200,39 @@ func (e *Encoder) encode(f *media.Frame) (*media.EncodedFrame, error) {
 			e.st.OverKeyMax++
 		}
 	}
-	return &media.EncodedFrame{Codec: media.H264, Data: u.data, Key: u.key, Captured: when}, nil
+	return &media.EncodedFrame{Codec: media.H264, Data: u.data, Key: u.key, Settled: e.set.made(e.rc, u.qp, bps, f.Same && !u.key, f.Captured), Captured: when}, nil
+}
+
+// Unchanged: a picture that says "nothing changed", made without the encoder (unchanged.go). nil: it cannot be
+// said (a key frame is due, a hardware encoder, a stream of another kind): the caller encodes its picture again.
+func (e *Encoder) Unchanged(at time.Time) (f *media.EncodedFrame) {
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return nil
+	}
+	e.do(func() {
+		if e.m == nil || e.m.hw || e.m.async || e.wantKey.Load() || len(e.m.out) > 0 || len(e.captured) > 0 {
+			return
+		}
+		bps := e.curBps
+		if p := e.pendingBitrate.Load(); p > 0 {
+			bps = p
+		}
+		if !e.set.settled(e.rc, bps) {
+			return
+		}
+		if e.set.touchUp(at) {
+			e.st.TouchUps++
+			return
+		}
+		if b := e.same.picture(); b != nil {
+			e.st.Unchanged++
+			f = &media.EncodedFrame{Codec: media.H264, Data: b, Settled: true, Captured: at}
+		}
+	})
+	return f
 }
 
 func (e *Encoder) capBytes(bps int64) int {

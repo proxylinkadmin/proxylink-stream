@@ -67,15 +67,29 @@ have ProxyLink's managed screen service. The PC may be a ProxyLink device or not
 
 - It cannot install itself, has no device key and no store, and does nothing
   when it is started by hand. The tool starts it as a temporary Windows
-  service, tells it once what the session is, and deletes it when the session
-  ends. When the tool is gone, the service ends by itself.
+  service before it installs anything else, tells it once what the session is,
+  and deletes it when the session ends. Until it is told, the service only
+  watches the tool. When the tool is gone, the service ends by itself.
+- When the tool was killed, it first removes everything the tool brought, by
+  names that are compiled in: the setting that allows Ctrl+Alt+Del and
+  WireGuard, both only when the tool's own note in the registry says that the
+  tool made them, the session's tunnel and what Windows keeps of its network and
+  its adapter, the tool's files and its own service entry. It writes nothing
+  else in the registry itself. The service starts with Windows while a session
+  lasts, so that the same happens after a power cut. Its own file
+  cannot go while it runs: it gets another name, and Windows is asked to delete
+  it and the two empty folders at its next start. Opening the tool again deletes
+  them too.
 - It connects only to the ProxyLink server inside the tunnel that the tool
   opened for the session, and shows the screen only for a grant that the
   server signed for this one session.
 - The person who asked for help agrees first, in the tool's window. Files, and
   copy and paste, exist only if that person agreed to them as well AND the
   grant names them. The corner of the screen shows who is connected and a
-  button that ends the session.
+  button that ends the session. While the person moves the mouse, the
+  technician's pointer movements and turns of the wheel are dropped, so that
+  the button is easier to reach. A technician who clicks without a stop still
+  takes the pointer away.
 - Files are read and written as the person signed in, never with elevated
   rights, never in another person's profile. There is no permanent
   delete: a delete asks for the Recycle Bin, and the answer says so if Windows
@@ -87,6 +101,19 @@ have ProxyLink's managed screen service. The PC may be a ProxyLink device or not
 programs holds: no install and no permanent delete in the support build, no
 support service in the build for managed PCs.
 
+## Which video encoder a session gets
+
+The PC chooses by itself when a session starts (`cmd/streamer/choose.go`):
+
+- H.264 where a graphics chip draws the screen;
+- the built-in VP8 encoder where there is none, as on most virtual machines.
+  It sends a scrolling page as movement, treats a film as a film, and makes
+  the text beside it sharp while the film plays;
+- VP8 also where H.264 failed before, or took too much of the processor. The
+  program for managed PCs remembers that for some days in a small file,
+  `encoder.json`, in its own protected folder; uninstalling removes it. The
+  support program remembers it only while it runs.
+
 ## Layout
 
 - `cmd/streamer`: the program (install, uninstall, status, the Windows service,
@@ -97,7 +124,7 @@ support service in the build for managed PCs.
   GDI fallback).
 - `vp8enc`, `mfh264`, `enchost`: video encoders (a VP8 encoder written in Go,
   H.264 through Windows Media Foundation, the hardware encoder in its own
-  restricted child process).
+  restricted child process). `cputime`: the processor time the program uses.
 - `pcctl`, `pcleg`, `pacer`, `packetize`, `media`: the wire protocol and the
   media path to the server.
 - `grant`, `plsg`, `plss`, `devkey`, `pcenrol`, `pcready`, `pcstatus`: keys, grants,
@@ -119,7 +146,7 @@ host), from a clean clone of the release commit. The program for managed PCs:
 ```
 git clone https://github.com/proxylinkadmin/proxylink-stream.git
 cd proxylink-stream
-git checkout v0.1.1
+git checkout v0.1.2
 go version     # go version go1.22.2 linux/amd64
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags input -o streamer-input.exe ./cmd/streamer
 sha256sum streamer-input.exe
@@ -128,12 +155,12 @@ sha256sum streamer-input.exe
 The support build, from its own tag:
 
 ```
-git checkout support-v0.2.0
+git checkout support-v0.2.1
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "support input" -o support-streamer.exe ./cmd/streamer
 sha256sum support-streamer.exe
 ```
 
-No `-ldflags` are needed: the release version (`0.1.1` for tag `v0.1.1`) is
+No `-ldflags` are needed: the release version (`0.1.2` for tag `v0.1.2`) is
 written in `pcenrol/pcenrol.go` in the tagged commit, and that of a support
 build in `supportsvc/version.go`. `-trimpath` keeps local
 paths out of the binary, and nothing in the build records the time of the
@@ -158,7 +185,8 @@ go vet ./...
 go test ./...
 ```
 
-Most tests run on Linux. Tests of Windows-only code are in `*_windows_test.go`
+Most tests run on Linux. The tests of the VP8 encoder compare its pictures with
+what `ffmpeg` decodes, and skip that where `ffmpeg` is not installed. Tests of Windows-only code are in `*_windows_test.go`
 files and run on Windows.
 
 ## Where the source of a release binary is

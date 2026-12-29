@@ -104,6 +104,104 @@ func TestWhatIsHeldIsLetGo(t *testing.T) {
 	}
 }
 
+// A picture is converted in parts only when it is told against the very picture the frame is of. One that was
+// taken from Windows and never came here, another path's or another size's makes it whole.
+func TestPartsOnlyAgainstThePictureInHand(t *testing.T) {
+	mk := func(seq, base uint64, v byte, parts ...media.Rect) *media.BGRA {
+		p := pic(64, 48)
+		for i := range p.Pix {
+			p.Pix[i] = v
+		}
+		p.Seq, p.Base, p.Changed = seq, base, parts
+		return p
+	}
+	corner := media.Rect{X0: 0, Y0: 0, X1: 8, Y1: 8}
+	c := &pics{q: []*media.BGRA{mk(1, 0, 0), mk(2, 1, 255, corner), mk(4, 3, 255, corner), mk(5, 4, 0, corner), mk(6, 0, 0)}}
+	s := &Source{cap: c, workers: 1, w: 64, h: 48, f: media.NewFrame(64, 48)}
+	for i, want := range [][2]byte{{16, 16}, {235, 16}, {235, 235}, {16, 235}, {16, 16}} { // the corner, the rest
+		f, err := s.Next(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := [2]byte{f.Y[0], f.Y[47*64+63]}; got != want {
+			t.Fatalf("picture %d: %v, want %v", i, got, want)
+		}
+	}
+	if n := s.Converted(); n.Parts != 2 || n.Wholes != 3 || n.PartPct < 2 || n.PartPct > 2.2 {
+		t.Fatalf("%+v", n)
+	}
+}
+
+// A rectangle that Windows left out never stays: whenever the whole screen is at hand the rest of the picture is
+// compared with it, the wrong place is put right and counted, and the repaired picture goes out, also when
+// nothing else changed. Where all was right, a second look at a picture at rest is no new picture.
+func TestAChangeThatWasNotNamedIsRepaired(t *testing.T) {
+	const w, h = 320, 200
+	screen := pic(w, h)
+	paint := func(r media.Rect, v byte) {
+		for y := r.Y0; y < r.Y1; y++ {
+			for x := r.X0 * 4; x < r.X1*4; x++ {
+				screen.Pix[y*screen.Stride+x] = v
+			}
+		}
+	}
+	name := uint64(0)
+	take := func(base uint64, entire bool, named ...media.Rect) *media.BGRA {
+		name++
+		p := *screen
+		p.Pix = append([]byte(nil), screen.Pix...)
+		p.Seq, p.Base, p.Changed, p.Entire = name, base, named, entire
+		return &p
+	}
+	for _, workers := range []int{1, 3} {
+		name = 0
+		paint(media.Rect{X1: w, Y1: h}, 20)
+		c := &pics{}
+		s := &Source{cap: c, workers: workers, w: w, h: h, f: media.NewFrame(w, h)}
+		next := func(p *media.BGRA) *media.Frame {
+			c.q = append(c.q, p)
+			f, err := s.Next(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return f
+		}
+		right := func() bool {
+			f := media.NewFrame(w, h)
+			media.BGRAToI420(f, screen)
+			return media.SamePicture(f, s.f)
+		}
+		next(take(0, true))
+		a, b := media.Rect{X0: 10, Y0: 10, X1: 50, Y1: 40}, media.Rect{X0: 201, Y0: 151, X1: 209, Y1: 160}
+		paint(a, 200)
+		if next(take(name, true, a)) == nil || !right() || s.Converted().Mismatches != 0 || s.Converted().Checks != 1 {
+			t.Fatalf("all was named: %+v", s.Converted())
+		}
+		// b is left out, and the picture in hand is only a copy: it cannot be seen yet
+		paint(a, 90)
+		paint(b, 255)
+		if next(take(name, false, a)) == nil || right() {
+			t.Fatal("this test shows nothing")
+		}
+		// the screen rests and is fetched whole: the place is repaired and the picture goes out
+		if next(take(name, true)) == nil || !right() {
+			t.Fatal("a change that was not named stays")
+		}
+		if n := s.Converted(); n.Mismatches != 1 || n.WrongRows != 5 { // rows 150 to 159
+			t.Fatalf("%+v", n)
+		}
+		if next(take(name, true)) != nil || s.Converted().Mismatches != 1 {
+			t.Fatal("the same picture went out again")
+		}
+		// left out while something else changes, with the whole screen at hand: repaired in the same picture
+		paint(a, 7)
+		paint(b, 8)
+		if next(take(name, true, a)) == nil || !right() || s.Converted().Mismatches != 2 {
+			t.Fatalf("%+v", s.Converted())
+		}
+	}
+}
+
 // A screen over the limit is handed out smaller and says its own size; one that fits is handed out as it is.
 func TestALargeScreenIsShownSmaller(t *testing.T) {
 	c := &pics{q: []*media.BGRA{pic(2736, 1824), pic(2736, 1824), pic(1920, 1080), pic(3840, 2160)}}
@@ -128,5 +226,46 @@ func TestALargeScreenIsShownSmaller(t *testing.T) {
 	c.q = []*media.BGRA{pic(1920, 1080)}
 	if f, _ := s.Next(time.Millisecond); f == nil || f.FullW != 0 {
 		t.Fatalf("%+v", f)
+	}
+}
+
+// A smaller picture and a second look at a screen at rest: the same screen is no new picture, a change that Windows
+// did not name is. And a screen of the smaller picture's own size after it is converted whole.
+func TestASmallerPictureAtRestIsNoNews(t *testing.T) {
+	const w, h = 640, 400
+	mk := func(w, h int, seq, base uint64, v byte, entire bool) *media.BGRA {
+		p := pic(w, h)
+		for i := range p.Pix {
+			p.Pix[i] = v
+		}
+		p.Seq, p.Base, p.Entire = seq, base, entire
+		return p
+	}
+	c := &pics{q: []*media.BGRA{mk(w, h, 1, 0, 20, true), mk(w, h, 2, 1, 20, true), mk(w, h, 3, 2, 20, false),
+		mk(w, h, 4, 3, 200, true), mk(w/2, h/2, 5, 4, 90, true)}}
+	s, err := open(func(string) (capture.Capturer, error) { return c, nil }, "auto", 2, w*h/4, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []byte{33, 0, 0, 188, 93} { // of the picture's luma, 0 = no news
+		f, err := s.Next(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f == nil {
+			if want != 0 {
+				t.Fatalf("picture %d did not go out", i)
+			}
+			continue
+		}
+		if f.W != w/2 || f.H != h/2 || f.Y[0] != want {
+			t.Fatalf("picture %d: %dx%d, luma %d, want %d", i, f.W, f.H, f.Y[0], want)
+		}
+	}
+	if fw, fh := s.Full(); fw != w/2 || fh != h/2 {
+		t.Fatalf("Full %dx%d", fw, fh)
+	}
+	if n := s.Converted(); n.Wholes != 3 || n.Checks != 2 || n.Mismatches != 1 {
+		t.Fatalf("%+v", n)
 	}
 }

@@ -24,23 +24,7 @@ func TestEndButtonIsInsideTheNotice(t *testing.T) {
 	}
 }
 
-func TestPressIsDownAndUpOnTheButton(t *testing.T) {
-	var p Press
-	if p.Up(true) {
-		t.Error("up alone")
-	}
-	p.Down(true)
-	if p.Up(false) || p.Up(true) {
-		t.Error("let go beside it")
-	}
-	p.Down(false)
-	if p.Up(true) {
-		t.Error("pressed beside it")
-	}
-	p.Down(true)
-	if !p.Up(true) || p.Up(true) {
-		t.Error("one press is one press")
-	}
+func TestTheEdgesOfTheButton(t *testing.T) {
 	b := Rect{10, 10, 20, 20}
 	if !b.Has(10, 19) || b.Has(20, 15) || b.Has(15, 9) {
 		t.Error("the edges")
@@ -64,14 +48,14 @@ func TestSupportNoticeStaysOpenLonger(t *testing.T) {
 	}
 }
 
-// Only a support notice has the button, and ExitEnd comes from nowhere but a press on it.
+// Only a support notice has the button, and ExitEnd comes from nowhere but the button going down on it.
 func TestOnlyTheButtonEndsTheSession(t *testing.T) {
 	b, err := os.ReadFile("notice_windows.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(b)
-	if strings.Count(s, "os.Exit(") != 1 || !strings.Contains(s, "if s.press.Up(on) {\n\t\t\tos.Exit(ExitEnd)") {
+	if strings.Count(s, "os.Exit(") != 1 || !strings.Contains(s, "if m == wmLButtonDown && on {\n\t\tos.Exit(ExitEnd)") {
 		t.Error("the notice ends itself somewhere else")
 	}
 	if !strings.Contains(s, "func Show(text, mark string) error { return show(text, mark, Language(), nil) }") {

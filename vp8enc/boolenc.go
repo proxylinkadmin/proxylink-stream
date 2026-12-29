@@ -15,6 +15,7 @@ type boolEnc struct {
 	low   uint32
 	rng   uint32
 	count int32
+	k     tokens
 }
 
 func (b *boolEnc) reset() {
@@ -71,5 +72,50 @@ func (b *boolEnc) lit(v uint32, n int) {
 func (b *boolEnc) flush() {
 	for i := 0; i < 32; i++ {
 		b.put(128, false)
+	}
+}
+
+// putAll is put for each of t (probability<<1 | bit).
+func (b *boolEnc) putAll(t []uint16) {
+	low, rng, count, buf := b.low, b.rng, b.count, b.buf
+	for _, v := range t {
+		split := 1 + (((rng - 1) * uint32(v>>1)) >> 8)
+		if v&1 != 0 {
+			low += split
+			rng -= split
+		} else {
+			rng = split
+		}
+		shift := int32(norm[uint8(rng)])
+		rng <<= uint(shift) & 31
+		count += shift
+		if count >= 0 {
+			offset := shift - count
+			if (low<<(uint(offset-1)&31))&0x80000000 != 0 {
+				x := len(buf) - 1
+				for x >= 0 && buf[x] == 0xff {
+					buf[x] = 0
+					x--
+				}
+				if x >= 0 {
+					buf[x]++
+				}
+			}
+			buf = append(buf, byte(low>>(uint(24-offset)&31)))
+			low <<= uint(offset) & 31
+			shift = count
+			low &= 0xffffff
+			count -= 8
+		}
+		low <<= uint(shift) & 31
+	}
+	b.low, b.rng, b.count, b.buf = low, rng, count, buf
+}
+
+var norm [256]uint8
+
+func init() {
+	for i := range norm {
+		norm[i] = uint8(bits.LeadingZeros8(uint8(i)))
 	}
 }

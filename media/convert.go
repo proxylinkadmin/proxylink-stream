@@ -61,24 +61,47 @@ func BGRAToI420Par(dst *Frame, src *BGRA, workers int) {
 }
 
 // convertRows converts row pairs [from, to) (a pair is two picture rows).
-func convertRows(dst *Frame, src *BGRA, w, from, to int) {
+func convertRows(dst *Frame, src *BGRA, w, from, to int) { convertPart(dst, src, 0, w, from, to) }
+
+// convertPart converts the pixels [x0, x1) (both even) of the row pairs [from, to).
+func convertPart(dst *Frame, src *BGRA, x0, x1, from, to int) {
+	n := x1 - x0
+	if n <= 0 {
+		return
+	}
 	for p := from; p < to; p++ {
-		y := p * 2
-		convertPair(dst, p, w, src.Pix[y*src.Stride:y*src.Stride+w*4], src.Pix[(y+1)*src.Stride:(y+1)*src.Stride+w*4])
+		o0 := 2*p*src.Stride + 4*x0
+		o1 := o0 + src.Stride
+		s0, s1 := src.Pix[o0:o0+4*n:o0+4*n], src.Pix[o1:o1+4*n:o1+4*n]
+		y0, y1 := 2*p*dst.StrideY+x0, (2*p+1)*dst.StrideY+x0
+		c := p*dst.StrideC + x0/2
+		convertPair(dst.Y[y0:y0+n:y0+n], dst.Y[y1:y1+n:y1+n], dst.U[c:c+n/2:c+n/2], dst.V[c:c+n/2:c+n/2], s0, s1)
 	}
 }
 
-// convertPair converts the two picture rows s0 and s1 (w pixels each, w even) into row pair p of dst.
+// convertPair converts two picture rows, 32 or 16 pixels at a time where the processor can (convert_amd64.s).
+func convertPair(y0, y1, u, v, s0, s1 []byte) {
+	n := 0
+	if hasAVX2 && len(y0) >= 32 {
+		n = len(y0) &^ 31
+		pairAVX2(&y0[0], &y1[0], &u[0], &v[0], &s0[0], &s1[0], n/32)
+	}
+	if k := (len(y0) - n) / 16; hasSSSE3 && k > 0 {
+		pairSSSE3(&y0[n], &y1[n], &u[n/2], &v[n/2], &s0[4*n], &s1[4*n], k)
+		n += 16 * k
+	}
+	if n < len(y0) {
+		pairGo(y0[n:], y1[n:], u[n/2:], v[n/2:], s0[4*n:], s1[4*n:])
+	}
+}
+
+// pairGo converts the two picture rows s0 and s1 into y0 and y1 (an even number of pixels), u and v.
 //
 // A pixel is read as one number, 0xAARRGGBB, and blue and red are worked on together: they lie 16 bits
 // apart and no sum here reaches the other's bits. The bytes are those of the formulas at the top.
-func convertPair(dst *Frame, p, w int, s0, s1 []byte) {
-	cw := w / 2
-	y := p * 2
-	y0 := dst.Y[y*dst.StrideY : y*dst.StrideY+w : y*dst.StrideY+w]
-	y1 := dst.Y[(y+1)*dst.StrideY : (y+1)*dst.StrideY+w : (y+1)*dst.StrideY+w]
-	u := dst.U[p*dst.StrideC : p*dst.StrideC+cw : p*dst.StrideC+cw]
-	v := dst.V[p*dst.StrideC : p*dst.StrideC+cw : p*dst.StrideC+cw]
+func pairGo(y0, y1, u, v, s0, s1 []byte) {
+	cw := len(y0) / 2
+	u, v = u[:cw], v[:cw]
 	for c := 0; c < cw; c++ {
 		a := s0[c*8 : c*8+8 : c*8+8]
 		b := s1[c*8 : c*8+8 : c*8+8]
@@ -128,10 +151,19 @@ func I420ToNV12(dst []byte, f *Frame) int {
 	cw, ch := w/2, h/2
 	uv := dst[w*h:]
 	for y := 0; y < ch; y++ {
-		u := f.U[y*f.StrideC : y*f.StrideC+cw]
+		u := f.U[y*f.StrideC : y*f.StrideC+cw : y*f.StrideC+cw]
 		v := f.V[y*f.StrideC : y*f.StrideC+cw : y*f.StrideC+cw]
 		o := uv[y*w : y*w+2*cw : y*w+2*cw]
-		for x := range u {
+		x := 0
+		if hasAVX2 && cw >= 32 {
+			x = cw &^ 31
+			weaveAVX2(&o[0], &u[0], &v[0], x/32)
+		}
+		if k := (cw - x) / 16; hasSSSE3 && k > 0 {
+			weaveSSE2(&o[2*x], &u[x], &v[x], k)
+			x += 16 * k
+		}
+		for ; x < cw; x++ {
 			o[2*x] = u[x]
 			o[2*x+1] = v[x]
 		}

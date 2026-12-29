@@ -14,7 +14,7 @@ var ErrCut = errors.New("input: let go while it waited; nothing was sent")
 // Waiter: an injector that sometimes has to wait before it sends (package inject: Windows 11's Notepad).
 // It waits on the caller's one goroutine, so whatever must not wait has to end the wait. over: the session
 // is ending, or nothing may be applied now. letGo: the page's own release stands behind the message that
-// waits. Both are asked about every waitLook and once more before anything is sent.
+// waits. Both are asked about every waitLook, over also once more before anything is sent.
 type Waiter interface{ WaitsUntil(over, letGo func() bool) }
 
 // Wait is the waiting of such an injector.
@@ -22,12 +22,7 @@ type Wait struct{ over, letGo func() bool }
 
 func (w *Wait) WaitsUntil(over, letGo func() bool) { w.over, w.letGo = over, letGo }
 
-const (
-	waitLook = 20 * time.Millisecond
-	// takenIdle: no new character for so long, and the field has all it will take. takenMost: the longest wait.
-	takenIdle = 700 * time.Millisecond
-	takenMost = 5 * time.Second
-)
+const waitLook = 20 * time.Millisecond
 
 func yes(f func() bool) bool { return f != nil && f() }
 
@@ -45,28 +40,17 @@ func (w *Wait) Rest(t time.Time) error {
 	}
 }
 
-// Taken waits until a text field holds want units (want < 0: how many is not known), until it takes no
-// more, or for takenMost. length: how many it holds now, n < 0 when it does not say; busy: it did not
-// answer in time. ErrCut: over or letGo said so.
-func (w *Wait) Taken(length func() (n int, busy bool), want int) error {
-	began := time.Now()
-	n, _ := length()
-	for since := began; (want < 0 || n != want) && time.Since(since) < takenIdle && time.Since(began) < takenMost; {
-		if yes(w.letGo) {
-			return ErrCut
+// Ready waits until ready says yes, at most for most: false when it never did. ErrCut: over said so, or letGo
+// while ready still said no. What is ready goes out: a release that is already queued stands BEHIND it.
+func (w *Wait) Ready(ready func() bool, most time.Duration) (bool, error) {
+	for end := time.Now().Add(most); ; {
+		ok := ready()
+		if yes(w.over) || !ok && yes(w.letGo) {
+			return false, ErrCut
 		}
-		if err := w.Rest(time.Now().Add(waitLook)); err != nil {
-			return err
+		if ok || !time.Now().Before(end) {
+			return ok, nil
 		}
-		if now, busy := length(); busy || now >= 0 && now != n {
-			since = time.Now()
-			if !busy {
-				n = now
-			}
-		}
+		time.Sleep(waitLook)
 	}
-	if yes(w.over) || yes(w.letGo) {
-		return ErrCut
-	}
-	return nil
 }

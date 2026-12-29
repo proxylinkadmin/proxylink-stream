@@ -90,7 +90,7 @@ func (r *proofRig) send(t *testing.T, e input.Event) uint64 {
 	if fwd == nil {
 		t.Fatalf("gate: %s", res)
 	}
-	r.x.inputCh <- fwd
+	r.x.inputCh <- inNow(fwd)
 	return seq
 }
 

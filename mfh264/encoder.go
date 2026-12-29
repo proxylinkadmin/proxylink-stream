@@ -135,6 +135,9 @@ type Stats struct {
 		Value                      uint32
 	}
 	FramesIn, FramesOut uint64
+	Unchanged           uint64 // pictures that say "nothing changed", made without the encoder (unchanged.go)
+	TouchUps            uint64 // times a settled picture was due to go in once more (settled.go)
+	UnchangedNot        string // why none is made, "" while they can be
 	Dropped             uint64 // pictures the encoder was not ready to take
 	KeyFrames           uint64
 	LastKeyBytes        int // size of the newest key frame

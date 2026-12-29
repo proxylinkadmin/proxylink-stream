@@ -56,6 +56,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/proxylinkadmin/proxylink-stream/crashlog"
@@ -486,6 +487,9 @@ func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(conte
 	})
 }
 
+// newMFH264: Windows' H.264 in this process. A variable for the tests: only Windows has one.
+var newMFH264 = func(c media.EncoderConfig, o mfh264.Options) (media.Encoder, error) { return mfh264.New(c, o) }
+
 // runAgent: the worker's body once it knows who it is. o: the worker options. who: sets the server, the
 // device, the keys and the mode; the screen, the encoders and the input are the same for every mode.
 func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(context.Context, string) (net.Conn, error), svc streamer.PCService,
@@ -505,12 +509,14 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 		capt = "auto"
 	}
 	fps := n("fps", 30)
-	// For a PC that encodes in software and is slow at it. Both are off unless the option is there.
+	//	still_fps=N  a picture that does not change is sent again N times a second once it is sharp, without being
+	//	             encoded (streamer/still.go). 0: it is encoded again at every turn, as up to 0.1.1
+	stillFPS := max(0, n("still_fps", 15))
+	// For a PC that encodes in software and is slow at it. Off unless the option is there.
 	//	max_kpx=N    a screen with more than N thousand pixels is shown smaller (screen.Open, media.FitPixels)
-	//	still_fps=N  a picture that does not change is encoded N times a second once it is sharp (streamer/still.go)
-	maxKpx, stillFPS := max(0, n("max_kpx", 0)), max(0, n("still_fps", 0))
-	if maxKpx > 0 || stillFPS > 0 {
-		lg.Printf("slow PC options: max_kpx=%d still_fps=%d", maxKpx, stillFPS)
+	maxKpx := max(0, n("max_kpx", 0))
+	if maxKpx > 0 {
+		lg.Printf("slow PC option: max_kpx=%d", maxKpx)
 	}
 	mfo := mfh264.Options{SoftwareOnly: o["h264"] != "mf", BufferMs: n("h264_buffer_ms", 0), MinQP: uint32(n("h264_min_qp", 0)),
 		MaxQP: uint32(n("h264_max_qp", 0)), RateMode: o["h264_rate_mode"], KeyAtKbps: n("h264_key_kbps", 0),
@@ -556,15 +562,45 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 	}
 	openH264 := func(c media.EncoderConfig) (media.Encoder, error) {
 		if !useHost {
-			return mfh264.New(c, mfo)
+			return newMFH264(c, mfo)
 		}
 		soft := mfo
 		soft.SoftwareOnly = true
 		return enchost.New(c, enchost.Config{Spawn: hostSpawn, Opt: mfo, Logf: lg.Printf, Breaker: hostBreaker,
 			Fallback: func(c media.EncoderConfig) (media.Encoder, error) { return mfh264.New(c, soft) }, FallbackDoing: mfh264.Doing})
 	}
+	// vp8_keys=1, with motion: smaller key frames, sharp where the pointer is first (vp8enc/keyplan.go)
+	vp8Keys := opt(o, "vp8_keys", vp8KeysDefault) == "1"
+	mem := &memory{now: time.Now, logf: lg.Printf}
+	if !supportBuild { // a support session leaves nothing on the PC
+		mem.read = func() ([]byte, error) { return st.Read(devkey.FileEncoder) }
+		mem.write = func(b []byte) error { return st.ReplacePublic(devkey.FileEncoder, b) }
+	}
+	mem.load()
+	openVP8 := func(c media.EncoderConfig, motion bool) (media.Encoder, error) {
+		e, err := vp8enc.New(c)
+		if err != nil {
+			return nil, err
+		}
+		if motion {
+			e.SetMotion(lg.Printf)
+			if o["vp8_key_log"] == "1" { // it measures each picture after a key frame: for tests
+				e.LogKeys()
+			}
+			if vp8Keys {
+				e.SetSharp()
+			}
+		}
+		return e, nil
+	}
+	// move_fps=N: while the screen changes, so many pictures a second at most. Not there: with VP8 with motion what
+	// the PC can afford (streamer/move.go), with H.264 no limit. 0: no limit.
+	moveFPS := n("move_fps", 0)
+	if _, ok := o["move_fps"]; ok && moveFPS <= 0 {
+		moveFPS = -1
+	}
 	var lastEnc media.Encoder
-	var lastScreen *screen.Source
+	var lastScreen atomic.Pointer[screen.Source] // the newest session's; the readiness check asks for it too
 	// The lines NewSource and NewEncoder write on the capture thread: the watchdog sees a blocked log as
 	// a log, not as an open that hangs.
 	var openAt doing.Mark
@@ -575,9 +611,11 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 	}
 	acfg := streamer.Config{
 		FPS: fps, StartBps: n("start", 1500) * 1000, MinBps: n("min", 150) * 1000, MaxBps: n("max", 4000) * 1000,
-		RefreshPeriod: n("refresh", 60), KeyMaxBytes: n("keymax", 30000), PacerBurst: n("burst", 3), StillFPS: stillFPS,
-		Logf: lg.Printf, Dial: dial, Frames: frameLog(st, o["frame_log"] == "1", lg),
+		RefreshPeriod: n("refresh", 60), KeyMaxBytes: n("keymax", 30000), PacerBurst: n("burst", 3), StillFPS: stillFPS, MoveFPS: moveFPS,
+		Repair: vp8Keys && opt(o, "vp8_repair", vp8RepairDefault) == "1", // needs a server that knows it: streamer.Config
+		Logf:   lg.Printf, Dial: dial, Frames: frameLog(st, o["frame_log"] == "1", lg),
 		Service: svc, FilesDesktop: capture.FilesDesktopName, // the session's lock state AND the input desktop
+		EncoderUsed:  mem.used,
 		SourceDoing:  doing.Latest(capture.Doing, openAt.Get),
 		EncoderDoing: doing.Latest(enchost.Doing, mfh264.Doing, openAt.Get),
 		NewSource: func() (streamer.FrameSource, error) {
@@ -591,7 +629,7 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 			if err != nil {
 				return nil, err
 			}
-			lastScreen = s
+			lastScreen.Store(s)
 			x := s.Stats()
 			openLogf("capture: path %s, desktop %q, adapter %q, in system memory %v, last error %q", x.Path, x.Desktop, x.Adapter, x.InSystemMemory, x.LastError)
 			if v := s.Screen(); v.OK {
@@ -600,29 +638,31 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 			return s, nil
 		},
 		NewEncoder: func(pref byte, c media.EncoderConfig) (media.Encoder, error) {
-			name := o["encoder"]
-			switch pref {
-			case pcctl.CodecH264:
-				name = "h264"
-			case pcctl.CodecVP8:
-				name = "vp8"
+			var pic *capture.Stats
+			if sc := lastScreen.Load(); sc != nil {
+				st := sc.Stats()
+				pic = &st
 			}
-			var e media.Encoder
-			var err error
-			switch name {
-			case "vp8":
-				e, err = vp8enc.New(c)
-			case "h264":
-				e, err = openH264(c)
-			default: // auto: H.264 from Media Foundation, else the built-in VP8
-				if e, err = openH264(c); err != nil {
-					openLogf("encoder: no usable H.264 (%v); built-in VP8", err)
-					e, err = vp8enc.New(c)
+			ch := chooseEncoder(o, pref, pic, mem.avoid())
+			open := func(vp8 bool) (media.Encoder, error) {
+				if vp8 {
+					return openVP8(c, ch.motion)
 				}
+				mem.begins()
+				e, err := openH264(c)
+				if err != nil {
+					mem.notOpened()
+				}
+				return e, err
+			}
+			e, err := open(ch.vp8)
+			if err != nil && ch.other {
+				ch.why += fmt.Sprintf("; the first choice did not open (%v)", err)
+				e, err = open(!ch.vp8)
 			}
 			if err == nil {
 				lastEnc = e
-				openLogf("encoder: %s %dx%d@%d (server asked %d)", e.Name(), c.W, c.H, c.FPS, pref)
+				openLogf("encoder: %s %dx%d@%d (server asked %d), because: %s", e.Name(), c.W, c.H, c.FPS, pref, ch.why)
 			}
 			return e, err
 		},
@@ -648,7 +688,7 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 	// keep-alive. Product installs and support sessions; the three checks read no pixel of the screen.
 	var ready *pcready.Tracker
 	if acfg.Product != nil || acfg.Support != nil {
-		ready = pcready.New(readyChecks(svc, acfg.NewEncoder, fps, acfg.StartBps))
+		ready = pcready.New(readyChecks(svc, acfg.NewEncoder, mem.used, fps, acfg.StartBps))
 		ready.Logf = lg.Printf
 		// A proved session also clears the service's count of hung workers
 		if p, ok := svc.(interface{ SessionProved() }); ok {
@@ -709,7 +749,7 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 				seen = s.Frames
 				b, _ := json.Marshal(s)
 				lg.Printf("session: %s", b)
-				if sc := lastScreen; sc != nil {
+				if sc := lastScreen.Load(); sc != nil {
 					b, _ = json.Marshal(sc.Stats())
 					lg.Printf("capture: %s", b)
 				}
@@ -729,6 +769,14 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 	_ = a.Run(ctx)
 }
 
+// opt: a worker option, or what the build says when it is not there.
+func opt(o map[string]string, k, def string) string {
+	if v, ok := o[k]; ok {
+		return v
+	}
+	return def
+}
+
 // leaveTidy: what the agent gets to return by itself once Leave is through (the status file's last write).
 const leaveTidy = 200 * time.Millisecond
 
@@ -739,7 +787,7 @@ const leaveTidy = 200 * time.Millisecond
 //   - Console: capture.ConsoleReady (in the active console session, the input desktop opens).
 //   - Encoder: the session's own NewEncoder on synthetic pictures (never the screen), one
 //     encoded frame, thrown away.
-func readyChecks(svc streamer.PCService, newEnc func(byte, media.EncoderConfig) (media.Encoder, error), fps, startBps int) pcready.Checks {
+func readyChecks(svc streamer.PCService, newEnc func(byte, media.EncoderConfig) (media.Encoder, error), used func(streamer.EncoderUse), fps, startBps int) pcready.Checks {
 	c := pcready.Checks{Console: capture.ConsoleReady}
 	if h, ok := svc.(interface {
 		Health() (uint8, uint16, uint8, error)
@@ -747,10 +795,33 @@ func readyChecks(svc streamer.PCService, newEnc func(byte, media.EncoderConfig) 
 		c.Service = h.Health
 	}
 	src := synth.NewSource(pcready.ProbeW, pcready.ProbeH, fps, "video")
-	c.Encoder = pcready.EncoderProbe(
-		func(ec media.EncoderConfig) (media.Encoder, error) { return newEnc(0, ec) },
+	var enc media.Encoder // the check's; one check runs at a time
+	probe := pcready.EncoderProbe(
+		func(ec media.EncoderConfig) (media.Encoder, error) {
+			e, err := newEnc(0, ec)
+			if err == nil {
+				enc = e
+			}
+			return e, err
+		},
 		func() (*media.Frame, error) { return src.Next(0) },
 		media.EncoderConfig{W: pcready.ProbeW, H: pcready.ProbeH, FPS: fps, BitrateBps: startBps * 9 / 10})
+	c.Encoder = func() error {
+		enc = nil
+		err := probe()
+		if enc == nil {
+			return err
+		}
+		u := streamer.EncoderUse{Codec: enc.Codec(), Over: true}
+		if err != nil {
+			u.Fault = err.Error()
+		}
+		used(u)
+		if err != nil && u.Codec == media.H264 {
+			return probe() // a session would get VP8 now
+		}
+		return err
+	}
 	return c
 }
 

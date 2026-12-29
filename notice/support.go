@@ -45,14 +45,3 @@ func ButtonAt(open bool, w, h, bw, dpi int32) Rect {
 }
 
 func (r Rect) Has(x, y int32) bool { return x >= r.L && x < r.R && y >= r.T && y < r.B }
-
-// Press: a press is the button going down AND up on it.
-type Press struct{ down bool }
-
-func (p *Press) Down(on bool) { p.down = on }
-
-func (p *Press) Up(on bool) (pressed bool) {
-	pressed = p.down && on
-	p.down = false
-	return pressed
-}

@@ -85,7 +85,8 @@ func (s *Scaler) Convert(dst *Frame, src *BGRA, workers int) {
 				s.row(r0, tmp, src, 2*p)
 				s.row(r1, tmp, src, 2*p+1)
 			}
-			convertPair(dst, p, dst.W, r0, r1)
+			y0, y1, c := 2*p*dst.StrideY, (2*p+1)*dst.StrideY, p*dst.StrideC
+			convertPair(dst.Y[y0:y0+dst.W], dst.Y[y1:y1+dst.W], dst.U[c:c+dst.W/2], dst.V[c:c+dst.W/2], r0, r1)
 		}
 	}
 	var wg sync.WaitGroup

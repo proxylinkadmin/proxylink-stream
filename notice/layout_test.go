@@ -163,3 +163,69 @@ func TestNoticeWindowRules(t *testing.T) {
 		t.Error("a request to hide it is not refused")
 	}
 }
+
+// ShapeFor against a letter of a known width: a line is as many letters as fit.
+func wrap(letters, dpi int32) (func(w, pt int32) int32, func(w int32) int32) {
+	lines := func(n, w, letter, line int32) int32 {
+		per := max(w/Scale(letter, dpi), 1)
+		return (n + per - 1) / per * Scale(line, dpi)
+	}
+	return func(w, pt int32) int32 { return lines(letters, w, pt*7/10, pt*18/10) },
+		func(w int32) int32 { return lines(80, w, 6, 15) }
+}
+
+func TestShapeForSeveralPeople(t *testing.T) {
+	for _, c := range []struct {
+		what                    string
+		w, h, dpi, letters      int32
+		wide, small, hint, fits bool
+	}{
+		{"two people, 1920x1080", 1896, 1016, 96, 200, false, false, true, true},
+		{"five people, 1920x1080", 1896, 1016, 96, 900, true, false, true, true},
+		{"five people, 1280x720 at 200%", 1232, 576, 192, 900, true, false, true, true},
+		{"more than there can be, 1280x720 at 200%", 1232, 576, 192, 1500, true, true, false, true},
+		{"nothing helps", 400, 100, 192, 1500, true, true, false, false},
+	} {
+		text, hint := wrap(c.letters, c.dpi)
+		s := ShapeFor(c.w, c.h, c.dpi, text, hint)
+		if s.W > c.w || s.Fits != c.fits || s.Hint != c.hint || (s.Pt < 10) != c.small || (c.w > 400 && (s.W > Scale(PanelWidthDIP, c.dpi)) != c.wide) {
+			t.Errorf("%s: %+v", c.what, s)
+		}
+	}
+}
+
+func TestFoldBeginsFoldedOrOpenForItsTime(t *testing.T) {
+	now := time.Now()
+	f := Fold{For: 8 * time.Second}
+	f.StartFor(0, now)
+	if f.Open(now) {
+		t.Fatal("it begins open")
+	}
+	f.Unfold(now)
+	if !f.Open(now.Add(7*time.Second)) || f.Open(now.Add(9*time.Second)) {
+		t.Fatal("a click opens it for its own time")
+	}
+	f.StartFor(3*time.Second, now)
+	if !f.Open(now.Add(2*time.Second)) || f.Open(now.Add(4*time.Second)) {
+		t.Fatal("an open one stays for the time it had left")
+	}
+}
+
+// A notice for several people that would leave a name out is not shown: its process ends before its window is seen.
+func TestANoticeWithoutRoomForEveryNameIsRefused(t *testing.T) {
+	for letters, want := range map[int32]error{200: nil, 100000: ErrNoRoom} {
+		text, hint := wrap(letters, 192)
+		if err := ShapeFor(1280-48, 720-96-48, 192, text, hint).Refused(); err != want {
+			t.Errorf("%d letters: %v, want %v", letters, err, want)
+		}
+	}
+	b, err := os.ReadFile("notice_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	asked, shown := strings.Index(src, "s.shape.Refused(); err != nil {\n\t\t\treturn err"), strings.Index(src, "procShowWindow.Call(hw")
+	if asked < 0 || shown < asked {
+		t.Error("the window is shown before it is known that every name fits")
+	}
+}

@@ -27,24 +27,44 @@ import (
 // SpentIDs: the transfer ids a session has seen. It belongs to the SESSION: a
 // Worker is new on every files connection and must be given its session's. The
 // zero value is ready.
+//
+// With several people on a PC Files go from one session to another and back,
+// so the ids of the last SpentSessions sessions are kept: a transfer of the
+// first one is not new because a second one had Files in between.
 type SpentIDs struct {
-	mu      sync.Mutex
-	session [16]byte
-	ids     map[uint64]bool
+	mu       sync.Mutex
+	sessions []spentSession // the newest last
 }
 
+type spentSession struct {
+	id  [16]byte
+	ids map[uint64]bool
+}
+
+// SpentSessions: more than there can be people on one PC, with room for those who came and went.
+const SpentSessions = 32
+
 // Take spends id: true for its first delivery in this session, false for every
-// later one. Another session starts anew (its ids are its own).
+// later one. Another session has its own ids.
 func (s *SpentIDs) Take(session [16]byte, id uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ids == nil || s.session != session {
-		s.session, s.ids = session, map[uint64]bool{}
+	at := len(s.sessions) - 1
+	for at >= 0 && s.sessions[at].id != session {
+		at--
 	}
-	if s.ids[id] {
+	if at < 0 {
+		if len(s.sessions) == SpentSessions {
+			s.sessions = append([]spentSession{}, s.sessions[1:]...)
+		}
+		s.sessions = append(s.sessions, spentSession{session, map[uint64]bool{}})
+		at = len(s.sessions) - 1
+	}
+	ids := s.sessions[at].ids
+	if ids[id] {
 		return false
 	}
-	s.ids[id] = true
+	ids[id] = true
 	return true
 }
 

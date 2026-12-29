@@ -44,6 +44,7 @@ const (
 	RightInput      = 2
 	RightClipToPC   = 4
 	RightClipFromPC = 8
+	RightGuest      = 32 // the word `guest`: takes away, never gives (seats.go, rule 17)
 )
 
 // HoldLimit: a key held this long with no repeat is released by the PC
@@ -63,53 +64,38 @@ const Pending Result = 0
 //	desktop (Default, or a secure desktop the streamer allows) -> the hold
 //	after a desktop change (SecureSettle, then keys wait for a click) ->
 //	scan code / picture generation / geometry -> inject
+//
+// One Applier is ONE person's: their key, session, numbers, limits, what they
+// hold and their click after a hold. What exists once, however many people are
+// on the PC, is the Desk (seats.go), which every Applier of a picture shares.
 type Applier struct {
+	*Desk
+
 	key     []byte
 	session [16]byte
 	rights  byte
-	picW    int
-	picH    int
-	fullW   int // the size of the screen the picture shows: picW, picH unless it was made smaller (Full)
-	fullH   int
-	inj     Injector
 	expiry  func() time.Time
 
 	win     [2]Window
 	lim     *Limiter
 	held    map[Key]time.Time
 	buttons map[byte]bool
-	gen     uint16
-	desk    string
 	stopped bool
 
-	// The input desktops besides "Default" that input may reach (the
-	// streamer sets them; empty = Default only), when the input
-	// desktop last changed, and whether the last message was handled on one.
-	secure    map[string]bool
-	changedAt time.Time
-	onSecure  bool
+	onSecure bool // the last message was handled on a desktop that is not "Default", or in the hold
 	// The hold after a desktop change (only where secure desktops are
-	// allowed): needClick = keys and typed text wait for a click or a wheel
-	// turn that names the current picture generation; fresh = the first
-	// look at the desktop has not been taken yet (Begin); holdMoved = the hold's
-	// word changed since TakeHoldChange; lastWord = what Tick last saw.
+	// allowed): needClick = keys and typed text wait for THIS person's click or
+	// wheel turn that names the current picture generation; holdMoved = the
+	// hold's word changed since TakeHoldChange; lastWord = what Tick last saw.
 	needClick bool
-	picWait   bool // the caller: the page's picture is not of the input desktop yet (WaitPicture)
-	fresh     bool
 	holdMoved bool
 	lastWord  string
-	// The screen the picture is of, from the first change of screen on
-	// (BeginSwitch, SetScreen). Until then it is "not said": the injector's
-	// own word is used, exactly as before a PC could show more than its main
-	// screen, and a session that never changes screen never leaves that path.
-	scr        screenHeld
-	switching  bool      // a change of screen was asked for and its first picture has not come (BeginSwitch)
-	switchAt   time.Time // when it was asked
-	switchedAt time.Time // when the last asked change's first picture came (or the wait for it was given up)
-	onDesk     bool      // the last message met a desktop that is not "Default"
-	notes      []Ack     // releases the PC made by itself, for the key log
-	partial    [2]int
-	text       lastText
+	onDesk    bool  // the last message met a desktop that is not "Default"
+	notes     []Ack // releases the PC made by itself, for the key log
+	partial   [2]int
+	text      lastText // each person's own: the rest of ONE long text
+
+	person // what the rules for several people remember of this one (seats.go)
 
 	Counts map[Result]uint64
 	Moves  uint64 // moves applied (not acknowledged one by one)
@@ -119,15 +105,52 @@ type Applier struct {
 	SecureApplied uint64
 }
 
+// Desk is what the PC has once: the injector, the input desktop, the picture
+// and its generation, the screen, the first second of a hold. seats: everybody
+// who is on the picture.
+type Desk struct {
+	inj  Injector
+	picW int
+	picH int
+	// the size of the screen the picture shows: picW, picH unless it was made smaller (Full)
+	fullW, fullH int
+	gen          uint16
+	desk         string
+
+	// The input desktops besides "Default" that input may reach (the
+	// streamer sets them; empty = Default only), and when the input
+	// desktop last changed.
+	secure    map[string]bool
+	changedAt time.Time
+	picWait   bool // the caller: the page's picture is not of the input desktop yet (WaitPicture)
+	fresh     bool // the first look at the desktop has not been taken yet (Begin)
+	// The screen the picture is of, from the first change of screen on
+	// (BeginSwitch, SetScreen). Until then it is "not said": the injector's
+	// own word is used, exactly as before a PC could show more than its main
+	// screen, and a session that never changes screen never leaves that path.
+	scr        screenHeld
+	switching  bool      // a change of screen was asked for and its first picture has not come (BeginSwitch)
+	switchAt   time.Time // when it was asked
+	switchedAt time.Time // when the last asked change's first picture came (or the wait for it was given up)
+
+	seats []*Applier
+	crowd // what the rules for several people remember of the PC (seats.go)
+}
+
 // NewApplier: key is the input key opened from the grant (nil for a grant
 // without an input or clipboard right: then nothing ever passes).
 func NewApplier(session [16]byte, key []byte, rights byte, picW, picH int, inj Injector, expiry func() time.Time) *Applier {
-	a := &Applier{key: key, session: session, rights: rights, picW: picW, picH: picH, fullW: picW, fullH: picH, inj: inj, expiry: expiry,
-		lim: NewLimiter(), held: map[Key]time.Time{}, buttons: map[byte]bool{}, gen: 1, Counts: map[Result]uint64{},
-		fresh: true}
+	d := &Desk{picW: picW, picH: picH, fullW: picW, fullH: picH, inj: inj, gen: 1, fresh: true}
 	if inj != nil {
-		a.desk = inj.Desktop()
+		d.desk = inj.Desktop()
 	}
+	return d.seat(session, key, rights, expiry)
+}
+
+func (d *Desk) seat(session [16]byte, key []byte, rights byte, expiry func() time.Time) *Applier {
+	a := &Applier{Desk: d, key: key, session: session, rights: rights, expiry: expiry,
+		lim: NewLimiter(), held: map[Key]time.Time{}, buttons: map[byte]bool{}, Counts: map[Result]uint64{}}
+	d.seats = append(d.seats, a)
 	return a
 }
 
@@ -168,7 +191,9 @@ func (a *Applier) AllowSecureDesktops(names ...string) {
 
 // InputAllowedOn: whether input (keys, text, pointer) may reach desktop d
 // at all (the settle time aside).
-func (a *Applier) InputAllowedOn(d string) bool { return d == "Default" || (d != "" && a.secure[d]) }
+func (a *Applier) InputAllowedOn(d string) bool {
+	return d == "Default" || (d != "" && a.secure[d] && !a.guest())
+}
 
 // holds: the hold applies (a build that types on a secure desktop). Without
 // it the Applier keeps to Default only, as before secure desktops.
@@ -185,8 +210,16 @@ func (a *Applier) Begin(now time.Time) {
 	a.fresh = false
 	if a.holds() && a.desk != "Default" {
 		a.changedAt = now
-		a.needClick = true
-		a.holdMoved = true
+		a.everyoneClicks()
+	}
+}
+
+// everyoneClicks: from here each person has to click for themselves before
+// their keys go in.
+func (a *Applier) everyoneClicks() {
+	for _, s := range a.seats {
+		s.needClick = true
+		s.holdMoved = true
 	}
 }
 
@@ -312,8 +345,15 @@ func (a *Applier) ApplyCame(fwd []byte, now, came time.Time) (ch byte, seq uint6
 	a.onSecure = false
 	a.onDesk = false
 	res, ev = a.apply(fwd, now, came)
-	a.text.see(ev, res, came)
-	if res != Pending {
+	if res != Waits { // it has not been tried yet: TakeWaiting says what became of it
+		a.text.see(ev, res, came)
+	}
+	a.count(res, ev)
+	return
+}
+
+func (a *Applier) count(res Result, ev Event) {
+	if res != Pending && res != Waits {
 		if ev.Kind == KindMove && res == Applied {
 			a.Moves++
 		} else {
@@ -323,10 +363,12 @@ func (a *Applier) ApplyCame(fwd []byte, now, came time.Time) (ch byte, seq uint6
 			}
 		}
 	}
-	return
 }
 
 func (a *Applier) right(kind byte) bool {
+	if a.guest() && !guestMay(kind) {
+		return false
+	}
 	switch kind {
 	case KindClipPut:
 		return a.rights&RightClipToPC != 0
@@ -336,17 +378,23 @@ func (a *Applier) right(kind byte) bool {
 	return a.rights&RightInput != 0
 }
 
-// letsGoHeld: ev is the up of a key or a button this session holds down. No cap refuses it: that would leave
-// it down, and there are never more of them than downs that passed.
+// letsGoHeld: ev is the up of a key or a button this person holds down, or whose down was refused them (rule 10:
+// until it, what they type is refused). No cap refuses it: that would leave it down, and there are never more of
+// them than downs.
 func (a *Applier) letsGoHeld(ev Event) bool {
 	switch {
 	case ev.Down:
 		return false
 	case ev.Kind == KindKey:
-		_, held := a.held[Key{ev.Scan, ev.Extended()}]
-		return held
+		k := Key{ev.Scan, ev.Extended()}
+		_, held := a.held[k]
+		_, refused := a.refused[k]
+		return held || refused
+	case ev.Kind == KindButton:
+		_, refused := a.unpressed[ev.Button]
+		return a.buttons[ev.Button] || refused
 	}
-	return ev.Kind == KindButton && a.buttons[ev.Button]
+	return false
 }
 
 func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
@@ -367,6 +415,10 @@ func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 	if !w.Take(c.Seq) {
 		return Replay, Event{}
 	}
+	a.heard = now
+	if c.Ch == ChanIn {
+		a.lastSeq = c.Seq
+	}
 	ev, err := Decode(c.Body)
 	if err != nil || Channel(ev.Kind) != c.Ch {
 		return BadBody, Event{}
@@ -379,14 +431,30 @@ func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 		return Expired, ev
 	}
 	if !a.lim.Allow(ev, came) && !a.letsGoHeld(ev) {
-		return RateCapped, ev
+		return a.answered(ev, RateCapped), ev
 	}
 	if ev.Kind == KindRelease {
 		a.releaseAll(0) // the page's own message: its acknowledgement is its log line
+		a.forget()
 		return Applied, ev
 	}
+	a.arrived(ev, now)
+	if a.behind(ev) {
+		return a.wait(c.Seq, ev, now, came), ev
+	}
+	res := a.answered(ev, a.do(ev, now, came))
+	if res == Waits {
+		a.wait(c.Seq, ev, now, came)
+	}
+	return res, ev
+}
+
+// do: everything after the message itself was found good: the desktop, the
+// hold, what other people are doing, then Windows. A message that waited behind
+// somebody else's key comes here once more when its turn comes. came: when it came.
+func (a *Applier) do(ev Event, now, came time.Time) Result {
 	if a.inj == nil {
-		return NotInThisBuild, ev
+		return NotInThisBuild
 	}
 	d := a.checkDesktop(now)
 	a.onDesk = d != "Default"
@@ -397,9 +465,9 @@ func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 		// hold. The caller looks the id up in the PC's list and starts it
 		// (BeginSwitch); not while one is on its way, nor right after one.
 		if a.switching || (!a.switchedAt.IsZero() && now.Sub(a.switchedAt) < SwitchGap) {
-			return Busy, ev
+			return Busy
 		}
-		return Pending, ev
+		return Pending
 	}
 	// A secure desktop while another screen than the main one is shown: the
 	// sign-in, lock and consent screens are drawn on the main screen, so a
@@ -407,7 +475,7 @@ func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 	// at. Nothing but Ctrl+Alt+Del is applied there until the main screen is
 	// the one shown.
 	if a.onDesk && a.scr.set && !a.scr.main && ev.Kind != KindSAS {
-		return SecureDesktop, ev
+		return SecureDesktop
 	}
 	// Sign-in, the Ctrl+Alt+Del menu, UAC on the secure desktop: typed into
 	// only where AllowSecureDesktops names it, never the clipboard. After any
@@ -415,10 +483,10 @@ func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 	// nothing in the first SecureSettle, then keys and typed text only after
 	// a click or a wheel turn naming the current generation.
 	if a.onDesk && !a.InputAllowedOn(d) {
-		return SecureDesktop, ev
+		return SecureDesktop
 	}
 	if a.Settling(now) {
-		return SecureDesktop, ev
+		return SecureDesktop
 	}
 	// The clipboard: never on a secure desktop, and never inside the hold on
 	// the user's desktop either. Until the click, the technician may still be
@@ -426,57 +494,63 @@ func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 	// for it (a password) must not land on the user's clipboard, and the
 	// user's clipboard is not read for somebody who has not seen the desktop.
 	if (a.onDesk || a.WaitsForClick()) && (ev.Kind == KindClipPut || ev.Kind == KindClipGet) {
-		return SecureDesktop, ev
+		return SecureDesktop
 	}
 	// Ctrl+Alt+Del is allowed there: the lock screen that asks for it is
 	// itself on the secure desktop, and it approves nothing.
 	if (ev.Kind == KindKey || ev.Kind == KindText) && a.WaitsForClick() {
-		return SecureDesktop, ev
+		return SecureDesktop
+	}
+	if res, stop := a.others(ev, now); stop { // only with several people (seats.go)
+		return res
 	}
 	if a.inj.Approve(d) != nil {
-		return SecureDesktop, ev // it changed between the look and the attach
+		return SecureDesktop // it changed between the look and the attach
 	}
 	switch ev.Kind {
 	case KindSAS, KindClipPut, KindClipGet:
-		return Pending, ev // the service's or the user helper's work, off this goroutine
+		a.asked(ev.Kind, now)
+		return Pending // the service's or the user helper's work, off this goroutine
 	case KindKey:
 		if !Allowed(ev.Scan, ev.Extended()) {
-			return BadCode, ev
+			return BadCode
 		}
 		k := Key{ev.Scan, ev.Extended()}
 		began := time.Now()
 		if err := a.inj.Key(ev.Scan, ev.Extended(), ev.Down); err != nil {
-			return a.failed(err), ev
+			return a.failed(err)
 		}
 		if ev.Down {
 			a.held[k] = now.Add(time.Since(began)) // held since it went down, not since an injector began to wait (Waiter)
 		} else {
 			delete(a.held, k)
 		}
-		return Applied, ev
+		a.pressed(k, ev.Down, now)
+		return Applied
 	case KindText:
 		if res := a.text.failedFor(came); res != Applied {
 			if res == InjectFailed {
 				a.partial = [2]int{0, 2 * len(ev.Units)}
 			}
-			return res, ev
+			return res
 		}
+		a.typesNow()
 		if err := a.inj.Text(ev.Units); err != nil {
 			a.text.tried = time.Now()
-			return a.failed(err), ev
+			return a.failed(err)
 		}
-		return Applied, ev
+		return Applied
 	}
 	// pointer kinds
 	if ev.Gen != a.gen {
-		return StaleGen, ev
+		return StaleGen
 	}
 	var out, virt Rect
 	var ok bool
 	if !a.scr.set {
 		out, virt, ok = a.inj.Geometry()
 		if !ok {
-			return NotDPIAware, ev
+			return NotDPIAware
 		}
 	} else {
 		// The picture's own screen, and only while Windows' screens are what
@@ -488,19 +562,19 @@ func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 		// moment Windows and the capture agree again.
 		var mon int
 		if _, virt, mon, ok = geometryOf(a.inj); !ok {
-			return NotDPIAware, ev
+			return NotDPIAware
 		}
 		if a.scr.none || virt != a.scr.virt || (mon >= 0 && mon != a.scr.monitors) {
-			return ScreenMoved, ev
+			return ScreenMoved
 		}
 		out = a.scr.out
 	}
 	if int(ev.X) >= a.picW || int(ev.Y) >= a.picH {
-		return OutOfPicture, ev
+		return OutOfPicture
 	}
 	nx, ny, ok := Absolute(FromScaled(ev.X, a.picW, a.fullW), FromScaled(ev.Y, a.picH, a.fullH), a.fullW, a.fullH, out, virt)
 	if !ok {
-		return OutOfPicture, ev
+		return OutOfPicture
 	}
 	var e error
 	switch ev.Kind {
@@ -518,7 +592,7 @@ func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 		e = a.inj.Wheel(ev.DY, ev.DX, nx, ny)
 	}
 	if e != nil {
-		return a.failed(e), ev
+		return a.failed(e)
 	}
 	if a.needClick && (ev.Kind == KindWheel || (ev.Kind == KindButton && ev.Down)) {
 		// A button press or wheel turn on the ordered channel, naming the
@@ -529,7 +603,8 @@ func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 		a.needClick = false
 		a.holdMoved = true
 	}
-	return Applied, ev
+	a.owner, a.ownedAt = a, now
+	return Applied
 }
 
 // lastText: the text message handled last, while nothing but moves came behind it. The page cuts a long text
@@ -600,13 +675,15 @@ func (a *Applier) checkDesktop(now time.Time) string {
 	if d != a.desk {
 		a.changedAt = now
 		if a.holds() {
-			a.needClick = true // the hold: see SecureSettle
-			a.holdMoved = true
+			a.everyoneClicks() // the hold: see SecureSettle
 		}
 		// The injector is still attached to the OLD desktop (Desktop only
 		// reads), so these key-ups go where the keys went down; if the old
 		// desktop no longer takes input, Deliver sends nothing to the new one.
-		a.releaseAll(ReasonDesktopChange)
+		for _, s := range a.seats {
+			s.releaseAll(ReasonDesktopChange)
+			s.deskMoved = s != a
+		}
 		a.desk = d
 		a.gen++
 		if a.gen == 0 {
@@ -647,7 +724,15 @@ func (a *Applier) ResizeOf(w, h, fullW, fullH int) bool {
 
 // dropButtons: every held mouse button is let go where the pointer is.
 func (a *Applier) dropButtons() {
-	if a.inj == nil || a.stopped {
+	for _, s := range a.seats {
+		if !s.stopped {
+			s.dropOwnButtons(ReasonScreenSize)
+		}
+	}
+}
+
+func (a *Applier) dropOwnButtons(reason byte) {
+	if a.inj == nil {
 		return
 	}
 	n := 0
@@ -659,7 +744,7 @@ func (a *Applier) dropButtons() {
 		}
 	}
 	if n > 0 {
-		a.notes = append(a.notes, ReleaseAck(ReasonScreenSize, nil))
+		a.notes = append(a.notes, ReleaseAck(reason, nil))
 	}
 }
 
@@ -817,18 +902,20 @@ func (a *Applier) Tick(now time.Time) bool {
 	}
 	for _, k := range sortedKeys(a.held) {
 		if now.Sub(a.held[k]) > HoldLimit {
-			_ = a.inj.Key(k.Scan, k.Ext, false)
-			delete(a.held, k)
+			a.up(k)
 			a.notes = append(a.notes, ReleaseAck(ReasonHeld30s, &k))
 		}
+	}
+	if len(a.buttons) > 0 && now.Sub(a.heard) > ButtonLimit { // rule 12
+		a.dropOwnButtons(ReasonHeld30s)
 	}
 	g := a.gen
 	a.checkDesktop(now)
 	// The page's state also changes when the hold's word does (the settle
 	// time ends, a click ended the wait).
 	w := a.HoldWord(now)
-	changed := g != a.gen || w != a.lastWord
-	a.lastWord = w
+	changed := g != a.gen || w != a.lastWord || a.deskMoved
+	a.lastWord, a.deskMoved = w, false
 	return changed
 }
 
@@ -849,8 +936,7 @@ func (a *Applier) releaseAll(reason byte) {
 	}
 	n := 0
 	for _, k := range sortedKeys(a.held) {
-		_ = a.inj.Key(k.Scan, k.Ext, false)
-		delete(a.held, k)
+		a.up(k)
 		n++
 	}
 	for b := byte(BtnLeft); b <= BtnX2; b++ {
@@ -870,6 +956,7 @@ func (a *Applier) releaseAll(reason byte) {
 func (a *Applier) Stop() {
 	a.releaseAll(ReasonStopped)
 	a.stopped = true
+	a.forget()
 }
 
 // Stopped: Stop was called.

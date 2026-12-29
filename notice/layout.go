@@ -12,7 +12,10 @@ package notice
 // of the primary monitor and, where the taskbar still overlaps that (auto
 // hide), beside it.
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // UnfoldFor: how long the whole sentence stays open, at start and after a
 // click on the mark.
@@ -28,7 +31,65 @@ const (
 	PanelWidthDIP  = 400 // the unfolded sentence, at most
 	PanelPadDIP    = 12
 	MinPanelWidDIP = 160
+	MaxPanelWidDIP = 720 // for several people
 )
+
+// Shape: the size of an open notice that names several people. Its text is long
+// (five names, one sentence for each guest), so it may be wider than one
+// person's, and where even that is too little its letters get smaller, and the
+// hint goes before any of the names do.
+type Shape struct {
+	W    int32 // of the whole panel
+	Pt   int32 // of the text
+	Hint bool
+	Fits bool // the whole text can be read
+}
+
+// ShapeFor: availW and availH are what the panel may take, in pixels at dpi.
+// text and hint give their height wrapped at a width, at a size in points. The
+// first shape that stays under a third of the height is taken, from the usual
+// width up; else the first that fits at all.
+func ShapeFor(availW, availH, dpi int32, text func(w, pt int32) int32, hint func(w int32) int32) Shape {
+	pad := Scale(PanelPadDIP, dpi)
+	inside := 3*pad + Scale(MarkIconDIP, dpi)
+	high := func(s Shape) int32 {
+		h := 2*pad + text(s.W-inside, s.Pt)
+		if s.Hint {
+			h += pad/2 + hint(s.W-inside)
+		}
+		return h
+	}
+	var widths []int32
+	for dip := int32(PanelWidthDIP); Scale(dip, dpi) < availW && dip <= MaxPanelWidDIP; dip += 80 {
+		widths = append(widths, Scale(dip, dpi))
+	}
+	if most := min(availW, Scale(MaxPanelWidDIP, dpi)); len(widths) == 0 || widths[len(widths)-1] < most {
+		widths = append(widths, most)
+	}
+	for _, w := range widths {
+		if s := (Shape{w, 10, true, true}); high(s) <= availH/3 {
+			return s
+		}
+	}
+	w := widths[len(widths)-1]
+	for _, s := range []Shape{{w, 10, true, true}, {w, 9, true, true}, {w, 9, false, true}, {w, 8, false, true}, {w, 7, false, true}} {
+		if high(s) <= availH {
+			return s
+		}
+	}
+	return Shape{w, 7, false, false}
+}
+
+// ErrNoRoom: a name would be missing on this screen.
+var ErrNoRoom = errors.New("notice: not every name fits this screen")
+
+// Refused: a notice that would leave a name out is not shown at all: whoever wanted in is refused.
+func (s Shape) Refused() error {
+	if !s.Fits {
+		return ErrNoRoom
+	}
+	return nil
+}
 
 type Rect struct{ L, T, R, B int32 }
 
@@ -123,6 +184,9 @@ type Fold struct {
 	For   time.Duration // 0 = UnfoldFor
 	until time.Time
 }
+
+// StartFor: a new notice that begins open for d, or folded (0).
+func (f *Fold) StartFor(d time.Duration, now time.Time) { f.until = now.Add(d) }
 
 func (f *Fold) opensFor() time.Duration {
 	if f.For > 0 {

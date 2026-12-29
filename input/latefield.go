@@ -47,6 +47,9 @@ func (l *Late) Acts(settle time.Duration) {
 	}
 }
 
+// OtherPerson: the next text is somebody else's: what the one before ended with is not for it.
+func (l *Late) OtherPerson() { l.carry = 0 }
+
 // Type: the text into the window that has the keyboard, whatever it is.
 func (l *Late) Type(f LateField, units []uint16) error {
 	focus := func() (h uintptr) { f.Step(func() { h = f.Focus() }); return h }

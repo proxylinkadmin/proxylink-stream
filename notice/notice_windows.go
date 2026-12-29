@@ -121,6 +121,7 @@ const (
 	dtSingleLine  = 0x20
 	dtCalcRect    = 0x400
 	dtNoPrefix    = 0x800
+	dtEditControl = 0x2000 // with dtWordBreak: a word longer than the line goes on in the next one
 	dtEndEllipsis = 0x8000
 
 	monitorDefaultToPrimary = 1
@@ -215,6 +216,11 @@ type state struct {
 	lit   uintptr
 	hand  uintptr
 	ticks int
+	// a notice for several people only (ShapeFor)
+	many  bool
+	shape Shape
+	fit   [3]int32 // the space and the DPI the shape is for
+	pt    int32    // of the text now; 0 = 10
 	// a support session's notice only (support.go)
 	end    []uint16 // the button's words; nil = no button
 	button Rect     // where it is now, inside the window
@@ -255,10 +261,13 @@ func taskbar() (Rect, int) {
 	return toRect(ab.Rc), int(ab.Edge)
 }
 
-func (s *state) fonts(dpi int32) {
-	if dpi == s.dpi && s.big != 0 {
+func (s *state) fonts(dpi int32) { s.fontsAt(dpi, 10) }
+
+func (s *state) fontsAt(dpi, pt int32) {
+	if dpi == s.dpi && s.big != 0 && pt == s.pt {
 		return
 	}
+	s.pt = pt
 	if s.big != 0 {
 		procDeleteObject.Call(s.big)
 	}
@@ -271,16 +280,29 @@ func (s *state) fonts(dpi int32) {
 		f, _, _ := procCreateFontW.Call(uintptr(h), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(face)))
 		return f
 	}
-	s.big, s.small, s.dpi = mk(10, 600), mk(9, 400), dpi
+	s.big, s.small, s.dpi = mk(pt, 600), mk(min(9, pt), 400), dpi
 }
 
 // measure: the size of txt in font f, wrapped at width w (w = 0: one line).
-func measure(dc, f uintptr, txt []uint16, w int32) (int32, int32) {
+func measure(dc, f uintptr, txt []uint16, w int32) (int32, int32) { return measureAs(dc, f, txt, w, 0) }
+
+// high: the height of a text of a notice for several people, wrapped at width w. Names are long there: a word
+// longer than the line is broken. Without that Windows measures at a wider width than the one asked for and says
+// nothing, and the last people are missing on the panel; so a width it did not keep never fits.
+func high(dc, f uintptr, txt []uint16, w int32) int32 {
+	got, h := measureAs(dc, f, txt, w, dtEditControl)
+	if got > w {
+		return 1 << 20
+	}
+	return h
+}
+
+func measureAs(dc, f uintptr, txt []uint16, w int32, more uintptr) (int32, int32) {
 	procSelectObject.Call(dc, f)
 	r := rect{0, 0, w, 0}
 	fl := uintptr(dtCalcRect | dtNoPrefix)
 	if w > 0 {
-		fl |= dtWordBreak
+		fl |= dtWordBreak | more
 	} else {
 		fl |= dtSingleLine
 	}
@@ -314,6 +336,9 @@ func (s *state) layout(now time.Time, raise bool) {
 		_, h1 := measure(dc, s.big, s.text, tw)
 		_, h2 := measure(dc, s.small, s.hint, tw)
 		w, h = pw, pad+h1+pad/2+h2+pad
+		if s.many {
+			w, h = s.shaped(dc, work, dpi)
+		}
 		if s.end != nil {
 			h += Scale(ButtonHeightDIP, dpi) + pad/2
 		}
@@ -348,6 +373,35 @@ func (s *state) layout(now time.Time, raise bool) {
 	if changed {
 		procInvalidateRect.Call(s.hwnd, 0, 1)
 	}
+}
+
+// shaped: the open panel for several people. The search runs once for each space and DPI, not on every tick.
+func (s *state) shaped(dc uintptr, work Rect, dpi int32) (w, h int32) {
+	margin, pad := Scale(MarginDIP, dpi), Scale(PanelPadDIP, dpi)
+	if at := [3]int32{work.W() - 2*margin, work.H() - 2*margin, dpi}; at != s.fit {
+		s.fit = at
+		s.shape = ShapeFor(at[0], at[1], dpi, func(w, pt int32) int32 {
+			s.fontsAt(dpi, pt)
+			return high(dc, s.big, s.text, w)
+		}, func(w int32) int32 { return high(dc, s.small, s.hint, w) })
+	}
+	s.fontsAt(dpi, s.shape.Pt)
+	tw := s.shape.W - 3*pad - Scale(MarkIconDIP, dpi)
+	h = 2*pad + high(dc, s.big, s.text, tw)
+	if s.shape.Hint {
+		h += pad/2 + high(dc, s.small, s.hint, tw)
+	}
+	return s.shape.W, h
+}
+
+// ShapeAt: how the open notice with this text would stand on another screen: its work area and its DPI. For
+// a test, where no screen of 1280x720 at 200% stands.
+func ShapeAt(text, lang string, work Rect, dpi int32) (sh Shape, w, h int32) {
+	s := &state{text: utf16(text), hint: utf16(Hint(lang))}
+	dc, _, _ := procGetDC.Call(0)
+	defer procReleaseDC.Call(0, dc)
+	w, h = s.shaped(dc, work, dpi)
+	return s.shape, w, h
 }
 
 func (s *state) buttonWidth(dc uintptr) int32 {
@@ -407,13 +461,20 @@ func (s *state) paint(h uintptr) {
 		procSelectObject.Call(dc, s.big)
 		procSetTextColor.Call(dc, colLit)
 		_, h1 := measure(dc, s.big, s.text, tw)
+		long := uintptr(0)
+		if s.many {
+			h1, long = high(dc, s.big, s.text, tw), dtEditControl
+		}
 		r1 := rect{x, pad, x + tw, pad + h1}
-		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(&s.text[0])), uintptr(len(s.text)-1), uintptr(unsafe.Pointer(&r1)), dtLeft|dtWordBreak|dtNoPrefix)
+		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(&s.text[0])), uintptr(len(s.text)-1), uintptr(unsafe.Pointer(&r1)), dtLeft|dtWordBreak|dtNoPrefix|long)
 		procSelectObject.Call(dc, s.small)
 		procSetTextColor.Call(dc, colMuted)
 		r2 := rect{x, r1.B + pad/2, x + tw, rc.B - pad}
 		if s.end != nil {
 			r2.B = s.button.T - pad/2
+		}
+		if s.many && !s.shape.Hint {
+			r2.B = r2.T
 		}
 		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(&s.hint[0])), uintptr(len(s.hint)-1), uintptr(unsafe.Pointer(&r2)), dtLeft|dtWordBreak|dtNoPrefix)
 	} else {
@@ -437,6 +498,12 @@ func (s *state) paint(h uintptr) {
 // (by the service's job object). It returns only on an error.
 func Show(text, mark string) error { return show(text, mark, Language(), nil) }
 
+// ShowPeople: ... for several people, or a guest: it begins open for `open` (0 = folded), and a click
+// opens it for `again`. shown: the event the service waits for (winsvc, stood), set once the window stands; 0 = none.
+func ShowPeople(text, mark string, open, again time.Duration, shown uintptr) error {
+	return showFor(text, mark, Language(), nil, &[2]time.Duration{open, again}, shown)
+}
+
 // ShowSupport: ... of a support session, in the language the support tool speaks, with the button that
 // ends the session. A press ends this process with ExitEnd.
 func ShowSupport(text, mark, lang string) error {
@@ -444,6 +511,10 @@ func ShowSupport(text, mark, lang string) error {
 }
 
 func show(text, mark, lang string, end []uint16) error {
+	return showFor(text, mark, lang, end, nil, 0)
+}
+
+func showFor(text, mark, lang string, end []uint16, many *[2]time.Duration, shown uintptr) error {
 	if text == "" || mark == "" {
 		return errors.New("notice: no text")
 	}
@@ -524,9 +595,27 @@ func show(text, mark, lang string, end []uint16) error {
 		return e
 	}
 	s.hwnd = hw
-	s.fold.Start(time.Now())
+	if s.fold.Start(time.Now()); many != nil {
+		s.many, s.fold.For = true, many[1]
+		s.fold.StartFor(many[0], time.Now())
+	}
+	if s.many { // also when it begins folded: a click opens it
+		mon, work, dpi := primary()
+		if work.Empty() {
+			work = mon
+		}
+		dc, _, _ := procGetDC.Call(hw)
+		s.shaped(dc, work, dpi)
+		procReleaseDC.Call(hw, dc)
+		if err := s.shape.Refused(); err != nil {
+			return err // the process ends, and the service keeps the notice before it (ChangeNotice)
+		}
+	}
 	s.layout(time.Now(), true)
 	procShowWindow.Call(hw, swShowNA)
+	if shown != 0 {
+		_ = windows.SetEvent(windows.Handle(shown))
+	}
 	procSetTimer.Call(hw, timerID, tickEvery, 0)
 	var m msg
 	for {

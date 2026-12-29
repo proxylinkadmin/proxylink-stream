@@ -81,8 +81,8 @@ func (x *sess) filesEndWait() time.Duration {
 	return filesEndWait
 }
 
-func (x *sess) filesWanted() bool {
-	return x.a.cfg.Files != nil && x.gs.rightsNow().FilesUsable()
+func (s *seat) filesWanted() bool {
+	return s.x.a.cfg.Files != nil && s.gs.rightsNow().FilesUsable()
 }
 
 // revokeErr marks a session end as a revoke.
@@ -101,7 +101,7 @@ func revokeCause(err error) bool {
 	return errors.As(err, &r) || errors.Is(err, grant.ErrRightsChanged)
 }
 
-func (x *sess) filesLive() bool { return time.Now().Before(x.gs.deadline()) }
+func (s *seat) filesLive() bool { return time.Now().Before(s.gs.deadline()) }
 
 func (x *sess) filesDesktop() string {
 	w := "Default"
@@ -112,18 +112,18 @@ func (x *sess) filesDesktop() string {
 	return w
 }
 
-func (x *sess) filesLoop() {
-	defer close(x.filesDone)
+func (s *seat) filesLoop(ctx context.Context) {
+	x := s.x
 	wait := filesBackoffMin
 	unpaired := time.Duration(0)
-	for x.ctx.Err() == nil {
+	for ctx.Err() == nil {
 		x.fc.dials.Add(1)
-		named, err := x.filesOnce()
+		named, err := s.filesOnce(ctx)
 		x.fc.ended.Add(1)
 		if err != nil {
 			x.fc.last.Store(trim(err.Error(), 120))
 		}
-		if x.ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
 		if named {
@@ -140,9 +140,9 @@ func (x *sess) filesLoop() {
 		if unpaired > next {
 			next = unpaired
 		}
-		x.a.logf("session %x: files connection: %v; again in %s", x.start.Session[:4], err, next)
+		x.a.logf("session %x: files connection: %v; again in %s", s.session[:4], err, next)
 		select {
-		case <-x.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-time.After(next):
 		}
@@ -154,9 +154,10 @@ func (x *sess) filesLoop() {
 
 // filesOnce: one files connection, until it ends. named: the server paired it
 // with this session (its Hello came).
-func (x *sess) filesOnce() (named bool, err error) {
+func (s *seat) filesOnce(ctx context.Context) (named bool, err error) {
+	x := s.x
 	cfg := x.a.cfg
-	c, err := cfg.Dial(x.ctx, cfg.Server.String())
+	c, err := cfg.Dial(ctx, cfg.Server.String())
 	if err != nil {
 		return false, err
 	}
@@ -167,11 +168,11 @@ func (x *sess) filesOnce() (named bool, err error) {
 	}
 	x.fc.connected.Add(1)
 	fc.SetDeadAfter(filesDead)
-	// Link: the link the verified START grant named (x.link). In the product the server's Start
+	// Link: the link the verified START grant named (s.link). In the product the server's Start
 	// names none (0), and every transfer the ProxyLink server signs names the service's id.
-	w := &xfer.Worker{Conn: fc, Svc: cfg.Files, GrantPub: cfg.GrantPub, Device: cfg.Device, Link: x.link,
-		Session: x.start.Session, Rights: x.gs.rightsNow(), InputKey: x.key, ListSeq: &x.listSeq, Spent: &x.filesSpent, Live: x.filesLive, Desktop: x.filesDesktop,
-		Held: x.inputHeld.Load, Shown: x.sentFrames, LockGrace: cfg.FilesLockGrace, Logf: x.a.logf}
+	w := &xfer.Worker{Conn: fc, Svc: cfg.Files, GrantPub: cfg.GrantPub, Device: cfg.Device, Link: s.link,
+		Session: s.session, Rights: s.gs.rightsNow(), InputKey: s.key, ListSeq: s.listSeq, Spent: s.filesSpent, Live: s.filesLive, Desktop: x.filesDesktop,
+		Held: s.inputHeld.Load, Shown: x.sentFrames, LockGrace: cfg.FilesLockGrace, Logf: x.a.logf}
 	wctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stop := make(chan struct{})
@@ -179,8 +180,8 @@ func (x *sess) filesOnce() (named bool, err error) {
 	go func() {
 		select {
 		case <-stop:
-		case <-x.ctx.Done():
-			if revokeCause(context.Cause(x.ctx)) {
+		case <-ctx.Done():
+			if revokeCause(context.Cause(ctx)) {
 				w.Stop() // the part is deleted
 			}
 			cancel()
@@ -191,7 +192,7 @@ func (x *sess) filesOnce() (named bool, err error) {
 }
 
 func (x *sess) filesStats() *FilesStats {
-	if !x.filesWanted() {
+	if !x.first().filesWanted() && x.fc.dials.Load() == 0 {
 		return nil
 	}
 	st := &FilesStats{Dials: x.fc.dials.Load(), Connected: x.fc.connected.Load(), Ended: x.fc.ended.Load(), Unpaired: x.fc.unpaired.Load()}

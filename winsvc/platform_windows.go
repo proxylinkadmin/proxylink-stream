@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -120,13 +121,15 @@ func envBlock(env []string) []uint16 {
 
 // platform is svcpipe.Platform for ONE worker's console session.
 type platform struct {
-	sid    uint32
-	logf   func(string, ...any)
-	mu     sync.Mutex
-	notice windows.Handle // the notice's job
-	args   [3]string      // its text (en, el) and mark, for NudgeNotice
-	gen    uint64         // which notice is the current one
-	closed bool           // the current notice ended on the PC (not by us)
+	sid  uint32
+	logf func(string, ...any)
+	// showing: one change of the notice at a time (a clipboard request nudges beside the others)
+	showing sync.Mutex
+	mu      sync.Mutex
+	notice  windows.Handle // the notice's job
+	args    []string       // its process's arguments, for NudgeNotice
+	gen     uint64         // which notice is the current one
+	closed  bool           // the current notice ended on the PC (not by us)
 	// The files and the clipboard of a support session only (supportfiles_windows.go), nil on a managed PC. started gets
 	// the process handle spawnHelper would close, and closes it; job is the caller's.
 	asPerson func(windows.Token) (windows.Token, error)
@@ -134,27 +137,107 @@ type platform struct {
 }
 
 func (p *platform) ShowNotice(en, el, mark string) (string, error) {
-	p.EndNotice()
-	tok, env, err := userToken(p.sid)
+	p.showing.Lock()
+	defer p.showing.Unlock()
+	return p.showNotice([]string{en, el, mark})
+}
+
+// showNotice: with showing held.
+func (p *platform) showNotice(args []string) (string, error) {
+	p.endNotice()
+	job, proc, err := p.startNotice(args, 0)
 	if errors.Is(err, svcpipe.ErrNoUser) {
 		return "no_user", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	defer tok.Close()
-	job, err := killOnCloseJob()
+	p.stands(job, proc, args)
+	return "shown", nil
+}
+
+// ChangeNotice (svcpipe.ManyPeople): the new notice stands on the screen before the old one is ended;
+// when it does not, the old one is left as it is.
+func (p *platform) ChangeNotice(n svcpipe.Notice) (string, error) {
+	p.showing.Lock()
+	defer p.showing.Unlock()
+	p.mu.Lock()
+	closed := p.notice != 0 && p.closed
+	p.mu.Unlock()
+	if closed && n.Left {
+		return "closed", nil
+	}
+	ms := func(d time.Duration) string { return fmt.Sprint(d.Milliseconds()) }
+	return p.changeNotice([]string{n.EN, n.EL, n.MarkEN, n.MarkEL, ms(n.Open), ms(n.Again)})
+}
+
+// changeNotice: with showing held.
+func (p *platform) changeNotice(args []string) (string, error) {
+	p.mu.Lock()
+	old := p.notice
+	p.mu.Unlock()
+	err := swapNotice(func() (stays func() error, drop, stand func(), err error) {
+		// the one thing it can tell: that its window stands
+		shown, err := windows.CreateEvent(&windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), InheritHandle: 1}, 1, 0, nil)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		job, proc, err := p.startNotice(args, shown)
+		if err != nil {
+			windows.CloseHandle(shown)
+			return nil, nil, nil, err
+		}
+		stays = func() error {
+			defer windows.CloseHandle(shown)
+			first, _ := windows.WaitForMultipleObjects([]windows.Handle{shown, proc}, false, noticeShown)
+			return stood(first)
+		}
+		drop = func() { windows.CloseHandle(proc); windows.CloseHandle(job) }
+		return stays, drop, func() { p.stands(job, proc, args) }, nil
+	}, func() {
+		if old != 0 {
+			windows.CloseHandle(old)
+		}
+	})
+	if errors.Is(err, svcpipe.ErrNoUser) {
+		p.endNotice()
+		return "no_user", nil
+	}
 	if err != nil {
 		return "", err
 	}
-	sp, err := spawn(tok, job, []string{"notice", en, el, mark}, 0, 0, nil, env, false, p.logf)
+	return "shown", nil
+}
+
+// startNotice: a notice process with the signed-in user's token, in a job of its own. shown: the event it sets once
+// its window stands (for several people), 0 = none.
+func (p *platform) startNotice(args []string, shown windows.Handle) (job, proc windows.Handle, err error) {
+	tok, env, err := userToken(p.sid)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tok.Close()
+	if job, err = killOnCloseJob(); err != nil {
+		return 0, 0, err
+	}
+	var sp *spawned
+	if len(args) == 6 { // several people: both languages' text and mark, how long it is open and opens again
+		sp, err = spawn(tok, job, []string{"notice", args[0], args[1], args[2], args[3], args[4], args[5], fmt.Sprint(uintptr(shown))}, 0, 0, []windows.Handle{shown}, env, false, p.logf)
+	} else {
+		sp, err = spawn(tok, job, []string{"notice", args[0], args[1], args[2]}, 0, 0, nil, env, false, p.logf)
+	}
 	if err != nil {
 		windows.CloseHandle(job)
-		return "", err
+		return 0, 0, err
 	}
+	return job, sp.proc, nil
+}
+
+// stands: this notice is the current one now.
+func (p *platform) stands(job, proc windows.Handle, args []string) {
 	p.mu.Lock()
 	p.notice = job
-	p.args = [3]string{en, el, mark}
+	p.args = args
 	p.gen++
 	p.closed = false
 	gen := p.gen
@@ -175,13 +258,15 @@ func (p *platform) ShowNotice(en, el, mark string) (string, error) {
 		if mine {
 			p.logf("service: the notice was closed on the PC while the session is open")
 		}
-	}(sp.proc)
-	return "shown", nil
+	}(proc)
 }
 
 // NudgeNotice: the same notice again, as a new process, which opens for
-// notice.UnfoldFor. Only while the current one is still running.
+// notice.UnfoldFor. Only while the current one is still running. For several people it takes the old
+// one's place as in ChangeNotice: when it cannot be shown, the old one still names everybody.
 func (p *platform) NudgeNotice() {
+	p.showing.Lock()
+	defer p.showing.Unlock()
 	p.mu.Lock()
 	ok := p.notice != 0 && !p.closed
 	a := p.args
@@ -189,12 +274,24 @@ func (p *platform) NudgeNotice() {
 	if !ok {
 		return
 	}
-	if _, err := p.ShowNotice(a[0], a[1], a[2]); err != nil {
+	show := p.showNotice
+	if len(a) == 6 {
+		a = append([]string{}, a...)
+		a[4] = a[5] // for several people: open, as after a click
+		show = p.changeNotice
+	}
+	if _, err := show(a); err != nil {
 		p.logf("service: notice (again): %v", err)
 	}
 }
 
 func (p *platform) EndNotice() {
+	p.showing.Lock()
+	defer p.showing.Unlock()
+	p.endNotice()
+}
+
+func (p *platform) endNotice() {
 	p.mu.Lock()
 	j := p.notice
 	p.notice = 0

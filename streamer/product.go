@@ -104,7 +104,19 @@ func (a *Agent) newNonce(kind grant.Kind) ([grant.NonceLen]byte, error) {
 
 // forgetKeys: the session's input key is zeroed when the session ended.
 // (The X25519 box key is an opaque crypto/ecdh value Go cannot zero; it is dropped.)
-func (x *sess) forgetKeys() { clear(x.key) }
+func (x *sess) forgetKeys() {
+	x.seatMu.Lock()
+	one := x.first0
+	x.seatMu.Unlock()
+	if one == nil { // it ended before anybody was in: nobody else has the key
+		clear(x.key)
+	} else {
+		one.forgetKey() // also when they left before the picture's end
+	}
+	for _, s := range x.everybody() {
+		s.forgetKey()
+	}
+}
 
 // ErrGrantRanOut: the session's newest verified grant ran out: the PC stops by itself.
 var ErrGrantRanOut = errors.New("grant ran out: no renew verified in time")
@@ -123,9 +135,10 @@ func (x *sess) expiryWatch() {
 			return
 		case <-t.C:
 		}
-		if time.Now().After(x.gs.deadline()) {
-			x.cancel(asRevoke(ErrGrantRanOut))
-			return
+		for _, s := range x.everybody() { // each person's own; the last one's is the picture's
+			if time.Now().After(s.gs.deadline()) {
+				x.endSeat(s, asRevoke(ErrGrantRanOut))
+			}
 		}
 	}
 }

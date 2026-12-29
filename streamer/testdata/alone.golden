@@ -1,0 +1,132 @@
+== to the server
+N 0102030405064708890a0b0c0d0e0f104242424242424242424242424242424242424242424242424242424242424242132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472
+H {"proto":3,"codec":"VP8","fmtp":"","w":320,"h":180,"fps":30,"encoder":"fake-VP8","capture":"two-screens","udp_port":0,"ssrc":1111638595,"input":"scancode","gen":1,"notice":"shown","outputs":1}
+i {"desktop":"Default","secure":false,"gen":1,"layout":"EL 0408","sas":"services","w":320,"h":180}
+i {"desktop":"Default","secure":false,"gen":1,"layout":"EL 0408","sas":"services","w":320,"h":180,"out":"AQEAAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+A 69000000000000000141040800000000
+A 69000000000000000241040800000000
+A 69000000000000000341040800000000
+A 69000000000000000441040800000000
+A 69000000000000000541040800000000
+A 69000000000000000641040800000000
+A 69000000000000000741040800000000
+A 69000000000000000841040800000000
+A 69000000000000000941040800000000
+A 69000000000000000a41040800000000
+A 69000000000000000b41040800000000
+A 69000000000000000c46040800000000
+A 69000000000000000d01040800000000
+A 69000000000000000e01040800000000
+A 69000000000000000f01040800000000
+A 69000000000000001008040800000000
+A 69000000000000001101000000000000
+A 69000000000000001241040800000000
+A 69000000000000001341040800000000
+A 69000000000000001441040800000000
+A 69000000000000001541040800000000
+A 69000000000000001641040800000000
+A 69000000000000001741040800000000
+C 00000000000000180000000000000015010050004360143639453303f72cce89a9b6efef26
+A 69000000000000001801000000020000
+C 000000000000001900000000000000000000500043a6709a307010d211301e8d0c6f1f5766
+A 69000000000000001901000000020000
+A 69000000000000001a01000000000000
+i {"desktop":"Winlogon","secure":true,"gen":2,"layout":"EL 0408","sas":"services","hold":"wait","w":320,"h":180,"out":"AQEAAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+A 69000000000000001bc7040800000000
+A 69000000000000001cc7040800000000
+i {"desktop":"Winlogon","secure":false,"gen":2,"layout":"EL 0408","sas":"services","hold":"click","w":320,"h":180,"out":"AQEAAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+A 69000000000000001dc7040800000000
+A 69000000000000001ec7040800000000
+i {"desktop":"Winlogon","secure":false,"gen":2,"layout":"EL 0408","sas":"services","w":320,"h":180,"out":"AQEAAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+A 69000000000000001f01040800000000
+A 69000000000000002001040800000000
+A 690000000000000021c1040800000000
+A 690000000000000022c1040800000000
+i {"desktop":"Default","secure":true,"gen":3,"layout":"EL 0408","sas":"services","hold":"wait","w":320,"h":180,"out":"AQEAAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+A 690000000000000023c7040800000000
+A 690000000000000024c7040800000000
+i {"desktop":"Default","secure":false,"gen":3,"layout":"EL 0408","sas":"services","hold":"click","w":320,"h":180,"out":"AQEAAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+A 690000000000000025c7040800000000
+A 690000000000000026c7040800000000
+i {"desktop":"Default","secure":false,"gen":3,"layout":"EL 0408","sas":"services","w":320,"h":180,"out":"AQEAAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+A 69000000000000002701040800000000
+A 69000000000000002801040800000000
+A 69000000000000002941040800000000
+A 69000000000000002a41040800000000
+A 69000000000000002b01040800000000
+i {"desktop":"Default","secure":false,"gen":4,"layout":"EL 0408","sas":"services","w":320,"h":180,"out":"AQIBAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+i {"desktop":"Default","secure":false,"gen":4,"layout":"EL 0408","sas":"services","w":320,"h":180,"out":"AQIBAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+A 69000000000000002c01040800000000
+A 69000000000000002d01040800000000
+i {"desktop":"Default","secure":false,"gen":5,"layout":"EL 0408","sas":"services","w":160,"h":90,"out":"AQIBAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+i {"desktop":"Default","secure":false,"gen":5,"layout":"EL 0408","sas":"services","w":160,"h":90,"out":"AQIBAAAAAAEBAAAAAAFAALQCAAFAAAABQAC0"}
+N 0102030405064708890a0b0c0d0e0f104242424242424242424242424242424242424242424242424242424242424242132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472
+A 69000000000000002e41040800000000
+A 69000000000000002f41040800000000
+A 69000000000000003041040800000000
+A 72000000000000000042000000250000
+A 69000000000000003101040800000000
+A 69000000000000003241040800000000
+A 72000000000000000005000000000000
+A 69000000000000003301040800000000
+A 69000000000000003441040800000000
+A 69000000000000003541040800000000
+A 69000000000000003641040800000000
+A 72000000000000000006000000000000
+N 0202030405064708890a0b0c0d0e0f104242424242424242424242424242424242424242424242424242424242424242132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472
+H {"proto":3,"codec":"VP8","fmtp":"","w":320,"h":180,"fps":30,"encoder":"fake-VP8","capture":"two-screens","udp_port":0,"ssrc":1111638595,"input":"scancode","gen":1,"notice":"shown","outputs":1}
+X 6772616e742072616e206f75743a206e6f2072656e657720766572696669656420696e2074696d65
+== to Windows
+key 23 false true
+key 23 false false
+key 2a false true
+key 1e false true
+key 1e false false
+key 2a false false
+key 38 true true
+key 12 false true
+key 12 false false
+key 38 true false
+text [3b1 3ac]
+move 1026 3661
+button 1 true true 1026 3661
+move 5128 14645
+move 9230 29289
+button 1 false true 9230 29289
+wheel -120 0 9230 29289
+clipboard set [68 69]
+key 1d false true
+key 2f false true
+key 2f false false
+key 2e false true
+key 2e false false
+key 1d false false
+ctrl+alt+del
+button 1 true true 2051 7322
+button 1 false true 2051 7322
+key 20 false true
+key 20 false false
+button 1 true true 2051 7322
+button 1 false true 2051 7322
+key 20 false true
+key 20 false false
+button 1 true true 35896 10984
+button 1 false true 35896 10984
+key 24 false true
+key 24 false false
+key 25 false true
+key 25 false false
+key 25 false false
+key 2a false true
+key 2a false false
+key 2a false false
+key 26 false true
+key 26 false false
+key 2a false true
+key 2a false false
+== the notice
+show "ProxyLink: technician Maria (Example MSP) connected. They can see this screen, use the mouse and keyboard, put text on this PC's clipboard, read text from this PC's clipboard and copy files to and from this PC as the signed-in user." "ProxyLink: συνδέθηκε τεχνικός: Maria (Example MSP). Μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο, να βάζει κείμενο στο πρόχειρο αυτού του υπολογιστή, να διαβάζει κείμενο από το πρόχειρο αυτού του υπολογιστή και να αντιγράφει αρχεία προς και από αυτόν τον υπολογιστή ως ο συνδεδεμένος χρήστης." "ProxyLink · MA"
+nudge
+end
+show "ProxyLink: technician Maria (Example MSP) connected. They can see this screen." "ProxyLink: συνδέθηκε τεχνικός: Maria (Example MSP). Μπορεί να βλέπει αυτή την οθόνη." "ProxyLink · MA"
+end

@@ -42,7 +42,7 @@ import (
 // It can still be set at build time: -ldflags "-X github.com/proxylinkadmin/proxylink-stream/pcenrol.Version=1.2.3".
 // The install refuses to enrol with a version of another shape (the job matches the line against
 // its own release).
-var Version = "0.1.2"
+var Version = "0.1.3"
 
 var (
 	// VersionRE: StreamInstallPs::VERSION_SHAPE.

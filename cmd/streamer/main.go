@@ -137,6 +137,20 @@ func main() {
 		}
 	case "notice":
 		// the USER's process: the text is on its command line, it has no channel
+		if len(args) == 7 { // several people, or a guest (svcpipe.Notice); the last: the event that says it is shown
+			open, err := strconv.Atoi(args[4])
+			again, err2 := strconv.Atoi(args[5])
+			shown, err3 := strconv.ParseUint(args[6], 10, 64)
+			if err != nil || err2 != nil || err3 != nil {
+				os.Exit(2)
+			}
+			i := 0
+			if notice.Language() == "el" {
+				i = 1
+			}
+			_ = notice.ShowPeople(args[i], args[2+i], time.Duration(open)*time.Millisecond, time.Duration(again)*time.Millisecond, uintptr(shown))
+			os.Exit(1)
+		}
 		if len(args) != 3 {
 			os.Exit(2)
 		}
@@ -483,6 +497,10 @@ func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(conte
 	}
 	runAgent(ctx, st, lg, dial, svc, cfg.Options, func(c *streamer.Config) {
 		c.Server, c.Device, c.Priv, c.RelayPub, c.GrantPub, c.Product = server, cfg.Device, priv, relayPub, grantPub, product
+		if cl, ok := svc.(*svcpipe.Client); ok && product != nil {
+			cl.Apart = true
+			c.SeatService = func(n uint16) streamer.SeatService { return cl.Seat(n) } // several people on one picture
+		}
 		c.OnSession = func(on bool) error { return writeSessionState(st, on) }
 	})
 }

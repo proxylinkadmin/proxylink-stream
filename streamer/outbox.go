@@ -4,6 +4,7 @@
 package streamer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -48,6 +49,8 @@ type outMsg struct {
 
 type outbox struct {
 	x    *sess
+	ctx  context.Context // the person's part of the session
+	end  func(error)     // ... and what ends it
 	send func(byte, []byte) error
 	done chan struct{} // the writer has ended
 
@@ -60,7 +63,13 @@ type outbox struct {
 }
 
 func newOutbox(x *sess, send func(byte, []byte) error) *outbox {
-	o := &outbox{x: x, send: send, done: make(chan struct{})}
+	return newSeatOutbox(x, x.ctx, func(err error) { x.cancel(err) }, send)
+}
+
+// newSeatOutbox: one person's. Each has their own queue and writer: one whose answers pile up loses their
+// own part of the session. A connection that broke is everybody's.
+func newSeatOutbox(x *sess, ctx context.Context, end func(error), send func(byte, []byte) error) *outbox {
+	o := &outbox{x: x, ctx: ctx, end: end, send: send, done: make(chan struct{})}
 	o.more = sync.NewCond(&o.mu)
 	go o.run()
 	return o
@@ -82,8 +91,16 @@ func (o *outbox) putAcks(b []byte) {
 		o.q = append(o.q, outMsg{typ: pcctl.TypeAck, p: append([]byte(nil), b...)})
 	}
 	if o.acks += n; o.acks > maxAcks {
-		o.x.cancel(errAnswersFull)
+		o.end(errAnswersFull)
 	}
+	o.more.Signal()
+}
+
+// putHello: what a person who joins hears first, before any word about input.
+func (o *outbox) putHello(p []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.q = append(o.q, outMsg{typ: pcctl.TypeHello, p: p})
 	o.more.Signal()
 }
 
@@ -97,7 +114,7 @@ func (o *outbox) putState(p []byte, desk string, key bool) {
 	if o.states++; o.states > maxStates {
 		o.dropOldStatesLocked()
 		if o.states > maxStates {
-			o.x.cancel(errAnswersFull) // that many changes of desktop: none may be dropped
+			o.end(errAnswersFull) // that many changes of desktop: none may be dropped
 		}
 	}
 	o.more.Signal()
@@ -180,6 +197,8 @@ func (o *outbox) run() {
 			return
 		}
 		switch m.typ {
+		case pcctl.TypeHello:
+			o.failed(o.send(pcctl.TypeHello, m.p))
 		case pcctl.TypeAck:
 			o.writeAcks(m.p)
 		case pcctl.TypeInputState:
@@ -212,7 +231,7 @@ func (o *outbox) writeAcks(p []byte) {
 // writeText: the PC's clipboard leaves only while the server is heard and the session runs, asked at the
 // last moment there is.
 func (o *outbox) writeText(m outMsg) {
-	stopped := o.x.ctx.Err() != nil || o.x.line.silent(time.Now())
+	stopped := o.ctx.Err() != nil || o.x.line.silent(time.Now())
 	if !stopped {
 		err := o.send(pcctl.TypeClipText, m.p)
 		if o.failed(err) {

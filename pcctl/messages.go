@@ -70,6 +70,8 @@ type Hello struct {
 	// Outputs: 1 when this PC lists its screens (InputState.Out) and shows another one when asked
 	// (package input, KindOutput). Absent: one screen, the main one, as before.
 	Outputs int `json:"outputs,omitempty"`
+	// Seats: how many people this PC takes on one picture (TypeSeat). Absent: one, as before.
+	Seats int `json:"seats,omitempty"`
 }
 
 // InputState is the PC's word about input, sent when it changes.
@@ -93,6 +95,9 @@ type InputState struct {
 	// not said (one screen, or a PC that does not list them). A reader that does not know the
 	// field ignores it; with it the whole message stays under 512 bytes (a test holds that).
 	Out string `json:"out,omitempty"`
+	// Held: somebody else on this picture holds a key or a mouse button down. Never while one
+	// person is alone.
+	Held bool `json:"held,omitempty"`
 }
 
 func (s InputState) Marshal() []byte { b, _ := json.Marshal(s); return b }

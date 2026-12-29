@@ -45,7 +45,19 @@ the binary, and of the code that parts of the VP8 encoder follow, are in
   file names are always refused (see `xfer/names.go`).
 - **The person at the PC is told.** While a session is open a notice in the
   corner of the screen says that a technician is connected and what they can
-  do.
+  do. With several people, or a guest, one notice names them all, and somebody
+  whom it has no room to name is not let in. Who came in while nobody was signed
+  in is named after the sign-in, when the server next renews their grant.
+- **Several people can be connected at once**, up to five, on one picture. Each
+  has their own signed grant, checked on the PC, and nobody gets a right
+  from another person's grant. The PC decides whose input goes in when two work
+  at the same time (`input/seats.go`).
+- **A guest** (somebody who came in with a share link) can see the screen and,
+  if the grant says so, use the mouse and keyboard, and then do what the person
+  signed in at the PC can do. ProxyLink's own clipboard and file functions,
+  Windows' secure screen (sign-in, lock) and Ctrl+Alt+Del are not open to a
+  guest. Where Windows is set to show its permission prompts on the normal
+  desktop, a guest with the mouse and keyboard can answer them.
 
 ## Two builds
 
@@ -59,10 +71,10 @@ in files built with `-tags input`.
 
 This branch, `stream-0.1`, is the line of the program for managed PCs. The
 program for one support session, which ProxyLink's support tool downloads, is
-released from the branch `main` (tag `support-v0.2.0`). Its source is here too,
-with the later repairs that both programs share, but no support program is
-released from this branch: one built from it has no version and serves no
-session.
+released from the branch `main` (tag `support-v0.2.1`). An older state of its
+source is here too, because the two programs share most of their code, but no
+support program is released from this branch: one built from it has no version
+and serves no session.
 
 ## Which video encoder a session gets
 
@@ -107,13 +119,13 @@ host) and this command, from a clean clone of the release commit:
 ```
 git clone https://github.com/proxylinkadmin/proxylink-stream.git
 cd proxylink-stream
-git checkout v0.1.2
+git checkout v0.1.3
 go version     # go version go1.22.2 linux/amd64
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags input -o streamer-input.exe ./cmd/streamer
 sha256sum streamer-input.exe
 ```
 
-No `-ldflags` are needed: the release version (`0.1.2` for tag `v0.1.2`) is
+No `-ldflags` are needed: the release version (`0.1.3` for tag `v0.1.3`) is
 written in `pcenrol/pcenrol.go` in the tagged commit. `-trimpath` keeps local
 paths out of the binary, and nothing in the build records the time of the
 build, so with the same Go version, the same commit and these flags the output

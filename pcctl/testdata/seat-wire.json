@@ -1,0 +1,165 @@
+{
+  "type": "Q",
+  "max_seats": 5,
+  "hello": "\"seats\":5",
+  "held": "\"held\":true",
+  "words": [
+    {
+      "name": "somebody joins",
+      "to": "pc",
+      "seat": 1,
+      "inner": "S",
+      "payload": "abababababababababababababababab000000000000000000000000000000",
+      "message": "000153abababababababababababababababab000000000000000000000000000000"
+    },
+    {
+      "name": "the grant for them",
+      "to": "pc",
+      "seat": 1,
+      "inner": "G",
+      "payload": "504c5347310a",
+      "message": "000147504c5347310a"
+    },
+    {
+      "name": "go",
+      "to": "pc",
+      "seat": 1,
+      "inner": "g",
+      "payload": "",
+      "message": "000167"
+    },
+    {
+      "name": "a new grant is due",
+      "to": "pc",
+      "seat": 1,
+      "inner": "r",
+      "payload": "",
+      "message": "000172"
+    },
+    {
+      "name": "input",
+      "to": "pc",
+      "seat": 258,
+      "inner": "I",
+      "payload": "010203",
+      "message": "010249010203"
+    },
+    {
+      "name": "no more input, ever",
+      "to": "pc",
+      "seat": 1,
+      "inner": "Z",
+      "payload": "",
+      "message": "00015a"
+    },
+    {
+      "name": "let go, and go on",
+      "to": "pc",
+      "seat": 1,
+      "inner": "L",
+      "payload": "",
+      "message": "00014c"
+    },
+    {
+      "name": "files for this seat",
+      "to": "pc",
+      "seat": 1,
+      "inner": "F",
+      "payload": "01",
+      "message": "00014601"
+    },
+    {
+      "name": "files no longer for the first one",
+      "to": "pc",
+      "seat": 0,
+      "inner": "F",
+      "payload": "00",
+      "message": "00004600"
+    },
+    {
+      "name": "this seat's end",
+      "to": "pc",
+      "seat": 1,
+      "inner": "X",
+      "payload": "7669657765722d676f6e65",
+      "message": "0001587669657765722d676f6e65"
+    },
+    {
+      "name": "this seat's end, revoked",
+      "to": "pc",
+      "seat": 1,
+      "inner": "X",
+      "payload": "017265766f6b6564",
+      "message": "000158017265766f6b6564"
+    },
+    {
+      "name": "the first one's end while others stay",
+      "to": "pc",
+      "seat": 0,
+      "inner": "X",
+      "payload": "656e646564",
+      "message": "000058656e646564"
+    },
+    {
+      "name": "nonce",
+      "to": "ingest",
+      "seat": 1,
+      "inner": "N",
+      "payload": "abababababababababababababababab00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "message": "00014eabababababababababababababababab00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "hello",
+      "to": "ingest",
+      "seat": 1,
+      "inner": "H",
+      "payload": "7b2270726f746f223a302c22636f646563223a22565038222c22666d7470223a22222c2277223a313932302c2268223a313038302c22667073223a302c22656e636f646572223a22222c2263617074757265223a22222c227564705f706f7274223a302c2273737263223a372c22696e707574223a22222c2267656e223a302c226e6f74696365223a22222c227365617473223a357d",
+      "message": "0001487b2270726f746f223a302c22636f646563223a22565038222c22666d7470223a22222c2277223a313932302c2268223a313038302c22667073223a302c22656e636f646572223a22222c2263617074757265223a22222c227564705f706f7274223a302c2273737263223a372c22696e707574223a22222c2267656e223a302c226e6f74696365223a22222c227365617473223a357d"
+    },
+    {
+      "name": "refused",
+      "to": "ingest",
+      "seat": 6,
+      "inner": "E",
+      "payload": "627573793a20657665727920736561742069732074616b656e",
+      "message": "000645627573793a20657665727920736561742069732074616b656e"
+    },
+    {
+      "name": "answers",
+      "to": "ingest",
+      "seat": 1,
+      "inner": "A",
+      "payload": "00",
+      "message": "00014100"
+    },
+    {
+      "name": "the state of input",
+      "to": "ingest",
+      "seat": 1,
+      "inner": "i",
+      "payload": "7b226465736b746f70223a2244656661756c74222c22736563757265223a66616c73652c2267656e223a332c226c61796f7574223a22222c22736173223a22222c2268656c64223a747275657d",
+      "message": "0001697b226465736b746f70223a2244656661756c74222c22736563757265223a66616c73652c2267656e223a332c226c61796f7574223a22222c22736173223a22222c2268656c64223a747275657d"
+    },
+    {
+      "name": "clipboard",
+      "to": "ingest",
+      "seat": 1,
+      "inner": "C",
+      "payload": "09",
+      "message": "00014309"
+    },
+    {
+      "name": "the PC ended this seat",
+      "to": "ingest",
+      "seat": 1,
+      "inner": "X",
+      "payload": "656e646564",
+      "message": "000158656e646564"
+    }
+  ],
+  "dropped": [
+    "",
+    "00",
+    "0001"
+  ]
+}

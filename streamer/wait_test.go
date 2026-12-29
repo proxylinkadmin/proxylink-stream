@@ -79,7 +79,7 @@ func newWaitRig(t *testing.T, set func(*waitRig)) *waitRig {
 	return r
 }
 
-func (r *waitRig) send(e input.Event) { r.x.takeInput(r.fwd(r.t, e), true) }
+func (r *waitRig) send(e input.Event) { r.x.first().takeInput(r.fwd(r.t, e), true) }
 
 func (r *waitRig) until(what string, most time.Duration, f func() bool) time.Duration {
 	r.t.Helper()
@@ -207,21 +207,21 @@ func TestAFullQueueOfMovesStillTakesAKeyUp(t *testing.T) {
 	r := newLoopRig(t)
 	move := r.fwd(t, input.Event{Kind: input.KindMove, Gen: 1, X: 1, Y: 1})
 	for i := 0; i < 1000; i++ {
-		r.x.takeInput(move, true)
+		r.x.first().takeInput(move, true)
 	}
 	if n := len(r.x.inputCh); n != queueMoves {
 		t.Fatalf("%d moves queued", n)
 	}
 	down, up := r.fwd(t, key(scanA, true)), r.fwd(t, key(scanA, false))
 	for i := 0; i < 1000; i++ {
-		r.x.takeInput(down, true)
+		r.x.first().takeInput(down, true)
 	}
 	if n := len(r.x.inputCh); n != cap(r.x.inputCh)-queueUps {
 		t.Fatalf("%d queued", n)
 	}
 	for _, m := range [][]byte{up, r.fwd(t, input.Event{Kind: input.KindButton, Gen: 1, X: 1, Y: 1, Button: input.BtnLeft}), r.fwd(t, input.Event{Kind: input.KindRelease})} {
 		n := len(r.x.inputCh)
-		r.x.takeInput(m, true)
+		r.x.first().takeInput(m, true)
 		if len(r.x.inputCh) != n+1 {
 			t.Errorf("%q was dropped", m[9])
 		}
@@ -320,7 +320,7 @@ func TestAFloodBehindAWaitIsStillCapped(t *testing.T) {
 	}
 	began := time.Now()
 	for _, m := range flood {
-		r.x.takeInput(m, true)
+		r.x.first().takeInput(m, true)
 	}
 	took := time.Since(began)
 	r.until("the answers", 5*time.Second, func() bool { return r.results()[input.RateCapped] > 0 && len(r.x.inputCh) == 0 })

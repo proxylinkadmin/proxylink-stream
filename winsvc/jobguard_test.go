@@ -20,7 +20,7 @@ import (
 func TestEveryWorkerGetsAJobOfItsOwn(t *testing.T) {
 	jobMakers := map[string]bool{"killOnCloseJob": true, "KillOnCloseJob": true, "KillOnCloseJobOf": true, "CreateJobObject": true}
 	// who may make a job: one per process it starts, each a local variable of that call
-	mayMake := map[string]bool{"startWorkerWith": true, "killOnCloseJob": true, "ShowNotice": true, "StartHelper": true,
+	mayMake := map[string]bool{"startWorkerWith": true, "killOnCloseJob": true, "startNotice": true, "StartHelper": true,
 		"StartFilesHelper": true, "StartFilesActor": true, "notice": true}
 	// struct fields named after a job or holding one: the worker's own and its notice's
 	mayHold := map[string]bool{"worker.job": true, "noticeWindow.job": true}

@@ -100,11 +100,15 @@ const (
 	TypeAck        = 'A' // PC -> relay: input.Ack entries
 	TypeInputState = 'i' // PC -> relay: JSON (desktop, generation, layout, notice)
 	TypeClipText   = 'C' // PC -> relay: the PC's clipboard text for one request
+
+	// TypeSeat: one of the messages above for ONE of several people on the
+	// picture (seat.go). The server sends it only after a hello with "seats".
+	TypeSeat = 'Q'
 )
 
 var known = map[byte]bool{TypeAlive: true, TypeStart: true, TypeNonce: true, TypeGrant: true, TypeHello: true,
 	TypeGo: true, TypeRate: true, TypeStats: true, TypeStop: true, TypeRefused: true,
-	TypeInput: true, TypeRelease: true, TypeRenew: true, TypeAck: true, TypeInputState: true, TypeClipText: true}
+	TypeInput: true, TypeRelease: true, TypeRenew: true, TypeAck: true, TypeInputState: true, TypeClipText: true, TypeSeat: true}
 
 // Frame types on a files connection (package xfer names them; the list is
 // closed here so a files connection carries nothing else).

@@ -4,6 +4,7 @@
 package svcpipe
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -92,4 +93,192 @@ func NoticeMark(name string) string {
 		return "ProxyLink"
 	}
 	return "ProxyLink \u00b7 " + string(in)
+}
+
+// ---- several people, and guests ----
+//
+// The words of the notice stand only here.
+
+// Person: one of those a notice names, as their signed grant says.
+type Person struct {
+	Who, Team string
+	Rights    grant.Rights
+}
+
+func (p Person) guest() bool { return p.Rights.Has(grant.Guest) }
+
+// UnnamedGuest: the server's word for a share link without a name.
+const UnnamedGuest = "A guest"
+
+// NoticeOf: the notice for these people, members and guests, in the order they
+// came. One member alone gets today's text, letter for letter.
+func NoticeOf(all []Person) Notice {
+	if len(all) == 1 && !all[0].guest() {
+		p := all[0]
+		name := p.Who
+		if p.Team != "" {
+			name += " (" + p.Team + ")"
+		}
+		mark := NoticeMark(p.Who)
+		return Notice{EN: NoticeText(name, p.Rights, "en"), EL: NoticeText(name, p.Rights, "el"), MarkEN: mark, MarkEL: mark}
+	}
+	n := Notice{EN: peopleEN(all), EL: peopleEL(all)}
+	if len(all) == 1 {
+		n.MarkEN, n.MarkEL = "ProxyLink \u00b7 Guest", "ProxyLink \u00b7 Επισκέπτης"
+	} else {
+		n.MarkEN, n.MarkEL = fmt.Sprintf("ProxyLink \u00b7 %d people", len(all)), fmt.Sprintf("ProxyLink \u00b7 %d άτομα", len(all))
+	}
+	return n
+}
+
+// team: the company once behind the number when it is everybody's; else it
+// stands behind each name.
+func team(all []Person) (once string, each bool) {
+	for _, p := range all {
+		if p.Team != all[0].Team {
+			return "", true
+		}
+	}
+	if all[0].Team == "" {
+		return "", false
+	}
+	return " (" + all[0].Team + ")", false
+}
+
+func named(p Person, each bool) string {
+	if each && p.Team != "" {
+		return p.Who + " (" + p.Team + ")"
+	}
+	return p.Who
+}
+
+// groups: the members with the same rights share a sentence; a guest has one of
+// their own, always, and the guests come last.
+func groups(all []Person) (gs [][]Person) {
+	at := map[grant.Rights]int{}
+	for _, p := range all {
+		if p.guest() {
+			continue
+		}
+		if i, ok := at[p.Rights]; ok {
+			gs[i] = append(gs[i], p)
+			continue
+		}
+		at[p.Rights] = len(gs)
+		gs = append(gs, []Person{p})
+	}
+	for _, p := range all {
+		if p.guest() {
+			gs = append(gs, []Person{p})
+		}
+	}
+	return gs
+}
+
+func list(p []string, and string) string {
+	if len(p) == 1 {
+		return p[0]
+	}
+	return strings.Join(p[:len(p)-1], ", ") + and + p[len(p)-1]
+}
+
+func peopleEN(all []Person) string {
+	once, each := team(all)
+	head := fmt.Sprintf("ProxyLink: %d people are connected%s.", len(all), once)
+	if len(all) == 1 {
+		head = fmt.Sprintf("ProxyLink: 1 person is connected%s.", once)
+	}
+	for _, g := range groups(all) {
+		var names []string
+		for _, p := range g {
+			names = append(names, named(p, each))
+		}
+		who := list(names, " and ")
+		if g[0].guest() && g[0].Who != UnnamedGuest {
+			who = "Guest: " + who
+		}
+		head += " " + who + " can " + canEN(g[0].Rights) + "."
+	}
+	return head
+}
+
+func canEN(r grant.Rights) string {
+	can := []string{"see this screen"}
+	if r.Has(grant.Input) {
+		can = append(can, "use the mouse and keyboard")
+	}
+	if what := copies(r, "text", "files", " and "); what != "" {
+		can = append(can, "copy "+what+" to and from this PC")
+	}
+	if len(can) > 2 {
+		return list(can, ", and ")
+	}
+	return list(can, " and ")
+}
+
+// copies: text, files or both; nothing for a guest, whatever their grant says.
+func copies(r grant.Rights, text, files, and string) string {
+	if r.Has(grant.Guest) {
+		return ""
+	}
+	var w []string
+	if r&(grant.ClipToPC|grant.ClipFromPC) != 0 {
+		w = append(w, text)
+	}
+	if r.FilesUsable() {
+		w = append(w, files)
+	}
+	if len(w) == 0 {
+		return ""
+	}
+	return list(w, and)
+}
+
+func peopleEL(all []Person) string {
+	once, each := team(all)
+	head := fmt.Sprintf("ProxyLink: είναι συνδεδεμένα %d άτομα%s.", len(all), once)
+	if len(all) == 1 {
+		head = fmt.Sprintf("ProxyLink: είναι συνδεδεμένο 1 άτομο%s.", once)
+	}
+	for _, g := range groups(all) {
+		var names []string
+		for _, p := range g {
+			names = append(names, named(p, each))
+		}
+		who, can := list(names, " και "), "μπορεί "+canEL(g[0].Rights, false)
+		if len(g) > 1 {
+			can = "μπορούν " + canEL(g[0].Rights, true)
+		}
+		switch {
+		case g[0].guest() && g[0].Who == UnnamedGuest:
+			who = "Ένας επισκέπτης"
+			if each && g[0].Team != "" {
+				who += " (" + g[0].Team + ")"
+			}
+			who += " " + can
+		case g[0].guest() && len(all) == 1: // two sentences: there is nobody else to tell them from
+			who = "Επισκέπτης: " + strings.TrimSuffix(who, ".") + ". " + strings.Replace(can, "μπορεί", "Μπορεί", 1)
+		case g[0].guest():
+			who = "Επισκέπτης: " + who + ": " + can
+		default:
+			who += ": " + can
+		}
+		head += " " + who + "."
+	}
+	return head
+}
+
+func canEL(r grant.Rights, many bool) string {
+	see, use, copy := "να βλέπει", "να χειρίζεται", "να αντιγράφει"
+	if many {
+		see, use, copy = "να βλέπουν", "να χειρίζονται", "να αντιγράφουν"
+	}
+	can := []string{see + " αυτή την οθόνη"}
+	if r.Has(grant.Input) {
+		can = append(can, use+" το ποντίκι και το πληκτρολόγιο")
+	}
+	if what := copies(r, "κείμενο", "αρχεία", " και "); what != "" {
+		can = append(can, copy+" "+what+" προς και από αυτόν τον υπολογιστή")
+	}
+	return list(can, " και ")
 }

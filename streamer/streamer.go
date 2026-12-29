@@ -193,6 +193,9 @@ type Config struct {
 	HasConsole     func() bool
 	Service        PCService
 	NoticeOptional bool
+	// SeatService: the service's side of the seat with this number (seats.go). With it, and only on a managed
+	// PC, several people can be on one picture, and the hello says so. nil = one person, as always.
+	SeatService func(n uint16) SeatService
 	// SecureDesktops: the input desktops besides "Default" input may
 	// reach (inject.SecureDesktops: "Winlogon" in the input build). nil =
 	// Default only. Ctrl+Alt+Del and the clipboard never go there,
@@ -234,8 +237,8 @@ type EncoderUse struct {
 
 // Counters of the agent since start.
 type Counters struct {
-	Dials, Connected, HandshakeFailed, Starts, GrantRefused, Sessions, ProtocolErrors, Hung, Stuck, RightsChanged, EarlyCloses, HandshakeRefused atomic.Uint64
-	LastRefusal                                                                                                                                  atomic.Value // string
+	Dials, Connected, HandshakeFailed, Starts, GrantRefused, Sessions, ProtocolErrors, Hung, Stuck, RightsChanged, EarlyCloses, HandshakeRefused, SeatsJoined, SeatsRefused, SeatDropped atomic.Uint64
+	LastRefusal                                                                                                                                                                          atomic.Value // string
 }
 
 // Stats of one session; sent to the server once a second as JSON.
@@ -340,6 +343,9 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if err := cfg.setSupport(); err != nil {
 		return nil, err
+	}
+	if cfg.Product == nil || cfg.Service == nil {
+		cfg.SeatService = nil
 	}
 	if cfg.FPS <= 0 {
 		cfg.FPS = 30
@@ -604,6 +610,7 @@ func (a *Agent) serve(parent context.Context, cc *pcctl.Conn, first *error) erro
 	var mu sync.Mutex
 	var cur *sess
 	var pend *pending // under mu: a renew's nonce from the service is set off the control reader
+	seated := &connSeats{a: a, cc: cc, used: map[[16]byte]bool{}}
 	current := func() *sess { mu.Lock(); defer mu.Unlock(); return cur }
 	setPend := func(p *pending) { mu.Lock(); pend = p; mu.Unlock() }
 
@@ -695,6 +702,10 @@ func (a *Agent) serve(parent context.Context, cc *pcctl.Conn, first *error) erro
 				refuse("busy")
 				continue
 			}
+			if a.cfg.SeatService != nil && seated.used[st.Session] {
+				refuse("this session was started before") // its media keys were used
+				continue
+			}
 			n, err := a.newNonce(grant.Start)
 			if errors.Is(err, errServiceNonce) {
 				a.logf("start refused: %v", err)
@@ -715,6 +726,10 @@ func (a *Agent) serve(parent context.Context, cc *pcctl.Conn, first *error) erro
 		case pcctl.TypeRenew:
 			s := current()
 			if s == nil {
+				continue
+			}
+			if s.liveSeat(0) == nil {
+				seated.drop(0, typ, "the first person has left")
 				continue
 			}
 			if a.serviceMintsNonces() {
@@ -763,24 +778,10 @@ func (a *Agent) serve(parent context.Context, cc *pcctl.Conn, first *error) erro
 				if s == nil || s.start.Session != pd.start.Session {
 					continue
 				}
-				g, err := a.verify(pd, p, grant.Renew, s.link)
-				if err != nil {
-					// A renew that does not verify ends the session: its old
-					// grant runs out anyway, and input stops at that time.
-					a.C.GrantRefused.Add(1)
-					s.cancel(asRevoke(fmt.Errorf("renew refused: %w", err)))
-					continue
-				}
-				// The service checks the same grant itself and ends its own
-				// record on other rights: it is handed every renew that
-				// verified here, whatever the rights say.
-				s.line.proved(pd.at) // the grant answers a nonce sent after that (silence.go)
-				s.renewToService(pd.nonce, pd.boxP, p)
-				if err := s.renewed(g); err != nil {
-					// Other rights END the session; the page connects
-					// again and the authorise step gives a new start grant.
-					a.C.RightsChanged.Add(1)
-					s.cancel(err)
+				if one := s.liveSeat(0); one != nil {
+					one.takeRenew(pd, p)
+				} else {
+					seated.drop(0, typ, "the first person has left")
 				}
 				continue
 			}
@@ -815,6 +816,8 @@ func (a *Agent) serve(parent context.Context, cc *pcctl.Conn, first *error) erro
 			s.key, s.boxP, s.nonce, s.wire = key, pd.boxP, pd.nonce, append([]byte(nil), p...)
 			s.gs = &grantState{rights: g.Rights, expiry: g.expiry, skew: a.skew()}
 			s.link = g.link
+			s.first()
+			seated.used[pd.start.Session] = true
 			mu.Lock()
 			cur = s
 			mu.Unlock()
@@ -898,15 +901,32 @@ func (a *Agent) serve(parent context.Context, cc *pcctl.Conn, first *error) erro
 			}
 		case pcctl.TypeInput:
 			if s := current(); s != nil {
-				s.takeInput(p, fresh)
+				one := s.liveSeat(0)
+				if one == nil {
+					seated.drop(0, typ, "the first person has left")
+					continue
+				}
+				one.takeInput(p, fresh)
 			}
 		case pcctl.TypeRelease:
 			if s := current(); s != nil {
+				if s.liveSeat(0) == nil {
+					seated.drop(0, typ, "the first person has left")
+					continue
+				}
 				s.ic.Releases.Add(1)
 				select {
 				case s.releaseCh <- struct{}{}:
 				default: // one is already waiting
 				}
+			}
+		case pcctl.TypeSeat:
+			if a.cfg.SeatService == nil {
+				a.C.ProtocolErrors.Add(1)
+				return fmt.Errorf("control: unexpected type %q", typ) // this PC offered no seats
+			}
+			if err := seated.message(current(), p, fresh); err != nil {
+				return err
 			}
 		default:
 			// The server sent something a PC never receives: end the connection.
@@ -961,6 +981,8 @@ type sess struct {
 	mu sync.Mutex
 	st Stats
 
+	seats // who is on the picture (seats.go)
+
 	// The watchdog's marks (watchdog.go): the call the capture thread is in, what run waits for,
 	// frames sent and when the capture gave its last picture (unix ns). Read without any lock.
 	call, wait atomic.Pointer[callOp]
@@ -995,13 +1017,11 @@ type sess struct {
 	link       uint64                        // the link the START grant named (a renew must name the same)
 	gs         *grantState
 	inputCh    chan queued
-	pageLetGo  atomic.Uint64 // the sequence number of the newest release of the page that was queued
 	releaseCh  chan struct{}
 	ic         inputCounters
 	notice     string
 	wr         func(byte, []byte) error // tests only: the input loop's writes
 	fc         filesCounters
-	filesDone  chan struct{}  // closed when the files loop ended (nil: none)
 	listSeq    xfer.ListSeq   // the listing sequence, per SESSION
 	filesSpent xfer.SpentIDs  // the transfer ids this session has seen, per SESSION too (xfer/gate.go)
 	resizeCh   chan [4]int    // the capture loop's new picture size and the screen's, for the input loop (newest wins)
@@ -1020,7 +1040,7 @@ type sess struct {
 // (only forward). Other rights, fewer or more, are an error and the caller
 // ends the session (grant.RenewKeeps): a live session's rights never
 // change, so the applier, ingest's gate and the service never disagree.
-func (x *sess) renewed(g checked) error {
+func (x *seat) renewed(g checked) error {
 	x.gs.mu.Lock()
 	defer x.gs.mu.Unlock()
 	if err := grant.RenewKeeps(x.gs.rights, g.Rights); err != nil {
@@ -1035,15 +1055,15 @@ func (x *sess) renewed(g checked) error {
 // renewToService: the service verifies the same renew grant itself and
 // extends its own record, or ends it on other rights. Off the control reader: the pipe
 // may be busy with a clipboard request for seconds.
-func (x *sess) renewToService(n [grant.NonceLen]byte, box [grant.BoxLen]byte, wire []byte) {
-	svc := x.a.cfg.Service
+func (s *seat) renewToService(n [grant.NonceLen]byte, box [grant.BoxLen]byte, wire []byte) {
+	svc := s.svc
 	if svc == nil {
 		return
 	}
 	w := append([]byte(nil), wire...)
 	go func() {
 		if r := svc.Renew(n, box, w); r != input.Applied {
-			x.a.logf("session %x: the service did not take the renew: %s (its record lapses at the old expiry, or ended on other rights)", x.start.Session[:4], r)
+			s.x.a.logf("session %x: the service did not take the renew: %s (its record lapses at the old expiry, or ended on other rights)", s.session[:4], r)
 		}
 	}()
 }
@@ -1054,6 +1074,7 @@ func newSess(parent context.Context, a *Agent, cc *pcctl.Conn, st pcctl.Start) *
 		inputCh: make(chan queued, queueAll), lateCh: make(chan queued, 256), releaseCh: make(chan struct{}, 1), resizeCh: make(chan [4]int, 1),
 		screenCh: make(chan screenMsg), listCh: make(chan screenMsg, 1),
 		gs: &grantState{rights: grant.View}}
+	x.opening, x.joinCh, x.wake = map[uint16]*opening{}, make(chan joinReq), make(chan struct{}, 1)
 	x.target.Store(int64(a.cfg.StartBps))
 	x.maxB = a.cfg.MaxBps
 	if m := int(st.MaxKbps) * 1000; m > 0 && m < x.maxB {
@@ -1069,6 +1090,29 @@ func newSess(parent context.Context, a *Agent, cc *pcctl.Conn, st pcctl.Start) *
 	return x
 }
 
+// sayHello: never after the end was said (sayMoved).
+func (x *sess) sayHello(p []byte) error {
+	x.helloMu.Lock()
+	defer x.helloMu.Unlock()
+	if x.ctx.Err() != nil {
+		return context.Cause(x.ctx)
+	}
+	x.hasHello.Store(true) // before it goes: the next one may ask as soon as the server has it
+	return x.cc.Write(pcctl.TypeHello, p)
+}
+
+// endWord: a PC with seats whose start failed before its hello says "refused". The server of such a PC takes
+// a Stop before the hello for a late word about the picture before, drops it and waits its whole step (5 s).
+// Only once the session's context is over, so no hello follows.
+func (x *sess) endWord() byte {
+	x.helloMu.Lock()
+	defer x.helloMu.Unlock()
+	if x.a.cfg.SeatService != nil && !x.hasHello.Load() {
+		return pcctl.TypeRefused
+	}
+	return pcctl.TypeStop
+}
+
 // sayEnd says the session's end to the server, once.
 //
 // Product: ingest treats a Stop from a PC that holds no session as a protocol error and closes the control
@@ -1078,11 +1122,18 @@ func (x *sess) sayEnd(why string) {
 		defer close(x.endSaid)
 		x.saidAt.Store(time.Now().UnixNano())
 		x.a.left.Store(x) // before the Stop goes: its answer may come at once
+		if s := x.lastSeat; s != nil {
+			s.sayEnd(errors.New(why)) // the server knows whose end it was by the number
+		}
 		if x.a.cfg.ofProduct() && x.serverStopped.Load() {
 			x.answer(false)
 			return
 		}
-		if err := x.cc.Write(pcctl.TypeStop, []byte(trim(why, 200))); err != nil {
+		typ := x.endWord()
+		if typ == pcctl.TypeRefused {
+			x.a.C.LastRefusal.Store(why)
+		}
+		if err := x.cc.Write(typ, []byte(trim(why, 200))); err != nil {
 			x.a.logf("session %x: its end could not be said to the server: %v", x.start.Session[:4], err)
 			x.answer(false)
 		} else if errors.Is(context.Cause(x.ctx), ErrConsoleMoved) {
@@ -1268,7 +1319,18 @@ func (x *sess) run() (err error) {
 		// filesDone below, before this defer runs)
 		defer func() {
 			x.waiting("the service's answer to \"session ended\"")
-			svc.SessionEnd(revokeCause(context.Cause(x.ctx)))
+			for _, s := range x.everybody() {
+				s.serviceEnd()
+			}
+		}()
+		// Before that: whoever is just coming in or leaving is done with it.
+		defer func() {
+			x.cancel(nil)
+			x.seatMu.Lock()
+			x.closing = true
+			x.seatMu.Unlock()
+			x.waiting("the end of those who were coming or leaving")
+			x.work.Wait()
 		}()
 		if x.notice != "shown" && x.notice != "no_user" && !cfg.NoticeOptional {
 			return fmt.Errorf("the notice could not be shown on the PC (%s)", x.notice)
@@ -1287,10 +1349,11 @@ func (x *sess) run() (err error) {
 	if cfg.NewInjector != nil && listed(r.view) {
 		h.Outputs = 1 // this PC lists its screens and shows another one when asked
 	}
-	if x.ctx.Err() != nil {
-		return context.Cause(x.ctx) // the end may be said by now (sayMoved): no hello after it
+	x.hello = h
+	if cfg.SeatService != nil {
+		h.Seats = pcctl.MaxSeats
 	}
-	if err := x.cc.Write(pcctl.TypeHello, h.Marshal()); err != nil {
+	if err := x.sayHello(h.Marshal()); err != nil {
 		return err
 	}
 	select {
@@ -1339,9 +1402,8 @@ func (x *sess) run() (err error) {
 	})
 	go x.rtcpLoop(uc, dec)
 	go x.statsLoop()
-	if x.filesWanted() {
-		x.filesDone = make(chan struct{})
-		go x.filesLoop() // only now, after the server said go
+	if one := x.first(); one.filesWanted() {
+		x.openFiles(one, true) // only now, after the server said go
 	}
 	inDone := make(chan struct{})
 	x.inDone.Store(&inDone)
@@ -1349,16 +1411,15 @@ func (x *sess) run() (err error) {
 	<-x.ctx.Done()
 	x.waiting("the input loop's end")
 	<-inDone // every key this session pressed is released before run returns
-	if x.filesDone != nil {
+	x.seatMu.Lock()
+	files := x.files
+	x.seatMu.Unlock()
+	if files != nil {
 		// The files worker's abort (delete on a revoke) is answered
 		// before the service is told the session ended. Bounded: the
 		// worker's own waits are 15 s per request.
 		x.waiting("the files part's end")
-		select {
-		case <-x.filesDone:
-		case <-time.After(x.filesEndWait()):
-			x.a.logf("session %x: the files part did not end within %s", x.start.Session[:4], x.filesEndWait())
-		}
+		x.waitFiles(files)
 	}
 	return context.Cause(x.ctx)
 }

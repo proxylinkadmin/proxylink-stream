@@ -135,6 +135,8 @@ func (c *Client) OnLetGo(f func()) { c.letGo.Store(&f) }
 // letGoNow never waits for a request of ask's: the frame is one write, and a write is whole.
 func (c *Client) letGoNow(f func(), id []byte) {
 	f()
+	c.out.Lock()
+	defer c.out.Unlock()
 	_ = WriteFrame(c.w, TLetGo, id)
 }
 
@@ -258,7 +260,7 @@ func (s *Server) supportClip(typ byte, p []byte) (input.Result, []byte) {
 			return input.BadBody, nil
 		}
 	}
-	if r := s.allowed(right); r != input.Applied {
+	if r := s.allowed(&s.record, right); r != input.Applied {
 		return r, nil
 	}
 	if s.clipOver() {
@@ -268,9 +270,9 @@ func (s *Server) supportClip(typ byte, p []byte) (input.Result, []byte) {
 		return input.SecureDesktop, nil
 	}
 	if typ == TClipGet {
-		return s.stillOpen(s.helperDo(TClipGet, nil, 2*input.MaxClipUnits))
+		return s.stillOpen(s.helperDo(&s.record, TClipGet, nil, 2*input.MaxClipUnits))
 	}
-	res, _ := s.helperDo(TClipPut, p, 0)
+	res, _ := s.helperDo(&s.record, TClipPut, p, 0)
 	if s.clipOver() {
 		res = input.Stopped
 	}

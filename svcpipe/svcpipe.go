@@ -22,6 +22,7 @@
 //	'Q' the SAS policy word
 //	'P' clipboard put (UTF-16 BE)
 //	'G' clipboard get
+//	's' seat(2) | one of the above, for one of several people (seats.go)
 //	                                     'L' leave (no id, no payload, never answered)
 //
 // service -> helper                  helper -> service
@@ -126,10 +127,15 @@ func bytesUnits(b []byte) ([]uint16, bool) {
 type Client struct {
 	Wait    time.Duration
 	Dropped uint64 // answers with an id nobody waits for (late ones)
+	// Apart: a clipboard request is asked beside the others and not in one row with them, so that a
+	// clipboard that hangs delays nobody's renewal. Only where the service answers it so (a managed
+	// PC). Set before the first request.
+	Apart bool
 
-	mu    sync.Mutex
+	out   sync.Mutex // held while a frame is written
 	w     io.Writer
-	ans   chan []byte
+	main  lane
+	clip  lane // Apart: the clipboard's
 	dead  chan struct{}
 	letGo atomic.Pointer[func()] // support mode only (OnLetGo)
 	leave chan struct{}          // closed by the service's TLeave
@@ -138,7 +144,7 @@ type Client struct {
 // NewClient reads answers on its own goroutine (an anonymous pipe has no
 // deadlines); a frame of a type it does not expect ends the client.
 func NewClient(r io.Reader, w io.Writer) *Client {
-	c := &Client{w: w, ans: make(chan []byte, 4), dead: make(chan struct{}), leave: make(chan struct{})}
+	c := &Client{w: w, main: lane{ans: make(chan []byte, 4)}, clip: lane{ans: make(chan []byte, 4)}, dead: make(chan struct{}), leave: make(chan struct{})}
 	go func() {
 		defer close(c.dead)
 		told := false
@@ -158,8 +164,14 @@ func NewClient(r io.Reader, w io.Writer) *Client {
 			if err != nil || typ != TAnswer || len(p) < 5 {
 				return
 			}
+			to := &c.main
+			if id := binary.BigEndian.Uint32(p); c.Apart && id == c.clip.id.Load() {
+				to = &c.clip
+			} else if c.Apart && id != c.main.id.Load() {
+				continue // late
+			}
 			select {
-			case c.ans <- p:
+			case to.ans <- p:
 			default: // nobody reads: ask drops by id anyway
 			}
 		}
@@ -183,11 +195,27 @@ func newID() uint32 {
 	}
 }
 
+// lane: requests that wait for each other, one at a time.
+type lane struct {
+	mu  sync.Mutex
+	id  atomic.Uint32 // of the request that waits for its answer
+	ans chan []byte
+}
+
 func (c *Client) ask(typ byte, p []byte) (input.Result, []byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	l := &c.main
+	if c.Apart && isClip(typ, p) {
+		l = &c.clip
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	id := newID()
-	if WriteFrame(c.w, typ, append(binary.BigEndian.AppendUint32(nil, id), p...)) != nil {
+	l.id.Store(id)
+	defer l.id.Store(0)
+	c.out.Lock()
+	err := WriteFrame(c.w, typ, append(binary.BigEndian.AppendUint32(nil, id), p...))
+	c.out.Unlock()
+	if err != nil {
 		return input.Busy, nil
 	}
 	wait := c.Wait
@@ -198,9 +226,9 @@ func (c *Client) ask(typ byte, p []byte) (input.Result, []byte) {
 	defer t.Stop()
 	for {
 		select {
-		case a := <-c.ans:
+		case a := <-l.ans:
 			if binary.BigEndian.Uint32(a) != id {
-				c.Dropped++ // a late answer to an earlier request: never this one's
+				atomic.AddUint64(&c.Dropped, 1) // a late answer to an earlier request: never this one's
 				continue
 			}
 			return input.Result(a[4]), a[5:]
@@ -216,8 +244,10 @@ func (c *Client) ask(typ byte, p []byte) (input.Result, []byte) {
 // is minted by the SERVICE, which then takes a grant over it once, counting its validity from its
 // own issue time. Any answer but a nonce is an error: the worker then refuses the start.
 func (c *Client) Nonce(kind grant.Kind) ([grant.NonceLen]byte, error) {
-	var n [grant.NonceLen]byte
-	r, p := c.ask(TNonce, []byte{byte(kind)})
+	return asNonce(c.ask(TNonce, []byte{byte(kind)}))
+}
+
+func asNonce(r input.Result, p []byte) (n [grant.NonceLen]byte, err error) {
 	if r != input.Applied || len(p) != grant.NonceLen {
 		return n, fmt.Errorf("svcpipe: the service gave no nonce (%s)", r)
 	}
@@ -226,9 +256,27 @@ func (c *Client) Nonce(kind grant.Kind) ([grant.NonceLen]byte, error) {
 }
 
 func (c *Client) SessionStart(n [grant.NonceLen]byte, box [grant.BoxLen]byte, device string, wire []byte) string {
+	return asWord(c.ask(TNotice, startBody(n, box, device, wire)))
+}
+
+func startBody(n [grant.NonceLen]byte, box [grant.BoxLen]byte, device string, wire []byte) []byte {
 	p := append(append(append([]byte{}, n[:]...), box[:]...), byte(len(device)))
-	p = append(append(p, device...), wire...)
-	r, word := c.ask(TNotice, p)
+	return append(append(p, device...), wire...)
+}
+
+func parseStart(p []byte) (n [grant.NonceLen]byte, box [grant.BoxLen]byte, dev string, wire []byte, ok bool) {
+	o := grant.NonceLen + grant.BoxLen
+	if len(p) < o+1 || len(p) < o+1+int(p[o]) {
+		return n, box, "", nil, false
+	}
+	copy(n[:], p)
+	copy(box[:], p[grant.NonceLen:])
+	o++
+	dl := int(p[o-1])
+	return n, box, string(p[o : o+dl]), p[o+dl:], true
+}
+
+func asWord(r input.Result, word []byte) string {
 	if r != input.Applied {
 		return "failed"
 	}
@@ -249,9 +297,12 @@ func b2b(v bool) byte {
 }
 
 func (c *Client) Renew(n [grant.NonceLen]byte, box [grant.BoxLen]byte, wire []byte) input.Result {
-	p := append(append(append([]byte{}, n[:]...), box[:]...), wire...)
-	r, _ := c.ask(TRenew, p)
+	r, _ := c.ask(TRenew, renewBody(n, box, wire))
 	return r
+}
+
+func renewBody(n [grant.NonceLen]byte, box [grant.BoxLen]byte, wire []byte) []byte {
+	return append(append(append([]byte{}, n[:]...), box[:]...), wire...)
 }
 
 func (c *Client) SAS() input.Result { r, _ := c.ask(TSAS, nil); return r }
@@ -267,7 +318,10 @@ func (c *Client) SASPolicy() string {
 func (c *Client) ClipPut(u []uint16) input.Result { r, _ := c.ask(TClipPut, unitsBytes(u)); return r }
 
 func (c *Client) ClipGet() ([]uint16, input.Result) {
-	r, p := c.ask(TClipGet, nil)
+	return asUnits(c.ask(TClipGet, nil))
+}
+
+func asUnits(r input.Result, p []byte) ([]uint16, input.Result) {
 	if r != input.Applied {
 		return nil, r
 	}
@@ -337,15 +391,16 @@ type Server struct {
 	OnSessionEnd func(revoke bool)
 
 	mu      sync.Mutex
-	rights  grant.Rights // of the registered session; 0 = none
-	expiry  time.Time    // the newest verified grant's; honoured until expiry + Skew
-	session [grant.SessionLen]byte
-	link    uint64
-	box     [grant.BoxLen]byte
+	record            // the first person's
+	more    []*record // a managed PC: everybody who joined, by seat number (seats.go)
+	files   int       // the seat the files gate answers for; 0 = the first person's, nobody = none
+	folds   time.Time // when the open notice folds, as far as the service knows
+	stale   bool      // the notice still names somebody who left: it could not be drawn anew
+	unseen  bool      // nobody was signed in to see it: the next renewal shows it, open
 	lastSAS time.Time
 	nudged  time.Time // the last NudgeNotice
 	help    *helper
-	starts  int                                  // helper starts in this session
+	clip    sync.Mutex                           // one clipboard request at a time (Serve)
 	issued  map[[grant.NonceLen]byte]issuedNonce // product: nonces this service minted, not yet used
 	going   letGo                                // support mode only (support.go)
 
@@ -353,6 +408,18 @@ type Server struct {
 		SASSent, SASRefusedPolicy, SASRefusedRate, SASRefusedRight, SASRefusedExpired, HelperStarts, HelperKilled, NoticeFailed uint64
 		Renewed, RenewRefused, RightsChanged, NoticeNudged                                                                      uint64
 	}
+}
+
+// record: one person's session, from the grant the service checked itself.
+type record struct {
+	seat      uint16
+	rights    grant.Rights // 0 = none
+	expiry    time.Time    // the newest verified grant's; honoured until expiry + Skew
+	session   [grant.SessionLen]byte
+	link      uint64
+	box       [grant.BoxLen]byte
+	starts    int    // helper starts in this session
+	who, team string // a managed PC: the notice's words
 }
 
 func (s *Server) now() time.Time {
@@ -392,12 +459,24 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 			s.going.done(p) // an answer itself: nothing is said back
 			continue
 		}
-		res, out := s.Handle(typ, p[4:])
-		a := append(append(append([]byte{}, p[:4]...), byte(res)), out...)
-		if err := s.going.write(TAnswer, a); err != nil {
+		if s.Product != nil && isClip(typ, p[4:]) {
+			// beside the others: a clipboard that hangs delays nobody's renewal
+			go func() {
+				s.clip.Lock()
+				defer s.clip.Unlock()
+				_ = s.answer(typ, p)
+			}()
+			continue
+		}
+		if err := s.answer(typ, p); err != nil {
 			return err
 		}
 	}
+}
+
+func (s *Server) answer(typ byte, p []byte) error {
+	res, out := s.Handle(typ, p[4:])
+	return s.going.write(TAnswer, append(append(append([]byte{}, p[:4]...), byte(res)), out...))
 }
 
 // Handle one request (exported for the tests).
@@ -405,19 +484,27 @@ func (s *Server) Handle(typ byte, p []byte) (input.Result, []byte) {
 	if res, out, mine := s.supportHandle(typ, p); mine {
 		return res, out
 	}
+	if typ == TSeat {
+		return s.seatHandle(p)
+	}
+	return s.handle(&s.record, typ, p)
+}
+
+// handle: one request of one person.
+func (s *Server) handle(who *record, typ byte, p []byte) (input.Result, []byte) {
 	switch typ {
 	case TNonce:
-		return s.issueNonce(p)
+		return s.issueNonce(who.seat, p)
 	case TNotice:
 		return s.notice(p)
 	case TRenew:
-		return s.renew(p)
+		return s.renew(who, p)
 	case TEnd:
 		// a reason byte: 1 = revoke, 0 = not; nothing else
 		if len(p) != 1 || p[0] > 1 {
 			return input.BadBody, nil
 		}
-		s.endSession(p[0] == 1)
+		s.endOne(who, p[0] == 1)
 		return input.Applied, nil
 	case TPolicy:
 		return input.Applied, []byte(s.P.SASPolicy())
@@ -426,27 +513,27 @@ func (s *Server) Handle(typ byte, p []byte) (input.Result, []byte) {
 	case TProved:
 		return s.proved(p)
 	case TSAS:
-		return s.sas()
+		return s.sas(who)
 	case TClipPut:
 		u, ok := bytesUnits(p)
 		if !ok || len(u) == 0 {
 			return input.BadBody, nil
 		}
-		if r := s.allowed(grant.ClipToPC); r != input.Applied {
+		if r := s.allowed(who, grant.ClipToPC); r != input.Applied {
 			return r, nil
 		}
-		res, _ := s.helperDo(TClipPut, unitsBytes(u), 0)
+		res, _ := s.helperDo(who, TClipPut, unitsBytes(u), 0)
 		if res == input.Applied {
 			s.nudge()
 		}
 		return res, nil
 	case TClipGet:
-		if r := s.allowed(grant.ClipFromPC); r != input.Applied {
+		if r := s.allowed(who, grant.ClipFromPC); r != input.Applied {
 			return r, nil
 		}
 		// Reading the signed-in user's clipboard is the more invasive direction: a get that
 		// was answered opens the notice again, at most once per its unfold time, as a put does.
-		return s.nudgedOn(s.helperDo(TClipGet, nil, 2*input.MaxClipUnits))
+		return s.nudgedOn(s.helperDo(who, TClipGet, nil, 2*input.MaxClipUnits))
 	}
 	return input.BadBody, nil
 }
@@ -455,25 +542,15 @@ func (s *Server) Handle(typ byte, p []byte) (input.Result, []byte) {
 // say anything), registers the session's rights, and shows the notice from
 // what the signed grant says. A failure is a failure.
 func (s *Server) notice(p []byte) (input.Result, []byte) {
-	if len(p) < grant.NonceLen+grant.BoxLen+1 {
+	n, box, dev, wire, ok := parseStart(p)
+	if !ok {
 		return input.BadBody, nil
 	}
-	var n [grant.NonceLen]byte
-	var box [grant.BoxLen]byte
-	copy(n[:], p)
-	copy(box[:], p[grant.NonceLen:])
-	o := grant.NonceLen + grant.BoxLen
-	dl := int(p[o])
-	if len(p) < o+1+dl {
-		return input.BadBody, nil
-	}
-	dev := string(p[o+1 : o+1+dl])
-	wire := p[o+1+dl:]
 	if s.Support != nil {
 		return s.noticeSupport(n, box, dev, wire)
 	}
 	if s.Product != nil {
-		return s.noticeProduct(n, box, dev, wire)
+		return s.noticeProduct(0, n, box, dev, wire)
 	}
 	if dev != s.Device || len(wire) != grant.WireLen {
 		return input.BadBody, nil
@@ -515,12 +592,12 @@ func (s *Server) notice(p []byte) (input.Result, []byte) {
 // worker can replay a renew it really received, within that grant's own
 // validity; it cannot make one. A worker that never forwards a renew leaves
 // the record to lapse at the old expiry + Skew.
-func (s *Server) renew(p []byte) (input.Result, []byte) {
+func (s *Server) renew(who *record, p []byte) (input.Result, []byte) {
 	if s.Support != nil {
 		return s.renewSupport(p)
 	}
 	if s.Product != nil {
-		return s.renewProduct(p)
+		return s.renewProduct(who, p)
 	}
 	if len(p) != grant.NonceLen+grant.BoxLen+grant.WireLen {
 		return input.BadBody, nil
@@ -578,19 +655,19 @@ func (s *Server) countRenew(ok bool) {
 
 // liveLocked: the registered grant has not run out (expiry + Skew, the
 // worker's own slack). Under s.mu.
-func (s *Server) liveLocked(now time.Time) bool {
-	return !s.expiry.IsZero() && !now.After(s.expiry.Add(s.Skew))
+func (s *Server) liveLocked(who *record, now time.Time) bool {
+	return !who.expiry.IsZero() && !now.After(who.expiry.Add(s.Skew))
 }
 
 // allowed: the registered session names r and its grant has not run out.
-func (s *Server) allowed(r grant.Rights) input.Result {
+func (s *Server) allowed(who *record, r grant.Rights) input.Result {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.rights.Has(r) {
+	if !who.rights.Has(r) || who.guest() {
 		return input.NoRight
 	}
-	if !s.liveLocked(now) {
+	if !s.liveLocked(who, now) {
 		return input.Expired
 	}
 	return input.Applied
@@ -599,15 +676,15 @@ func (s *Server) allowed(r grant.Rights) input.Result {
 // sas: way (a). Only for a registered session whose grant names input, at
 // most one in SASEvery, and only where the PC's policy lets services. The
 // policy is READ at each request and never written.
-func (s *Server) sas() (input.Result, []byte) {
+func (s *Server) sas(who *record) (input.Result, []byte) {
 	now := s.now()
 	s.mu.Lock()
-	if !s.rights.Has(grant.Input) {
+	if !who.rights.Has(grant.Input) || who.guest() {
 		s.Counts.SASRefusedRight++
 		s.mu.Unlock()
 		return input.NoRight, nil
 	}
-	if !s.liveLocked(now) {
+	if !s.liveLocked(who, now) {
 		s.Counts.SASRefusedExpired++
 		s.mu.Unlock()
 		return input.Expired, nil
@@ -649,22 +726,28 @@ func (s *Server) nudgedOn(res input.Result, body []byte) (input.Result, []byte) 
 func (s *Server) nudge() {
 	now := s.now()
 	s.mu.Lock()
-	if s.rights == 0 || (!s.nudged.IsZero() && now.Sub(s.nudged) < notice.UnfoldFor) {
+	if len(s.liveSeats()) == 0 || (!s.nudged.IsZero() && now.Sub(s.nudged) < notice.UnfoldFor) {
 		s.mu.Unlock()
 		return
 	}
 	s.nudged = now
+	s.folds = now.Add(opens(len(s.liveSeats())))
 	s.Counts.NoticeNudged++
 	s.mu.Unlock()
 	s.P.NudgeNotice()
 }
 
+// endSession: the picture ends, for everybody who is on it.
 func (s *Server) endSession(revoke bool) {
 	s.mu.Lock()
 	h := s.help
 	s.help = nil
-	had := s.rights != 0
+	had := len(s.liveSeats()) != 0
 	s.rights, s.starts, s.expiry, s.nudged = 0, 0, time.Time{}, time.Time{}
+	for _, r := range s.more {
+		r.rights = 0
+	}
+	s.more, s.files, s.folds, s.stale, s.unseen = nil, 0, time.Time{}, false, false
 	s.mu.Unlock()
 	if h != nil {
 		h.kill()
@@ -684,10 +767,11 @@ func (s *Server) View() (session [grant.SessionLen]byte, link uint64, rights gra
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.rights == 0 {
+	r := s.filesSeat()
+	if r == nil || r.rights == 0 {
 		return session, 0, 0, false, false
 	}
-	return s.session, s.link, s.rights, s.liveLocked(now), true
+	return r.session, r.link, r.rights, s.liveLocked(r, now), true
 }
 
 // ---- the helper -----------------------------------------------------------
@@ -718,8 +802,8 @@ func (h *helper) kill() {
 // the request must be read within HelperWait, an answer must name the id
 // just sent, carry no more than budget bytes, and come within HelperWait;
 // anything else ends the helper.
-func (s *Server) helperDo(op byte, payload []byte, budget int) (input.Result, []byte) {
-	h, res := s.ensureHelper()
+func (s *Server) helperDo(who *record, op byte, payload []byte, budget int) (input.Result, []byte) {
+	h, res := s.ensureHelper(who)
 	if h == nil {
 		return res, nil
 	}
@@ -774,18 +858,22 @@ func (s *Server) helperDo(op byte, payload []byte, budget int) (input.Result, []
 
 // ensureHelper: the session's helper, started now if it is not running and
 // it was started fewer than 2 times in this session.
-func (s *Server) ensureHelper() (*helper, input.Result) {
+func (s *Server) ensureHelper(who *record) (*helper, input.Result) {
 	s.mu.Lock()
+	if who.rights == 0 { // the session ended while this request waited
+		s.mu.Unlock()
+		return nil, input.NoRight
+	}
 	if s.help != nil {
 		h := s.help
 		s.mu.Unlock()
 		return h, input.Applied
 	}
-	if s.starts >= 2 {
+	if who.starts >= 2 {
 		s.mu.Unlock()
 		return nil, input.ClipFailed
 	}
-	s.starts++
+	who.starts++
 	s.Counts.HelperStarts++
 	s.mu.Unlock()
 	out, in, end, err := s.P.StartHelper()
@@ -821,8 +909,15 @@ func (s *Server) ensureHelper() (*helper, input.Result) {
 		h.kill()
 		return nil, input.Stopped
 	}
-	s.help = h
+	gone := who.rights == 0 // ... or the seat's end
+	if !gone {
+		s.help = h
+	}
 	s.mu.Unlock()
+	if gone {
+		h.kill()
+		return nil, input.NoRight
+	}
 	return h, input.Applied
 }
 

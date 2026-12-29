@@ -84,7 +84,7 @@ func (r *padRig) run() {
 	r.t.Cleanup(func() { r.x.cancel(nil); <-r.done })
 }
 
-func (r *padRig) send(e input.Event) { r.x.takeInput(r.fwd(r.t, e), true) }
+func (r *padRig) send(e input.Event) { r.x.first().takeInput(r.fwd(r.t, e), true) }
 
 // typed: a text as the page sends it, 256 units a message, all at once.
 func (r *padRig) typed(s string) {
@@ -125,7 +125,7 @@ func TestAReleaseBehindATextLeavesTheText(t *testing.T) {
 		}
 		r.typed(want)
 		r.send(input.Event{Kind: input.KindRelease})
-		if r.x.pageLetGo.Load() == 0 {
+		if r.x.first().pageLetGo.Load() == 0 {
 			t.Fatal("the release is not seen: this tests nothing")
 		}
 		r.run()
@@ -192,7 +192,7 @@ func TestNoTextWithAHole(t *testing.T) {
 	r.until(5*time.Second, func() bool { return len(r.inAcks()) >= 1 })
 	r.inj.Step(func() { r.inj.dead = false })
 	r.waitAcks(t, 3)
-	r.x.takeInput(r.fwd(t, input.Event{Kind: input.KindMove, Gen: 1, X: 1, Y: 1}), true)
+	r.x.first().takeInput(r.fwd(t, input.Event{Kind: input.KindMove, Gen: 1, X: 1, Y: 1}), true)
 	r.typed(s[3*256:])
 	r.waitAcks(t, 8)
 	if text, _ := r.inj.holds(); text != "" {

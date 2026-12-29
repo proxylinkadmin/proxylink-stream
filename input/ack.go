@@ -37,11 +37,12 @@ const (
 	ReasonServerRelease = 5 // ingest's release (the session is ending, or the page's heartbeat lapsed)
 	ReasonStopped       = 6 // the session stopped
 	ReasonScreenSize    = 7 // the screen changed size: held mouse buttons are let go
+	ReasonOtherPerson   = 8 // somebody else is on the PC and works: what this person held is let go (seats.go, rules 7 and 13)
 )
 
 var reasonWords = map[byte]string{ReasonDesktopChange: "desktop_change", ReasonHeld30s: "held_30s",
 	ReasonGrantExpired: "grant_expired", ReasonNarrowed: "narrowed", ReasonServerRelease: "server_release", ReasonStopped: "stopped",
-	ReasonScreenSize: "screen_size"}
+	ReasonScreenSize: "screen_size", ReasonOtherPerson: "other_person"}
 
 // ReasonWord: the key log's word for a release reason.
 func ReasonWord(r byte) string {

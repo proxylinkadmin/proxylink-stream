@@ -58,13 +58,10 @@ func TestTheFilesWorkerIsHandedShownAndHeld(t *testing.T) {
 				continue
 			}
 			if k.Name == "Spent" || k.Name == "ListSeq" {
-				// the session's own (&x.field): a new one per connection would
-				// take a refused id again (xfer/gate.go)
-				u, _ := kv.Value.(*ast.UnaryExpr)
-				if u == nil {
-					continue
-				}
-				if f, _ := u.X.(*ast.SelectorExpr); f == nil {
+				// the person's own (s.listSeq, s.filesSpent, made once with their
+				// seat): a new one per connection would take a refused id again
+				// (xfer/gate.go)
+				if f, _ := kv.Value.(*ast.SelectorExpr); f == nil {
 					continue
 				}
 			}
@@ -85,17 +82,18 @@ func TestTheFilesWorkerIsHandedShownAndHeld(t *testing.T) {
 // Everything the input loop says to the server (acks, the input state, clipboard text) goes
 // through its one `send`, which says nothing in a session with no input right. The outbox's writer
 // (outbox.go) is the only one that calls it. In pcinput.go the
-// control connection is written in exactly two places: inside `send`, and in sess.write itself.
+// control connection is written in exactly two places: inside `send`, which each person's half of the loop
+// is made with (inLoop.add), and in sess.write itself.
 func TestTheInputLoopWritesOnlyThroughSend(t *testing.T) {
 	f := parseOwn(t, "pcinput.go")
 	var loop *ast.FuncDecl
 	for _, d := range f.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "inputLoop" {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "add" {
 			loop = fd
 		}
 	}
 	if loop == nil {
-		t.Fatal("pcinput.go has no inputLoop")
+		t.Fatal("pcinput.go has no add")
 	}
 	var sendLit *ast.FuncLit
 	ast.Inspect(loop, func(n ast.Node) bool {
@@ -111,7 +109,7 @@ func TestTheInputLoopWritesOnlyThroughSend(t *testing.T) {
 		return true
 	})
 	if sendLit == nil {
-		t.Fatal("inputLoop has no send func")
+		t.Fatal("add has no send func")
 	}
 	isWrite := func(c *ast.CallExpr) bool {
 		sel, ok := c.Fun.(*ast.SelectorExpr)
@@ -125,14 +123,14 @@ func TestTheInputLoopWritesOnlyThroughSend(t *testing.T) {
 		return true
 	})
 	all := 0
-	ast.Inspect(loop, func(n ast.Node) bool {
+	ast.Inspect(f, func(n ast.Node) bool {
 		if c, ok := n.(*ast.CallExpr); ok && isWrite(c) {
 			all++
 		}
 		return true
 	})
 	if inSend != 1 || all != 1 {
-		t.Fatalf("inputLoop writes the control connection %d times, %d of them inside send: want exactly one, inside send", all, inSend)
+		t.Fatalf("pcinput.go writes the control connection %d times, %d of them inside send: want exactly one, inside send", all, inSend)
 	}
 	said := map[string]int{}
 	ast.Inspect(f, func(n ast.Node) bool {

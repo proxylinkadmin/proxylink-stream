@@ -25,6 +25,8 @@
 //	           always present; THIS build takes all four, the clipboard and files only beside input
 //	           (both are for the person who has the mouse and keyboard, and both need the input key
 //	           the PLSG2 tail carries: the clipboard's tags, the files listing's MAC)
+//	           `guest` stands last and only in two lists: "screen,guest" and
+//	           "screen,input,guest" (somebody who came in with a share link)
 //	valid      seconds from the moment the PC issued its nonce, by the PC's monotonic clock
 //	           (1..MaxValid); past it the grant is expired
 //	nonce      the 32 bytes this PC sent for this start or renew (single use: the caller forgets it)
@@ -63,6 +65,9 @@ const (
 	MaxValid = 900
 	// NoticeMax: StreamNotice::MAX (characters).
 	NoticeMax = 40
+	// GuestWord: the last word of a guest's rights. It is no right of its own:
+	// it takes away (grant.Guest).
+	GuestWord = "guest"
 )
 
 // Order is StreamGrant::message's $order, then its $tail. ONE copy here; plsg_test holds it equal
@@ -77,7 +82,7 @@ var (
 	// (the notice names both). "files": list folders and copy files to and from this PC as the
 	// signed-in user (every transfer carries its own signature from the same grant key).
 	Built = map[string]grant.Rights{"screen": grant.View, "input": grant.Input, "files": grant.Files,
-		"clipboard": grant.ClipToPC | grant.ClipFromPC}
+		"clipboard": grant.ClipToPC | grant.ClipFromPC, GuestWord: grant.Guest}
 )
 
 // SessionRE: the server's session id shape (testdata/session-ids.json "pattern").
@@ -301,6 +306,12 @@ func Parse(msg []byte) (Grant, error) {
 func parseRights(s string) ([]string, error) {
 	if s == "" {
 		return nil, ErrShape
+	}
+	// The two lists of a guest, whole: beside files or the clipboard, in another
+	// place, twice or alone the word is refused below as one nobody knows.
+	switch s {
+	case "screen," + GuestWord, "screen,input," + GuestWord:
+		return strings.Split(s, ","), nil
 	}
 	words := strings.Split(s, ",")
 	at := -1

@@ -109,6 +109,7 @@ type Applier struct {
 	onDesk     bool      // the last message met a desktop that is not "Default"
 	notes      []Ack     // releases the PC made by itself, for the key log
 	partial    [2]int
+	text       lastText
 
 	Counts map[Result]uint64
 	Moves  uint64 // moves applied (not acknowledged one by one)
@@ -300,11 +301,18 @@ func Header(fwd []byte) (byte, uint64) {
 // Apply one forwarded message. The Event is returned for the caller's own
 // handling of a Pending result (SAS, clipboard).
 func (a *Applier) Apply(fwd []byte, now time.Time) (ch byte, seq uint64, res Result, ev Event) {
+	return a.ApplyCame(fwd, now, now)
+}
+
+// ApplyCame: Apply for a message that waited for its turn since came. Only the caps count by that time: what
+// came at a person's pace is not a flood because it was queued. Every other check is of now.
+func (a *Applier) ApplyCame(fwd []byte, now, came time.Time) (ch byte, seq uint64, res Result, ev Event) {
 	ch, seq = Header(fwd)
 	a.partial = [2]int{}
 	a.onSecure = false
 	a.onDesk = false
-	res, ev = a.apply(fwd, now)
+	res, ev = a.apply(fwd, now, came)
+	a.text.see(ev, res, came)
 	if res != Pending {
 		if ev.Kind == KindMove && res == Applied {
 			a.Moves++
@@ -328,7 +336,20 @@ func (a *Applier) right(kind byte) bool {
 	return a.rights&RightInput != 0
 }
 
-func (a *Applier) apply(fwd []byte, now time.Time) (Result, Event) {
+// letsGoHeld: ev is the up of a key or a button this session holds down. No cap refuses it: that would leave
+// it down, and there are never more of them than downs that passed.
+func (a *Applier) letsGoHeld(ev Event) bool {
+	switch {
+	case ev.Down:
+		return false
+	case ev.Kind == KindKey:
+		_, held := a.held[Key{ev.Scan, ev.Extended()}]
+		return held
+	}
+	return ev.Kind == KindButton && a.buttons[ev.Button]
+}
+
+func (a *Applier) apply(fwd []byte, now, came time.Time) (Result, Event) {
 	if a.stopped {
 		return Stopped, Event{}
 	}
@@ -357,7 +378,7 @@ func (a *Applier) apply(fwd []byte, now time.Time) (Result, Event) {
 		a.releaseAll(ReasonGrantExpired)
 		return Expired, ev
 	}
-	if !a.lim.Allow(ev, now) {
+	if !a.lim.Allow(ev, came) && !a.letsGoHeld(ev) {
 		return RateCapped, ev
 	}
 	if ev.Kind == KindRelease {
@@ -423,17 +444,25 @@ func (a *Applier) apply(fwd []byte, now time.Time) (Result, Event) {
 			return BadCode, ev
 		}
 		k := Key{ev.Scan, ev.Extended()}
+		began := time.Now()
 		if err := a.inj.Key(ev.Scan, ev.Extended(), ev.Down); err != nil {
 			return a.failed(err), ev
 		}
 		if ev.Down {
-			a.held[k] = now
+			a.held[k] = now.Add(time.Since(began)) // held since it went down, not since an injector began to wait (Waiter)
 		} else {
 			delete(a.held, k)
 		}
 		return Applied, ev
 	case KindText:
+		if res := a.text.failedFor(came); res != Applied {
+			if res == InjectFailed {
+				a.partial = [2]int{0, 2 * len(ev.Units)}
+			}
+			return res, ev
+		}
 		if err := a.inj.Text(ev.Units); err != nil {
+			a.text.tried = time.Now()
 			return a.failed(err), ev
 		}
 		return Applied, ev
@@ -501,6 +530,45 @@ func (a *Applier) apply(fwd []byte, now time.Time) (Result, Event) {
 		a.holdMoved = true
 	}
 	return Applied, ev
+}
+
+// lastText: the text message handled last, while nothing but moves came behind it. The page cuts a long text
+// into messages of MaxTextUnits and sends them at once. Once one of them did not go in, the rest does not
+// either: a text with a hole is worse than one that ends, and the page is told of each. And what already waited
+// when the injector failed is not tried: every message would wait for a field that does not answer again.
+type lastText struct {
+	res   Result    // what became of it; 0: no such message
+	full  bool      // the page may have cut there
+	came  time.Time // when it came
+	tried time.Time // when the injector failed for it, or for the one this one is refused for
+}
+
+// oneText: messages of one text come at once, or nearly. Longer than this after the one before came, or failed,
+// a technician may have typed it again.
+const oneText = 2 * time.Second
+
+// failedFor: why a text message right behind it, which came then, is not tried; Applied: it is.
+func (l *lastText) failedFor(came time.Time) Result {
+	if l.res == 0 || l.res == Applied {
+		return Applied
+	}
+	if came.Before(l.tried) || l.full && (came.Sub(l.came) < oneText || came.Sub(l.tried) < oneText) {
+		return l.res
+	}
+	return Applied
+}
+
+func (l *lastText) see(ev Event, res Result, came time.Time) {
+	switch ev.Kind {
+	case 0, KindMove: // 0: not a message of this session
+	case KindText:
+		if res == Applied {
+			l.tried = time.Time{}
+		}
+		l.res, l.full, l.came = res, len(ev.Units) == MaxTextUnits, came
+	default:
+		*l = lastText{}
+	}
 }
 
 // failed: what an injector error means. Nothing inserted because the input

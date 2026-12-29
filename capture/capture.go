@@ -42,8 +42,15 @@ type Stats struct {
 	Adapter        string // dxgi: the adapter's own description
 	InSystemMemory bool   // dxgi: the desktop image is in system memory (software adapter)
 	Rotation       uint32 // dxgi: DXGI_MODE_ROTATION of the output; anything but 0 or 1 is NOT handled
+	Parts          uint64 // dxgi: pictures of which Windows said what changed
+	Wholes         uint64 // dxgi: pictures of which nothing is known (the first after a build, or Windows did not say)
+	Rects          uint64 // dxgi: rectangles in the Parts, moved areas included
+	Again          uint64 // dxgi: times the whole picture was fetched again from the graphics chip (again.go)
 	LastError      string // the last failure, in words; "" when none happened
 }
+
+// seq names pictures (media.BGRA.Seq). One counter for all paths, so that two of them never share a name.
+var seq atomic.Uint64
 
 // Capturer is a media.Capturer that also counts.
 type Capturer interface {

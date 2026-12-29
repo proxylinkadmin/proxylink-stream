@@ -218,7 +218,6 @@ type state struct {
 	// a support session's notice only (support.go)
 	end    []uint16 // the button's words; nil = no button
 	button Rect     // where it is now, inside the window
-	press  Press
 }
 
 func toRect(r rect) Rect { return Rect{r.L, r.T, r.R, r.B} }
@@ -365,19 +364,15 @@ func (s *state) paintButton(dc uintptr) {
 }
 
 // mouse: the support notice's button. true = this message was the button's and nothing else's.
+//
+// The session ends as the button goes DOWN on it, not when it comes up: the technician moves the same
+// pointer, and between the two it can be somewhere else.
 func (s *state) mouse(m uint32, l uintptr) bool {
 	on := s.button.Has(int32(int16(l)), int32(int16(l>>16)))
-	switch m {
-	case wmLButtonDown:
-		s.press.Down(on)
-		return on
-	case wmLButtonUp:
-		if s.press.Up(on) {
-			os.Exit(ExitEnd)
-		}
-		return on
+	if m == wmLButtonDown && on {
+		os.Exit(ExitEnd)
 	}
-	return false
+	return on && m == wmLButtonUp
 }
 
 func (s *state) eye(dc uintptr, x, y, d int32) {

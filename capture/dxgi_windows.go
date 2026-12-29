@@ -58,6 +58,25 @@ type dxgi struct {
 	fresh   bool // built and no picture handed out yet (keepFrame)
 	mapped  int  // 0 nothing, 1 MapDesktopSurface, 2 staging texture Map
 	pic     media.BGRA
+
+	// What changed (changes). shown: the name of the last picture handed out of this duplication, 0 = none, or
+	// something came since of which nobody knows what it changed. info, move, dirty and need are fields and no
+	// locals because Windows writes into them: a field of this object does not move.
+	shown  uint64
+	info   winabi.DXGI_OUTDUPL_FRAME_INFO
+	move   []winabi.DXGI_OUTDUPL_MOVE_RECT
+	dirty  []winabi.RECT
+	need   uint32
+	box    winabi.D3D11_BOX
+	parts  []media.Rect
+	copied bool // the staging texture holds the picture named shown
+
+	// The whole picture again (again.go), only where the picture is read from the staging texture. keep is a copy
+	// of the last picture that stays in the chip's own memory: it costs the processor nothing, and at rest there
+	// is no frame of Windows' to read.
+	again  again
+	keep   *winabi.Obj
+	noKeep string // why there is none, "" = not tried or there; then every picture is fetched whole
 }
 
 func openDXGI(desk *follower, st *Stats, target string) (*dxgi, error) {
@@ -208,8 +227,66 @@ func (d *dxgi) build(st *Stats) error {
 	}
 	st.InSystemMemory = d.desc.DesktopImageInSystemMemory != 0
 	st.Rotation = d.desc.Rotation
-	d.fresh = true
+	d.fresh, d.shown, d.copied = true, 0, false
+	d.again, d.noKeep = again{}, ""
 	return nil
+}
+
+// changes asks Windows which parts of the held frame are not as in the frame before it: where a moved area
+// went to, and the dirty rectangles. Frames that this program did not fetch are in them too: Windows adds them
+// up. known false: it did not say, so everything may have changed.
+func (d *dxgi) changes(w, h int) (known bool) {
+	d.parts = d.parts[:0]
+	size := d.info.TotalMetadataBufferSize
+	// Rotated: the rectangles are of the picture before it was turned. Such a screen is not handled at all.
+	if d.shown == 0 || size == 0 || size > 1<<20 || d.desc.Rotation > 1 {
+		return false
+	}
+	d.desk.at.Set("dxgi GetFrameMoveRects, GetFrameDirtyRects")
+	const mv, dr = unsafe.Sizeof(winabi.DXGI_OUTDUPL_MOVE_RECT{}), unsafe.Sizeof(winabi.RECT{})
+	if n := int(size/uint32(mv)) + 1; len(d.move) < n {
+		d.move = make([]winabi.DXGI_OUTDUPL_MOVE_RECT, n)
+	}
+	if n := int(size/uint32(dr)) + 1; len(d.dirty) < n {
+		d.dirty = make([]winabi.RECT, n)
+	}
+	r := d.dup.Call(winabi.IDXGIOutputDuplication_GetFrameMoveRects, uintptr(len(d.move))*mv, uintptr(unsafe.Pointer(&d.move[0])), uintptr(unsafe.Pointer(&d.need)))
+	nm := int(d.need) / int(mv)
+	if winabi.Check(r) != nil || nm > len(d.move) {
+		return false
+	}
+	r = d.dup.Call(winabi.IDXGIOutputDuplication_GetFrameDirtyRects, uintptr(len(d.dirty))*dr, uintptr(unsafe.Pointer(&d.dirty[0])), uintptr(unsafe.Pointer(&d.need)))
+	nd := int(d.need) / int(dr)
+	if winabi.Check(r) != nil || nd > len(d.dirty) || nm+nd == 0 {
+		return false
+	}
+	for _, m := range d.move[:nm] {
+		d.part(m.DestinationRect, w, h)
+	}
+	for _, r := range d.dirty[:nd] {
+		d.part(r, w, h)
+	}
+	return true
+}
+
+func (d *dxgi) part(r winabi.RECT, w, h int) {
+	p := media.Rect{X0: max(0, int(r.Left)), Y0: max(0, int(r.Top)), X1: min(w, int(r.Right)), Y1: min(h, int(r.Bottom))}
+	if p.X0 < p.X1 && p.Y0 < p.Y1 {
+		d.parts = append(d.parts, p)
+	}
+}
+
+// named gives the picture in hand its name, and says what changed since the last one handed out.
+func (d *dxgi) named(known bool, st *Stats) {
+	d.pic.Seq = seq.Add(1)
+	if known {
+		d.pic.Base, d.pic.Changed = d.shown, d.parts
+		st.Parts++
+		st.Rects += uint64(len(d.parts))
+	} else {
+		st.Wholes++
+	}
+	d.shown = d.pic.Seq
 }
 
 // release gives the held frame back to Windows.
@@ -236,6 +313,7 @@ func (d *dxgi) teardown() {
 	d.desk.at.Set("dxgi release of the duplication and its device")
 	d.mapped, d.holding = 0, false
 	winabi.Release(&d.staging)
+	winabi.Release(&d.keep)
 	winabi.Release(&d.dup)
 	winabi.Release(&d.ctx)
 	winabi.Release(&d.device)
@@ -289,13 +367,12 @@ func (d *dxgi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 		if left < time.Millisecond {
 			left = time.Millisecond
 		}
-		var info winabi.DXGI_OUTDUPL_FRAME_INFO
 		var res *winabi.Obj
 		d.desk.at.Set("dxgi AcquireNextFrame")
 		r := d.dup.Call(winabi.IDXGIOutputDuplication_AcquireNextFrame,
-			uintptr(left/time.Millisecond), uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&res)))
+			uintptr(left/time.Millisecond), uintptr(unsafe.Pointer(&d.info)), uintptr(unsafe.Pointer(&res)))
 		if hrIs(r, winabi.DXGI_ERROR_WAIT_TIMEOUT) {
-			return nil, nil
+			return d.atRest(st), nil
 		}
 		if err := winabi.Check(r); err != nil {
 			// DXGI_ERROR_ACCESS_LOST (desktop switch, mode change),
@@ -309,17 +386,21 @@ func (d *dxgi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 			continue
 		}
 		d.holding = true
-		if !keepFrame(d.fresh, info.LastPresentTime) {
+		if !keepFrame(d.fresh, d.info.LastPresentTime) {
+			if d.info.TotalMetadataBufferSize != 0 {
+				d.shown = 0 // it says that something changed all the same: the next picture is taken whole
+			}
 			// Only the pointer moved; the picture is the one already sent.
 			winabi.Release(&res)
 			d.release()
 			if time.Now().After(deadline) {
-				return nil, nil
+				return d.atRest(st), nil
 			}
 			continue
 		}
 		d.desk.at.Set("dxgi reading the frame (map or copy)")
-		err := d.mapFrame(res)
+		known := d.changes(int(d.desc.ModeDesc.Width), int(d.desc.ModeDesc.Height))
+		err := d.mapFrame(res, known)
 		winabi.Release(&res)
 		if err != nil {
 			d.release()
@@ -332,20 +413,21 @@ func (d *dxgi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 			continue
 		}
 		d.fresh = false
+		d.named(known, st)
 		d.pic.Captured = time.Now()
 		return &d.pic, nil
 	}
 }
 
-// mapFrame makes the acquired frame readable and points d.pic at it.
-func (d *dxgi) mapFrame(res *winabi.Obj) error {
+// mapFrame makes the acquired frame readable and points d.pic at it. known: d.parts is all that changed.
+func (d *dxgi) mapFrame(res *winabi.Obj, known bool) error {
 	w, h := int(d.desc.ModeDesc.Width), int(d.desc.ModeDesc.Height)
 	if d.desc.DesktopImageInSystemMemory != 0 {
 		var mr winabi.DXGI_MAPPED_RECT
 		r := d.dup.Call(winabi.IDXGIOutputDuplication_MapDesktopSurface, uintptr(unsafe.Pointer(&mr)))
 		if winabi.Check(r) == nil && mr.PBits != nil && int(mr.Pitch) >= w*4 {
 			d.mapped = 1
-			d.pic = media.BGRA{W: w, H: h, Stride: int(mr.Pitch), Pix: unsafe.Slice(mr.PBits, int(mr.Pitch)*h)}
+			d.pic = media.BGRA{W: w, H: h, Stride: int(mr.Pitch), Pix: unsafe.Slice(mr.PBits, int(mr.Pitch)*h), Entire: true}
 			return nil
 		}
 		// Fall through to the copy: some drivers say "in system memory" and
@@ -363,6 +445,8 @@ func (d *dxgi) mapFrame(res *winabi.Obj) error {
 	}
 	if d.staging == nil || d.stagingW != td.Width || d.stagingH != td.Height {
 		winabi.Release(&d.staging)
+		winabi.Release(&d.keep)
+		d.noKeep = ""
 		sd := winabi.D3D11_TEXTURE2D_DESC{
 			Width: td.Width, Height: td.Height, MipLevels: 1, ArraySize: 1, Format: td.Format,
 			SampleDesc: winabi.DXGI_SAMPLE_DESC{Count: 1}, Usage: winabi.D3D11_USAGE_STAGING,
@@ -372,21 +456,80 @@ func (d *dxgi) mapFrame(res *winabi.Obj) error {
 		if err := d.device.Do(winabi.ID3D11Device_CreateTexture2D, uintptr(unsafe.Pointer(&sd)), 0, uintptr(unsafe.Pointer(&d.staging))); err != nil {
 			return fmt.Errorf("CreateTexture2D(staging): %w", err)
 		}
-		d.stagingW, d.stagingH = td.Width, td.Height
+		d.stagingW, d.stagingH, d.copied = td.Width, td.Height, false
 	}
-	d.desk.at.Set("d3d11 CopyResource")
-	d.ctx.Call(winabi.ID3D11DeviceContext_CopyResource, uintptr(unsafe.Pointer(d.staging)), uintptr(unsafe.Pointer(tex))) // returns nothing
+	now := time.Now()
+	entire := !known || !d.copied || d.again.due(now) || !d.kept(td, tex)
+	if entire {
+		d.desk.at.Set("d3d11 CopyResource")
+		d.ctx.Call(winabi.ID3D11DeviceContext_CopyResource, uintptr(unsafe.Pointer(d.staging)), uintptr(unsafe.Pointer(tex))) // returns nothing
+		d.again.gotWhole(now)
+	} else {
+		d.desk.at.Set("d3d11 CopySubresourceRegion")
+		for _, p := range d.parts {
+			d.box = winabi.D3D11_BOX{Left: uint32(p.X0), Top: uint32(p.Y0), Right: uint32(p.X1), Bottom: uint32(p.Y1), Back: 1}
+			d.ctx.Call(winabi.ID3D11DeviceContext_CopySubresourceRegion, uintptr(unsafe.Pointer(d.staging)), 0, uintptr(p.X0), uintptr(p.Y0), 0,
+				uintptr(unsafe.Pointer(tex)), 0, uintptr(unsafe.Pointer(&d.box))) // returns nothing
+		}
+		d.again.gotPart(now)
+	}
+	d.copied = true
+	return d.mapStaging(entire)
+}
+
+// kept puts the frame into keep. false: there is no keep, so the frame must be fetched whole.
+func (d *dxgi) kept(td winabi.D3D11_TEXTURE2D_DESC, tex *winabi.Obj) bool {
+	if d.keep == nil && d.noKeep == "" {
+		kd := winabi.D3D11_TEXTURE2D_DESC{
+			Width: td.Width, Height: td.Height, MipLevels: 1, ArraySize: 1, Format: td.Format,
+			SampleDesc: winabi.DXGI_SAMPLE_DESC{Count: 1}, BindFlags: winabi.D3D11_BIND_SHADER_RESOURCE, // usage 0: the chip's own memory
+		}
+		d.desk.at.Set("d3d11 CreateTexture2D")
+		if err := d.device.Do(winabi.ID3D11Device_CreateTexture2D, uintptr(unsafe.Pointer(&kd)), 0, uintptr(unsafe.Pointer(&d.keep))); err != nil {
+			d.noKeep = err.Error()
+		}
+	}
+	if d.keep == nil {
+		return false
+	}
+	d.desk.at.Set("d3d11 CopyResource (in the chip)")
+	d.ctx.Call(winabi.ID3D11DeviceContext_CopyResource, uintptr(unsafe.Pointer(d.keep)), uintptr(unsafe.Pointer(tex))) // returns nothing
+	return true
+}
+
+// atRest: nothing new came. When parts of the last picture are all that was fetched, it is handed out once more,
+// whole, with nothing in Changed; nil otherwise. No frame of Windows' is held here.
+func (d *dxgi) atRest(st *Stats) *media.BGRA {
+	now := time.Now()
+	if d.shown == 0 || d.keep == nil || d.staging == nil || !d.again.rest(now) {
+		return nil
+	}
+	d.again.gotWhole(now) // once, also when it fails
+	d.desk.at.Set("d3d11 CopyResource (at rest)")
+	d.ctx.Call(winabi.ID3D11DeviceContext_CopyResource, uintptr(unsafe.Pointer(d.staging)), uintptr(unsafe.Pointer(d.keep))) // returns nothing
+	if err := d.mapStaging(true); err != nil {
+		st.LastError = "the whole picture at rest: " + err.Error()
+		return nil
+	}
+	d.pic.Seq, d.pic.Base, d.pic.Captured = seq.Add(1), d.shown, now
+	d.shown = d.pic.Seq
+	st.Again++
+	return &d.pic
+}
+
+// mapStaging points d.pic at the staging texture. entire: all of it was fetched from the last picture.
+func (d *dxgi) mapStaging(entire bool) error {
+	w, h := int(d.stagingW), int(d.stagingH)
 	var ms winabi.D3D11_MAPPED_SUBRESOURCE
 	d.desk.at.Set("d3d11 Map")
 	if err := d.ctx.Do(winabi.ID3D11DeviceContext_Map, uintptr(unsafe.Pointer(d.staging)), 0, winabi.D3D11_MAP_READ, 0, uintptr(unsafe.Pointer(&ms))); err != nil {
 		return fmt.Errorf("Map(staging): %w", err)
 	}
-	if ms.PData == nil || int(ms.RowPitch) < int(td.Width)*4 {
+	if ms.PData == nil || int(ms.RowPitch) < w*4 {
 		d.ctx.Call(winabi.ID3D11DeviceContext_Unmap, uintptr(unsafe.Pointer(d.staging)), 0)
 		return errors.New("Map(staging) gave no usable memory")
 	}
 	d.mapped = 2
-	d.pic = media.BGRA{W: int(td.Width), H: int(td.Height), Stride: int(ms.RowPitch),
-		Pix: unsafe.Slice(ms.PData, int(ms.RowPitch)*int(td.Height))}
+	d.pic = media.BGRA{W: w, H: h, Stride: int(ms.RowPitch), Pix: unsafe.Slice(ms.PData, int(ms.RowPitch)*h), Entire: entire}
 	return nil
 }

@@ -74,23 +74,23 @@ func TestTypesOnWinlogonAfterTheSettleAndAClickAndLogsDots(t *testing.T) {
 	go r.x.inputLoop(320, 180, r.done)
 
 	// On Default: applied, the probe asked, its answer kept.
-	r.x.inputCh <- r.fwd(t, key(0x1E, true))
-	r.x.inputCh <- r.fwd(t, key(0x1E, false))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, true)))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, false)))
 	r.waitAcks(t, 2)
 
 	// The sign-in box comes up: inside the settle the key is refused (a dot); after it, still refused
 	// until a click on the new picture (generation 2); then applied (dots). The capture follows at
 	// once (its first picture of Winlogon inside the settle), so the hold goes on to click on time.
 	si.set("Winlogon")
-	r.x.inputCh <- r.fwd(t, key(0x1F, true))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1F, true)))
 	r.waitAcks(t, 3)
 	r.x.notePicture(&deskSrc{desk: "Winlogon"})
 	time.Sleep(input.SecureSettle + 300*time.Millisecond)
-	r.x.inputCh <- r.fwd(t, key(0x1F, false))
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindButton, Gen: 2, X: 10, Y: 10, Button: input.BtnLeft, Down: true})
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindButton, Gen: 2, X: 10, Y: 10, Button: input.BtnLeft})
-	r.x.inputCh <- r.fwd(t, key(0x20, true))
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindText, Units: []uint16{'p', 'w'}})
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1F, false)))
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindButton, Gen: 2, X: 10, Y: 10, Button: input.BtnLeft, Down: true}))
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindButton, Gen: 2, X: 10, Y: 10, Button: input.BtnLeft}))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x20, true)))
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindText, Units: []uint16{'p', 'w'}}))
 	acks := r.waitAcks(t, 8)
 	r.x.cancel(nil)
 	<-r.done
@@ -160,9 +160,9 @@ func TestWithoutSecureDesktopsWinlogonStaysRefused(t *testing.T) {
 	si := &switchInj{desk: "Winlogon"}
 	r.x.a.cfg.NewInjector = func() (input.Injector, error) { return si, nil }
 	go r.x.inputLoop(320, 180, r.done)
-	r.x.inputCh <- r.fwd(t, key(0x1E, true))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, true)))
 	time.Sleep(input.SecureSettle + 100*time.Millisecond)
-	r.x.inputCh <- r.fwd(t, key(0x1E, false))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, false)))
 	acks := r.waitAcks(t, 2)
 	r.x.cancel(nil)
 	<-r.done
@@ -202,7 +202,7 @@ func TestTheInjectorIsClosedWhenTheSessionEnds(t *testing.T) {
 	ci := &closingInj{}
 	r.x.a.cfg.NewInjector = func() (input.Injector, error) { return ci, nil }
 	go r.x.inputLoop(320, 180, r.done)
-	r.x.inputCh <- r.fwd(t, key(0x2A, true)) // a Shift held: Stop lets it go
+	r.x.inputCh <- inNow(r.fwd(t, key(0x2A, true))) // a Shift held: Stop lets it go
 	r.waitAcks(t, 1)
 	r.x.cancel(nil)
 	<-r.done
@@ -271,13 +271,13 @@ func TestTheHoldWaitsForAPictureOfTheNewDesktop(t *testing.T) {
 		r.x.notePicture(def) // pictures of Default before the change
 	}
 	go r.x.inputLoop(320, 180, r.done)
-	r.x.inputCh <- r.fwd(t, key(0x1E, true))
-	r.x.inputCh <- r.fwd(t, key(0x1E, false))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, true)))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, false)))
 	r.waitAcks(t, 2)
 
 	si.set("Winlogon")
 	changed := time.Now()
-	r.x.inputCh <- r.fwd(t, key(0x1F, true)) // the change is noticed here
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1F, true))) // the change is noticed here
 	r.waitAcks(t, 3)
 	stop := make(chan struct{})
 	go func() { // the capture still on Default, handing out its pictures now and then
@@ -313,7 +313,7 @@ func TestTheHoldWaitsForAPictureOfTheNewDesktop(t *testing.T) {
 		if n != 0 {
 			t.Fatalf("after %v: %d key frames asked before a picture of Winlogon", at, n)
 		}
-		r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindButton, Gen: 2, X: 10, Y: 10, Button: input.BtnLeft, Down: true})
+		r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindButton, Gen: 2, X: 10, Y: 10, Button: input.BtnLeft, Down: true}))
 		acked++
 		acks := r.waitAcks(t, acked)
 		if plain, _ := keyfield.Split(acks[acked-1]); plain.Result != input.SecureDesktop {

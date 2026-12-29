@@ -22,12 +22,18 @@ import (
 // Host is Windows, or a test. The order Run calls it in is part of the contract: ReadConfig,
 // OpenParent, and only when both fit anything that writes or starts something.
 type Host interface {
+	// ReadGuard: guard.json, asked as strictly as config.json. os.ErrNotExist: there is none.
+	ReadGuard() ([]byte, error)
+	// ConfigThere: config.json is written, whole.
+	ConfigThere() bool
 	// Now: the wall clock, and a clock that counts sleep and never goes backwards.
 	Now() (wall time.Time, mono time.Duration)
 	ReadConfig() ([]byte, error)
-	OpenParent(pid uint32) (Parent, error)
-	// OpenLog: service.log in the own folder. Called once, after the parent was checked.
+	OpenParent(pid uint32) (Parent, error) // ErrToolGone: there is no such process any more
+	// OpenLog: service.log in the own folder, after the parent or guard.json was checked. Asked again it is the same.
 	OpenLog() func(string, ...any)
+	// Say is for whoever listens to Windows' debug output, when there is no log.
+	Say(line string)
 	// Service: is a service of this name registered, and in which state. "Not registered" must have been
 	// said by Windows; everything else it answers is an error.
 	Service(name string) (state string, registered bool, err error)
@@ -52,6 +58,8 @@ type Host interface {
 	// Gone waits until every worker, notice and clipboard helper that was started is gone, never longer than most.
 	// false: one was still there.
 	Gone(most time.Duration) bool
+	// Leftovers: asked for once, when everything above has ended and the tool is gone.
+	Leftovers() Leftovers
 }
 
 // Parent is the process that started us, through ONE handle that is kept.
@@ -94,17 +102,46 @@ const (
 )
 
 // Run is the whole life of the service. stop: the service manager asked. moved: Windows said that the
-// console changed; it only makes the next look come sooner. Returns the exit code.
+// console changed; it only makes the next look come sooner. Returns the exit code. When the tool that started it
+// is gone at the end, whatever the end was, it first removes what the tool left (leftovers.go).
 func Run(h Host, stop, moved <-chan struct{}) uint32 {
-	s, err := begin(h)
-	if err != nil {
+	w, g, logf := watch(h, stop)
+	tool, toolGone, code := g.Tool.PID, w == toolWent, ExitRefused
+	switch w {
+	case askedToStop:
+		return ExitStopped
+	case toolWent:
+		code = ExitToolGone
+	case settingsCame:
+		s, err := begin(h)
+		toolGone = errors.Is(err, ErrToolGone)
 		if s != nil {
-			s.logf("support: refused: %v", err)
-			s.close()
+			logf, tool = s.logf, s.cfg.Tool.PID
+			if err != nil {
+				s.logf("support: refused: %v", err)
+			} else {
+				code = s.run(stop, moved)
+			}
+			toolGone = s.close()
 		}
-		return ExitRefused
 	}
-	defer s.close()
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	select {
+	case <-stop: // whoever asked for the stop does the rest
+	default:
+		if toolGone {
+			tidyUp(h.Leftovers(), tool, stop, tidyEvery, logf)
+		}
+	}
+	return code
+}
+
+// ErrToolGone: the tool ended before this service had looked at it.
+var ErrToolGone = errors.New("parent: it ended")
+
+func (s *service) run(stop, moved <-chan struct{}) uint32 {
 	s.logf("support: session %d, pinned to Windows session %d, %s left", s.cfg.Support, s.cfg.Session, s.left().Round(time.Second))
 	code, why := s.loop(stop, moved)
 	s.logf("support: ending with %d (%s): %s", code, Why(code), why)
@@ -165,7 +202,7 @@ func begin(h Host) (*service, error) {
 		err = cfg.CheckTool(f)
 	}
 	if err == nil && parent.Gone() {
-		err = errors.New("parent: it ended")
+		err = ErrToolGone
 	}
 	if err != nil {
 		parent.Close()
@@ -221,7 +258,8 @@ func productHere(h Host) error {
 // the picture nor the keys wait for it: a worker that does not answer is ended at once, and one that does
 // lives on without them, only to carry the answer of that rename or delete to our server. Last, every process
 // that runs from our folder is waited for: the tool deletes the folder when the service has ended.
-func (s *service) close() {
+// toolGone: there is no tool any more that would.
+func (s *service) close() (toolGone bool) {
 	if s.w != nil {
 		s.srv.EndClipboard()
 	}
@@ -243,8 +281,10 @@ func (s *service) close() {
 		<-files
 	}
 	s.gone()
+	toolGone = s.parent.Gone()
 	s.parent.Close()
 	clear(s.key)
+	return toolGone
 }
 
 // gone: all of them side by side, within one goneWait.

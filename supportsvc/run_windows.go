@@ -70,6 +70,7 @@ func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.
 
 type windowsHost struct {
 	onLog func(*Log)
+	log   *Log
 	host  *winsvc.SupportHost
 }
 
@@ -86,11 +87,25 @@ func (*windowsHost) Now() (time.Time, time.Duration) {
 	return time.Now(), windows.DurationSinceBoot()
 }
 
-// ReadConfig opens config.json strictly: this program runs from the one folder, that folder and the one
+func (*windowsHost) ReadConfig() ([]byte, error) { return readOwn(ConfigName) }
+
+func (*windowsHost) ReadGuard() ([]byte, error) { return readOwn(GuardName) }
+
+// ConfigThere: the tool writes the file in one go and lets nobody else open it meanwhile.
+func (*windowsHost) ConfigThere() bool {
+	f, err := os.Open(filepath.Join(Folder, ConfigName))
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
+}
+
+// readOwn opens a file of the tool's strictly: this program runs from the one folder, that folder and the one
 // above it are no links and belong to administrators, and the file is a plain file with one name, of an
 // administrator, no larger than the limit. All of the file is asked through the one handle it is read
 // from.
-func (*windowsHost) ReadConfig() ([]byte, error) {
+func readOwn(name string) ([]byte, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -103,26 +118,26 @@ func (*windowsHost) ReadConfig() ([]byte, error) {
 			return nil, err
 		}
 	}
-	p, err := windows.UTF16PtrFromString(filepath.Join(Folder, ConfigName))
+	p, err := windows.UTF16PtrFromString(filepath.Join(Folder, name))
 	if err != nil {
 		return nil, err
 	}
 	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", ConfigName, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	f := os.NewFile(uintptr(h), ConfigName)
+	f := os.NewFile(uintptr(h), name)
 	defer f.Close()
 	var fi windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &fi); err != nil {
 		return nil, err
 	}
 	if fi.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 || fi.NumberOfLinks != 1 {
-		return nil, fmt.Errorf("%s: not a plain file with one name", ConfigName)
+		return nil, fmt.Errorf("%s: not a plain file with one name", name)
 	}
 	if fi.FileSizeHigh != 0 || fi.FileSizeLow > MaxConfig {
-		return nil, fmt.Errorf("%s: larger than %d bytes", ConfigName, MaxConfig)
+		return nil, fmt.Errorf("%s: larger than %d bytes", name, MaxConfig)
 	}
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 	if err != nil {
@@ -133,7 +148,7 @@ func (*windowsHost) ReadConfig() ([]byte, error) {
 		return nil, err
 	}
 	if !o.IsWellKnown(windows.WinLocalSystemSid) && !o.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
-		return nil, fmt.Errorf("%s: its owner is neither SYSTEM nor Administrators", ConfigName)
+		return nil, fmt.Errorf("%s: its owner is neither SYSTEM nor Administrators", name)
 	}
 	return io.ReadAll(io.LimitReader(f, MaxConfig+1))
 }
@@ -149,6 +164,9 @@ type parent struct {
 
 func (*windowsHost) OpenParent(pid uint32) (Parent, error) {
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) { // no process has this number
+		return nil, ErrToolGone
+	}
 	if err != nil {
 		return nil, fmt.Errorf("parent: %w", err)
 	}
@@ -156,17 +174,17 @@ func (*windowsHost) OpenParent(pid uint32) (Parent, error) {
 }
 
 func (p *parent) Facts() (f Facts, err error) {
+	var created, exit, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(p.h, &created, &exit, &kernel, &user); err != nil {
+		return f, fmt.Errorf("parent: times: %w", err)
+	}
+	f.Created = uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)
 	buf := make([]uint16, windows.MAX_LONG_PATH)
 	n := uint32(len(buf))
 	if err := windows.QueryFullProcessImageName(p.h, 0, &buf[0], &n); err != nil {
 		return f, fmt.Errorf("parent: image: %w", err)
 	}
 	f.Image = windows.UTF16ToString(buf[:n])
-	var created, exit, kernel, user windows.Filetime
-	if err := windows.GetProcessTimes(p.h, &created, &exit, &kernel, &user); err != nil {
-		return f, fmt.Errorf("parent: times: %w", err)
-	}
-	f.Created = uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)
 	if err := windows.ProcessIdToSessionId(p.pid, &f.Session); err != nil {
 		return f, fmt.Errorf("parent: session: %w", err)
 	}
@@ -193,8 +211,14 @@ func (p *parent) Done() <-chan struct{} {
 // closes it with the process.
 func (p *parent) Close() {}
 
+func (*windowsHost) Say(line string) { debugSay(line) }
+
 func (h *windowsHost) OpenLog() func(string, ...any) {
+	if h.log != nil {
+		return h.log.Printf
+	}
 	l := OpenLog(ServiceLog)
+	h.log = l
 	if h.onLog != nil {
 		h.onLog(l)
 	}

@@ -81,7 +81,7 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 		// awake.hold is in them only because cmd/streamer gives it to screen.Open; what screen and capture
 		// do with it and with a black picture is tested in those packages.
 		m + "awake.hold\n", m + "inject.Nudge\n", m + "capture.(*paths).notOnlyBlack\n"}
-	supportOnly := []string{" main.supportWorker\n", m + "supportsvc.Run\n", m + "supportsvc.(*handler).Execute\n", m + "winsvc.(*SupportHost).StartWorker\n",
+	supportOnly := []string{" main.supportWorker\n", m + "supportsvc.Run\n", m + "supportsvc.(*handler).Execute\n", m + "supportsvc.tidyUp\n", m + "winsvc.(*SupportHost).StartWorker\n",
 		// its own rules for files (xfer/rules_support.go, ends_support.go) and the person's token, never elevated
 		m + "xfer.WinFS.Profiles\n", m + "xfer.(*helperState).foreign\n", m + "xfer.(*Service).endWindow\n", m + "xfer.(*Service).sweep\n",
 		m + "winsvc.(*SupportFiles).StartHelper\n", m + "winsvc.(*SupportFiles).StartActor\n", m + "winsvc.lowered\n", m + "winsvc.(*SupportHost).Gone\n",

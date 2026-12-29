@@ -8,34 +8,6 @@ import (
 	"testing"
 )
 
-// formula: the conversion as the comment at the top of convert.go states it, one byte at a time.
-func formula(src *BGRA) *Frame {
-	f := NewFrame(src.W, src.H)
-	at := func(x, y int) (b, g, r int) {
-		o := y*src.Stride + 4*x
-		return int(src.Pix[o]), int(src.Pix[o+1]), int(src.Pix[o+2])
-	}
-	for y := 0; y < f.H; y++ {
-		for x := 0; x < f.W; x++ {
-			b, g, r := at(x, y)
-			f.Y[y*f.StrideY+x] = uint8((66*r+129*g+25*b+128)>>8 + 16)
-		}
-	}
-	for y := 0; y < f.H/2; y++ {
-		for x := 0; x < f.W/2; x++ {
-			var b, g, r int
-			for i := 0; i < 4; i++ {
-				bb, gg, rr := at(2*x+i%2, 2*y+i/2)
-				b, g, r = b+bb, g+gg, r+rr
-			}
-			b, g, r = (b+2)>>2, (g+2)>>2, (r+2)>>2
-			f.U[y*f.StrideC+x] = uint8((-38*r-74*g+112*b+128)>>8 + 128)
-			f.V[y*f.StrideC+x] = uint8((112*r-94*g-18*b+128)>>8 + 128)
-		}
-	}
-	return f
-}
-
 func same(t *testing.T, what string, a, b *Frame) {
 	t.Helper()
 	if a.W != b.W || a.H != b.H || !bytes.Equal(a.Y, b.Y) || !bytes.Equal(a.U, b.U) || !bytes.Equal(a.V, b.V) {
@@ -43,7 +15,7 @@ func same(t *testing.T, what string, a, b *Frame) {
 	}
 }
 
-func TestTheConversionIsTheFormula(t *testing.T) {
+func TestTheConversionIsTheFormulaAtTheCornersOfTheColourCube(t *testing.T) {
 	src := randomBGRA(642, 362)
 	// the corners of the colour cube too, where a sum that carried over would show
 	for i := 0; i < 64; i++ {

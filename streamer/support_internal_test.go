@@ -276,7 +276,7 @@ func TestSupportInputLoopRefusesWithNoNotification(t *testing.T) {
 	}
 	r.x.a.cfg = c
 	go r.x.inputLoop(1920, 1080, r.done)
-	r.x.inputCh <- r.keyDown(0)
+	r.x.inputCh <- inNow(r.keyDown(0))
 	wait := func(what string, f func() bool) {
 		t.Helper()
 		for i := 0; !f(); i++ {
@@ -289,7 +289,7 @@ func TestSupportInputLoopRefusesWithNoNotification(t *testing.T) {
 	wait("the first key", func() bool { return r.results()[input.Applied] == 1 })
 	n := r.inj.Downs()
 	console.Store(2)
-	r.x.inputCh <- r.keyDown(1)
+	r.x.inputCh <- inNow(r.keyDown(1))
 	wait("the second key's answer", func() bool { m := r.results(); return len(m) == 2 && m[input.Applied] == 1 })
 	if got := r.inj.Downs(); got != n {
 		t.Fatalf("%d calls reached Windows after the console moved", got-n)
@@ -396,7 +396,7 @@ func TestSupportCopyNeedsTheProofAndTheConsole(t *testing.T) {
 	}
 	console.Store(2)
 	r.send(t, input.Event{Kind: input.KindClipGet})
-	for i := 0; r.results()[input.SecureDesktop] == 0; i++ {
+	for i := 0; r.results()[input.Stopped] == 0; i++ {
 		if i > 300 {
 			t.Fatalf("a get after the console moved: %v", r.results())
 		}
@@ -416,7 +416,7 @@ func TestSupportWithoutTheClipboardAsksNothingOfIt(t *testing.T) {
 	go r.x.inputLoop(320, 180, r.done)
 	ch, msg := r.seal.Seal(input.Event{Kind: input.KindKey, Flags: input.FlagDown, Scan: scanC})
 	fwd, _, _, _ := r.gate.Check(ch, msg, time.Now())
-	r.x.inputCh <- fwd
+	r.x.inputCh <- inNow(fwd)
 	for i := 0; r.results()[input.Applied] == 0; i++ {
 		if i > 300 {
 			t.Fatal("no answer")
@@ -427,5 +427,53 @@ func TestSupportWithoutTheClipboardAsksNothingOfIt(t *testing.T) {
 	<-r.done
 	if asked.Load() != 0 {
 		t.Fatal("it was asked")
+	}
+}
+
+// handInj: an injector that says where the pointer is.
+type handInj struct {
+	recInj
+	x, y int32
+	said []string
+}
+
+func (h *handInj) Pointer() (int32, int32, bool) { return h.x, h.y, true }
+func (h *handInj) to(what string, x, y int32) error {
+	h.x, h.y, h.said = x, y, append(h.said, what)
+	return nil
+}
+func (h *handInj) Move(x, y int32) error                      { return h.to("move", x, y) }
+func (h *handInj) Button(_ byte, _, _ bool, x, y int32) error { return h.to("button", x, y) }
+func (h *handInj) Wheel(_, _ int16, x, y int32) error         { return h.to("wheel", x, y) }
+
+// While the person has the mouse, a move and a turn of the wheel leave the pointer where it is, a press does
+// not, and the worker's log says it once.
+func TestThePersonsHandInASupportSession(t *testing.T) {
+	inj, lines := &handInj{}, 0
+	c := supportConfig(func() uint32 { return 1 })
+	c.NewInjector = func() (input.Injector, error) { return inj, nil }
+	c.Logf = func(f string, _ ...any) {
+		if strings.Contains(f, "the person at the PC moves the mouse") {
+			lines++
+		}
+	}
+	if err := c.setSupport(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.NewInjector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := p.(pinnedInjector).hand
+	h.Close() // no look between the events: this test moves the pointer
+	_, _ = p.Move(10, 10), p.Wheel(120, 0, 11, 11)
+	inj.x += 50
+	_, _, _ = p.Move(20, 20), p.Wheel(120, 0, 20, 20), p.Move(21, 21)
+	if inj.x != 61 || h.Held() != 3 || lines != 1 {
+		t.Errorf("the pointer is at %d, %d held, %d lines", inj.x, h.Held(), lines)
+	}
+	_ = p.Button(1, true, true, 30, 30)
+	if got := strings.Join(inj.said, " "); got != "move wheel button" || inj.x != 30 {
+		t.Errorf("%s, at %d", got, inj.x)
 	}
 }

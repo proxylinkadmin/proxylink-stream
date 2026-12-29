@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -25,7 +26,13 @@ type fakeHost struct {
 	wall         time.Time
 	mono         time.Duration
 	config       string
+	guard        string // guard.json; "": there is none
+	guardFails   int    // so many reads of it fail first
+	said         string // to Windows' debug output
+	noConfig     bool   // config.json is not there yet
+	parentErr    error  // Windows does not say
 	facts        Facts
+	factsErr     error             // Windows says when the process began, and not its path
 	services     map[string]string // the registered services and their state
 	svcErr       error             // Windows does not answer
 	pubErr       error
@@ -43,6 +50,7 @@ type fakeHost struct {
 	dies         time.Duration // how long a worker still runs after Kill; negative: for ever
 	person, lost func()
 	sas          int          // Ctrl+Alt+Del that reached Windows
+	left         *fakeLeft    // what the tool left; nil: a test that does not look at it
 	logged       bytes.Buffer // read it with log()
 }
 
@@ -100,6 +108,15 @@ func (h *fakeHost) Gone(most time.Duration) bool {
 	return true
 }
 
+func (h *fakeHost) Leftovers() Leftovers {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.left == nil {
+		h.left = newLeft()
+	}
+	return h.left
+}
+
 func newHost() *fakeHost {
 	return &fakeHost{wall: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), config: goodConfig(), console: 1, parentDone: make(chan struct{}),
 		facts: Facts{Image: `C:\Users\Μαρία\ProxyLinkSupport.exe`, Created: 133790000000000000, Session: 1}}
@@ -111,9 +128,28 @@ func (h *fakeHost) Now() (time.Time, time.Duration) {
 	defer h.mu.Unlock()
 	return h.wall, h.mono
 }
+func (h *fakeHost) ReadGuard() ([]byte, error) {
+	if h.guard == "" {
+		return nil, os.ErrNotExist
+	}
+	h.do("guard")
+	if h.guardFails != 0 {
+		h.guardFails--
+		return nil, errors.New("sharing violation")
+	}
+	return []byte(h.guard), nil
+}
+func (h *fakeHost) Say(line string)             { h.mu.Lock(); h.said += line + "\n"; h.mu.Unlock() }
+func (h *fakeHost) ConfigThere() bool           { h.mu.Lock(); defer h.mu.Unlock(); return !h.noConfig }
 func (h *fakeHost) ReadConfig() ([]byte, error) { h.do("config"); return []byte(h.config), nil }
 func (h *fakeHost) OpenParent(pid uint32) (Parent, error) {
 	h.do(fmt.Sprint("parent ", pid))
+	h.mu.Lock()
+	parentErr := h.parentErr
+	h.mu.Unlock()
+	if parentErr != nil {
+		return nil, parentErr
+	}
 	if pid != 1234 {
 		return nil, errors.New("no such process")
 	}
@@ -175,7 +211,7 @@ func (h *fakeHost) StartWorker(sid uint32, srv *svcpipe.Server, files *xfer.Serv
 
 type fakeParent struct{ h *fakeHost }
 
-func (p fakeParent) Facts() (Facts, error) { return p.h.facts, nil }
+func (p fakeParent) Facts() (Facts, error) { return p.h.facts, p.h.factsErr }
 func (p fakeParent) Done() <-chan struct{} { return p.h.parentDone }
 func (p fakeParent) Close()                { p.h.mu.Lock(); p.h.parentClosed = true; p.h.mu.Unlock() }
 func (p fakeParent) Gone() bool {

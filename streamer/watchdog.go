@@ -189,6 +189,7 @@ func (x *sess) watchdog() {
 			go x.a.logf("session %x: slow end, not a hang: %s; the worker goes on (it ends itself after %s)", id, x.endState(now, told, c, j), cfg.EndAfter)
 		case v.hung:
 			x.a.C.Hung.Add(1)
+			x.encoderHung(c)
 			cfg.OnHung(fmt.Sprintf("session %x: a capture or encoder call is hung: %s has not returned for %s; %s", id, c, secs(now.Sub(c.at)), x.endState(now, told, nil, j)))
 			close(x.gaveUp)
 			return
@@ -198,6 +199,23 @@ func (x *sess) watchdog() {
 			close(x.gaveUp)
 			return
 		}
+	}
+}
+
+// encoderHung: the call that does not return is one into the encoder, and the worker ends now. What is written
+// down of it gets logWait at most.
+func (x *sess) encoderHung(c *callNow) {
+	x.encMu.Lock()
+	e := x.enc
+	x.encMu.Unlock()
+	if x.a.cfg.EncoderUsed == nil || e == nil || !strings.HasPrefix(c.op.what, "encoder") {
+		return
+	}
+	u, said := EncoderUse{Codec: e.Codec(), Pictures: uint64(x.sent.Load()), Fault: "a call did not return: " + c.String()}, make(chan struct{})
+	go func() { defer close(said); x.a.cfg.EncoderUsed(u) }()
+	select {
+	case <-said:
+	case <-time.After(logWait):
 	}
 }
 

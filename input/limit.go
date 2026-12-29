@@ -51,11 +51,10 @@ func (l *Limiter) Allow(e Event, now time.Time) bool {
 		b = &bucket{tokens: r.burst, at: now}
 		l.b[e.Kind] = b
 	}
-	b.tokens += now.Sub(b.at).Seconds() * r.perSec
-	if b.tokens > r.burst {
-		b.tokens = r.burst
+	if d := now.Sub(b.at); d > 0 { // an earlier time than the last one gives nothing and takes nothing
+		b.tokens = min(r.burst, b.tokens+d.Seconds()*r.perSec)
+		b.at = now
 	}
-	b.at = now
 	if b.tokens < cost {
 		return false
 	}

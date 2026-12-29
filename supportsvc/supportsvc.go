@@ -4,10 +4,11 @@
 // Package supportsvc is the temporary Windows service of ONE Remote Support session.
 //
 // On a managed PC the streamer is installed and stays. Here it is not: a support tool that the person
-// at the PC started writes this program and a config.json into a folder only administrators may write
-// to, registers the service, starts it and marks it for deletion at once. The service makes its key in
-// memory, hands the public half back in pub.bin, dials our server through the tunnel the tool set up,
-// and ends with an exit code that says why.
+// at the PC started writes this program into a folder only administrators may write to, registers the
+// service and starts it before it installs anything else. The service watches that tool, and removes
+// everything the tool brought when it is gone (guard.go, leftovers.go). When config.json comes it makes its
+// key in memory, hands the public half back in pub.bin, dials our server through the tunnel the tool set
+// up, and ends with an exit code that says why. The tool removes the service at the end.
 //
 // Everything that decides is in this package without Windows (Run with a Host), so it is tested on any
 // machine. run_windows.go is what asks Windows.

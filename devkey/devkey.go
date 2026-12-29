@@ -51,6 +51,8 @@ const (
 	FileToken  = "enrol.token"
 	// FileSession: "running" or "none", written by the worker (status reads it for the update job).
 	FileSession = "session.state"
+	// FileEncoder: what the worker remembers of H.264 on this PC (cmd/streamer/remember.go).
+	FileEncoder = "encoder.json"
 )
 
 // ProtocolProduct: Config.Protocol of a PC the product's install job installed.

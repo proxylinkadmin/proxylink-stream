@@ -112,7 +112,16 @@ func (c *Config) setSupport() error {
 			if err != nil {
 				return nil, err
 			}
-			return pinnedInjector{inj: inj, here: here}, nil
+			p := pinnedInjector{inj: inj, here: here}
+			if at, ok := inj.(interface{ Pointer() (x, y int32, ok bool) }); ok {
+				p.hand = input.NewHand(at.Pointer)
+				if logf := c.Logf; logf != nil {
+					p.hand.OnHold(func(held uint64) {
+						logf("input: the person at the PC moves the mouse: the technician's movements and wheel wait (%d were dropped before; said once a minute at most)", held)
+					})
+				}
+			}
+			return p, nil
 		}
 	}
 	return nil
@@ -315,9 +324,28 @@ type pinnedNamedSource struct {
 // pinnedInjector: every single input asks for the console session first. Key-ups too: what is held
 // when the console moves away stays in a session nobody streams any more, and the worker ends with it. For
 // the same reason the service does not ask for LetGo then.
+//
+// hand: while the person at the PC moves the mouse, the technician's moves and turns of the wheel are dropped, so
+// that End session is easier to reach (input.Hand). Only in a support session: a managed PC's bar has no button.
 type pinnedInjector struct {
 	inj  input.Injector
 	here func() bool
+	hand *input.Hand // nil: this injector cannot say where the pointer is
+}
+
+// pointer sends one event of the mouse, by the rule of the person's hand.
+//
+// move: it is held while the person has the pointer.
+func (p pinnedInjector) pointer(move bool, f func() error) error {
+	return p.do(func() error {
+		switch {
+		case p.hand == nil:
+			return f()
+		case move:
+			return p.hand.Move(f)
+		}
+		return p.hand.Other(f)
+	})
 }
 
 func (p pinnedInjector) do(f func() error) error {
@@ -345,13 +373,13 @@ func (p pinnedInjector) Text(units []uint16) error {
 	return p.do(func() error { return p.inj.Text(units) })
 }
 func (p pinnedInjector) Move(nx, ny int32) error {
-	return p.do(func() error { return p.inj.Move(nx, ny) })
+	return p.pointer(true, func() error { return p.inj.Move(nx, ny) })
 }
 func (p pinnedInjector) Button(b byte, down, move bool, nx, ny int32) error {
-	return p.do(func() error { return p.inj.Button(b, down, move, nx, ny) })
+	return p.pointer(false, func() error { return p.inj.Button(b, down, move, nx, ny) })
 }
 func (p pinnedInjector) Wheel(dy, dx int16, nx, ny int32) error {
-	return p.do(func() error { return p.inj.Wheel(dy, dx, nx, ny) })
+	return p.pointer(true, func() error { return p.inj.Wheel(dy, dx, nx, ny) })
 }
 func (p pinnedInjector) Geometry() (out, virt input.Rect, ok bool) { return p.inj.Geometry() }
 func (p pinnedInjector) ScreenGeometry() (out, virt input.Rect, monitors int, ok bool) {
@@ -370,6 +398,9 @@ func (p pinnedInjector) WaitsUntil(over, letGo func() bool) {
 	}
 }
 func (p pinnedInjector) Close() {
+	if p.hand != nil {
+		p.hand.Close()
+	}
 	if c, ok := p.inj.(interface{ Close() }); ok {
 		c.Close()
 	}

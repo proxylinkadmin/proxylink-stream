@@ -1,9 +1,10 @@
 // Copyright (C) 2026 Filippos Iliadis (ProxyLink)
 // Portions Copyright 2011 The Go Authors. All rights reserved.
-// SPDX-License-Identifier: GPL-3.0-only AND BSD-3-Clause
+// Portions Copyright (c) 2010, 2011, Google Inc. All rights reserved.
+// Portions Copyright (c) 2011 IETF Trust and the persons identified as authors of the code. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-only AND BSD-3-Clause AND BSD-2-Clause
 //
-// The portions taken from golang.org/x/image/vp8 are under the BSD-3-Clause
-// license of that module; its full text is in THIRD_PARTY_NOTICES (see NOTICE).
+// Which portions, and from where: NOTICE. The license texts are in THIRD_PARTY_NOTICES.
 
 package vp8enc
 

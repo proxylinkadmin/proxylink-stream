@@ -1,11 +1,15 @@
 // Copyright (C) 2026 Filippos Iliadis (ProxyLink)
-// SPDX-License-Identifier: GPL-3.0-only
+// Portions Copyright (c) 2010, The WebM Project authors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-only AND BSD-3-Clause
+//
+// Which portions, and from where: NOTICE. The license texts are in THIRD_PARTY_NOTICES.
 
 package vp8enc
 
 import "math/bits"
 
-// boolEnc is the boolean entropy encoder of RFC 6386 section 7.
+// boolEnc is the boolean entropy encoder of RFC 6386 section 7, in the form
+// libvpx gives it (vp8_encode_bool): whole shifts instead of bit by bit.
 type boolEnc struct {
 	buf   []byte
 	low   uint32

@@ -1,9 +1,14 @@
 // Copyright (C) 2026 Filippos Iliadis (ProxyLink)
-// SPDX-License-Identifier: GPL-3.0-only
+// Portions Copyright (c) 2010, The WebM Project authors. All rights reserved.
+// Portions Copyright 2011 The Go Authors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-only AND BSD-3-Clause
+//
+// Which portions, and from where: NOTICE. The license texts are in THIRD_PARTY_NOTICES.
 
 // Package vp8enc is a small VP8 encoder in pure Go, written for the
-// streamer from RFC 6386. It exists so that a software video path can live
-// inside our own binary: no cgo, no DLL, nothing fetched at install.
+// streamer from RFC 6386, with parts that follow libvpx and
+// golang.org/x/image/vp8 (see NOTICE). It exists so that a software video path
+// can live inside our own binary: no cgo, no DLL, nothing fetched at install.
 //
 // What it is, plainly:
 //
@@ -377,6 +382,7 @@ type scratch struct {
 	res   [256]int32
 }
 
+// quantize works as libvpx's fast quantiser does (vp8_fast_quantize_b).
 func quantize(c, iq, rnd int32) int32 {
 	a := c
 	if a < 0 {

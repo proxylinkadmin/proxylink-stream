@@ -10,7 +10,8 @@ through ProxyLink.
 
 It is published under the GNU General Public License, version 3 only
 (`GPL-3.0-only`, see `LICENSE`). The licenses of the Go modules compiled into
-the binary are in `THIRD_PARTY_NOTICES`.
+the binary, and of the code that parts of the VP8 encoder follow, are in
+`THIRD_PARTY_NOTICES`.
 
 ## What it does, and what it does not
 

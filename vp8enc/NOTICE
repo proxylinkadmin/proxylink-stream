@@ -1,18 +1,42 @@
-vp8enc: a VP8 encoder written for the ProxyLink streamer from RFC 6386.
+vp8enc: a VP8 encoder in Go, written for the ProxyLink streamer from RFC 6386
+(VP8 Data Format and Decoding Guide).
 
-tables.go contains tables (tokenProbUpdateProb, defaultTokenProb,
-dequantTableDC, dequantTableAC) and dct.go contains the inverse transforms
-(inverse DCT, inverse WHT), copied or adapted from golang.org/x/image/vp8.
-Both files carry the SPDX expression "GPL-3.0-only AND BSD-3-Clause":
+Most of it is our own. The parts below follow the code of others, and each is
+under the license of the code it follows as well as under ours. Where we could
+not show that a routine was written without such code, it is listed as if it
+had been taken from there. The full license texts are in THIRD_PARTY_NOTICES,
+at the top of the repository.
 
-  Copyright 2009 The Go Authors.
-  Redistribution and use in source and binary forms, with or without
-  modification, are permitted under a BSD 3-clause licence; the full text is
-  in golang.org/x/image/LICENSE (module golang.org/x/image v0.23.0).
+1. libvpx, https://chromium.googlesource.com/webm/libvpx (BSD-3-Clause)
+   Copyright (c) 2010, The WebM Project authors. All rights reserved.
 
-The table values are those published in RFC 6386 (VP8 Data Format and
-Decoding Guide), whose reference code is under a BSD-style licence with a
-patent grant by Google.
+   boolenc.go     reset, put, flush: vp8_start_encode, vp8_encode_bool,
+                  vp8_stop_encode
+   dct.go         fdct4: vp8_short_fdct4x4_c
+   encoder.go     quantize: vp8_fast_quantize_b, with the rounding (codeMB)
+                  and the inverse steps (init) that it is given
 
-No code of libvpx, FFmpeg or any GPL project was read or used. The tests call
-ffmpeg as an external decoder only.
+2. The code in RFC 6386, in its text and in its reference decoder
+   (BSD-3-Clause; the code in the text also under the IETF Trust's
+   Simplified BSD License)
+   Copyright (c) 2010, 2011, Google Inc. All rights reserved.
+   Copyright (c) 2011 IETF Trust and the persons identified as authors of
+   the code. All rights reserved.
+
+   tables.go      the probabilities of modes and vectors
+
+3. golang.org/x/image/vp8, module golang.org/x/image v0.23.0 (BSD-3-Clause)
+   Copyright 2009, 2011 The Go Authors. All rights reserved.
+
+   dct.go         iwht4, idctAdd, clip8
+   tables.go      tokenProbUpdateProb, defaultTokenProb, dequantTableDC,
+                  dequantTableAC, bands, zigzag, cat3456
+   encoder.go     the quantiser steps of each plane (init)
+
+The values of all tables are those published in RFC 6386.
+
+libvpx and FFmpeg were also used as programs, to test: both decode what this
+encoder makes, and libvpx's encoder was run beside it to compare the sizes. The
+tests call ffmpeg as an external program. Nothing of either is linked or
+shipped. We know of no code of FFmpeg, or of any project under the GPL, in this
+package.

@@ -1,15 +1,15 @@
 // Copyright (C) 2026 Filippos Iliadis (ProxyLink)
 // Portions Copyright 2011 The Go Authors. All rights reserved.
+// Portions Copyright (c) 2010, The WebM Project authors. All rights reserved.
 // SPDX-License-Identifier: GPL-3.0-only AND BSD-3-Clause
 //
-// The portions taken from golang.org/x/image/vp8 are under the BSD-3-Clause
-// license of that module; its full text is in THIRD_PARTY_NOTICES (see NOTICE).
+// Which portions, and from where: NOTICE. The license texts are in THIRD_PARTY_NOTICES.
 
 package vp8enc
 
 // Transforms. The inverse ones are normative (RFC 6386 sections 14.3, 14.4)
-// and follow golang.org/x/image/vp8 (BSD, see NOTICE). The forward ones are
-// the encoder's own business: any transform whose inverse is close will do.
+// and follow golang.org/x/image/vp8. fdct4 is libvpx's vp8_short_fdct4x4_c in
+// Go. fwht4 is our own: any transform whose inverse is close will do.
 
 func clip8(i int32) uint8 {
 	if i < 0 {

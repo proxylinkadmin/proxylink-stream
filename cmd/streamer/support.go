@@ -7,17 +7,21 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 
 	"github.com/proxylinkadmin/proxylink-stream/crashlog"
 	"github.com/proxylinkadmin/proxylink-stream/devkey"
+	"github.com/proxylinkadmin/proxylink-stream/inject"
 	"github.com/proxylinkadmin/proxylink-stream/notice"
 	"github.com/proxylinkadmin/proxylink-stream/streamer"
 	"github.com/proxylinkadmin/proxylink-stream/supportsvc"
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 	"github.com/proxylinkadmin/proxylink-stream/winsvc"
+	"github.com/proxylinkadmin/proxylink-stream/xfer"
 )
 
 const supportBuild = true
@@ -32,9 +36,13 @@ const supportMarker = "PROXYLINK SUPPORT BUILD"
 //	worker            started by the service, in the console session, as SYSTEM
 //	notice TEXT MARK LANG   started by the service with the USER's token: the bar with "End session"
 //	encoder-host      started by the worker: a hardware encoder in its own process
+//	clipboard         started by the service, as the USER and never elevated: reads or sets the clipboard's text
+//	files             started by the service, as the USER and never elevated: lists, reads and writes files
+//	files-action      the same, for ONE rename or delete
+//	files-recycle ITEM MARK   started by files-action: the one call that moves ITEM to the Recycle Bin
 //
-// There is no verb that installs, updates or removes anything, none that reads or writes a managed PC's
-// store, and no helper for files or the clipboard.
+// The last three run only in a session whose config says files, clipboard only where it says clipboard. There
+// is no verb that installs, updates or removes anything, and none that reads or writes a managed PC's store.
 func supportMain(cmd string, args []string) {
 	switch cmd {
 	case supportsvc.Verb:
@@ -61,6 +69,40 @@ func supportMain(cmd string, args []string) {
 		os.Exit(1)
 	case "encoder-host":
 		encoderHost(args)
+	case "clipboard":
+		if len(args) != 0 {
+			supportUsage()
+		}
+		// as on a managed PC, with two things of its own: what is pasted is marked as not to be kept, and a text
+		// that is too long is said to be. An open clipboard belongs to the Windows thread that opened it and only that
+		// one can close it, so all of it stays on this thread: ServeHelper calls both from this goroutine.
+		runtime.LockOSThread()
+		_ = svcpipe.ServeHelper(os.Stdin, os.Stdout, inject.ClipPutMarked, func() ([]uint16, error) {
+			u, err := inject.ClipGet()
+			if errors.Is(err, inject.ErrTooLong) {
+				err = svcpipe.ErrClipTooLong
+			}
+			return u, err
+		})
+		os.Exit(0)
+	case "files":
+		fs := xfer.PlatformFS()
+		if len(args) != 0 || fs == nil {
+			supportUsage()
+		}
+		_ = xfer.ServeHelper(os.Stdin, os.Stdout, fs) // requests on stdin, answers on stdout, nothing else
+		os.Exit(0)
+	case "files-action":
+		fs := xfer.PlatformActFS()
+		if len(args) != 0 || fs == nil {
+			supportUsage()
+		}
+		if xfer.ServeAction(os.Stdin, os.Stdout, fs) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case xfer.RecycleVerb:
+		os.Exit(xfer.RecycleCaller(args)) // its exit code is what Windows said
 	default:
 		supportUsage()
 	}
@@ -85,7 +127,9 @@ func supportWorker(args []string) {
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
 	in := fs.Uint64("svc-in", 0, "pipe handle from the service (read)")
 	out := fs.Uint64("svc-out", 0, "pipe handle to the service (write)")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || *in == 0 || *out == 0 {
+	fin := fs.Uint64("files-in", 0, "files pipe handle from the service (read); only in a session with files")
+	fout := fs.Uint64("files-out", 0, "files pipe handle to the service (write)")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || *in == 0 || *out == 0 || (*fin == 0) != (*fout == 0) {
 		supportUsage()
 	}
 	l := supportsvc.OpenLog(supportsvc.WorkerLog)
@@ -99,6 +143,9 @@ func supportWorker(args []string) {
 	id, err := svc.SupportIdentity()
 	if err != nil {
 		l.Fatalf("worker: %v", err)
+	}
+	if *fin != 0 {
+		filesClient = xfer.NewClient(os.NewFile(uintptr(*fin), "files-in"), os.NewFile(uintptr(*fout), "files-out"))
 	}
 	st := devkey.Store{Dir: supportsvc.Folder} // named for the test options only, which are off: nothing is read or written there
 	runAgent(context.Background(), st, l.Logger, nil, svc, supportsvc.WorkerOptions, func(c *streamer.Config) {

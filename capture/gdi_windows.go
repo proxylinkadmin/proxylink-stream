@@ -228,8 +228,11 @@ func (g *gdi) next(timeout time.Duration, st *Stats) (*media.BGRA, error) {
 			continue
 		}
 		if !g.have || !bytes.Equal(g.bits[into], g.bits[g.cur]) {
-			g.cur, g.have = into, true
-			g.pic = media.BGRA{W: g.w, H: g.h, Stride: g.w * 4, Pix: g.bits[into], Captured: g.lastGrab}
+			p := media.BGRA{W: g.w, H: g.h, Stride: g.w * 4, Pix: g.bits[into], Captured: g.lastGrab, Seq: seq.Add(1)}
+			if g.have { // both pictures are here: the rows that differ
+				p.Base, p.Changed = g.pic.Seq, changedRows(g.pic.Changed[:0], g.bits[g.cur], g.bits[into], g.w, g.h)
+			}
+			g.cur, g.have, g.pic = into, true, p
 			return &g.pic, nil
 		}
 		if !time.Now().Before(deadline) {

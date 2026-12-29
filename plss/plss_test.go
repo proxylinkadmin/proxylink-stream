@@ -55,7 +55,7 @@ func load(t *testing.T) fixture {
 	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Accepted) != 2 || len(f.Refused) != 10 || len(f.RefusedShapes) == 0 {
+	if len(f.Accepted) != 8 || len(f.Refused) != 10 || len(f.RefusedShapes) == 0 {
 		t.Fatalf("the fixture has %d accepted, %d refused and %d shape rows", len(f.Accepted), len(f.Refused), len(f.RefusedShapes))
 	}
 	return f
@@ -95,11 +95,21 @@ func TestEveryRowOfTheFixture(t *testing.T) {
 	f := load(t)
 	pub := ed25519.PublicKey(unhex(t, f.GrantPublic))
 	at := time.Now()
+	rights := map[grant.Rights]int{}
 	for _, r := range f.Accepted {
 		g, err := Verify(pub, r.wire(t), f.expect(t, r, at))
 		if err != nil {
 			t.Fatalf("%s: %v", r.Name, err)
 		}
+		_, line, _ := strings.Cut(r.Text, "\nrights=")
+		line, _, _ = strings.Cut(line, "\n")
+		want := map[string]grant.Rights{"screen,input": Granted, "screen,input,files": Granted | grant.Files,
+			"screen,input,clipboard":       Granted | grant.ClipToPC | grant.ClipFromPC,
+			"screen,input,files,clipboard": Granted | grant.Files | grant.ClipToPC | grant.ClipFromPC}[line]
+		if want == 0 || g.Rights != want {
+			t.Fatalf("%s: rights %v", r.Name, g.Rights)
+		}
+		rights[want]++
 		if g.Expiry != at.Add(g.Valid) || g.Who == "" {
 			t.Fatalf("%s: %+v", r.Name, g)
 		}
@@ -110,6 +120,9 @@ func TestEveryRowOfTheFixture(t *testing.T) {
 				t.Fatalf("%s: the input key: %x %v", r.Name, key, err)
 			}
 		}
+	}
+	if rights[Granted] != 2 || rights[GrantedFiles] != 2 || rights[GrantedClipboard] != 2 || rights[GrantedFilesClipboard] != 2 {
+		t.Fatalf("a start and a renew of each: %v", rights)
 	}
 	why := map[string]error{"signature": ErrSignature, "label": ErrLabel, "shape": ErrShape, "kind": ErrKind}
 	for _, r := range append(f.Refused, f.RefusedShapes...) {

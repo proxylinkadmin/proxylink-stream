@@ -33,6 +33,7 @@ import (
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 	"github.com/proxylinkadmin/proxylink-stream/synth"
 	"github.com/proxylinkadmin/proxylink-stream/winsvc"
+	"github.com/proxylinkadmin/proxylink-stream/xfer"
 )
 
 type liveHost struct {
@@ -44,8 +45,18 @@ type liveHost struct {
 	pubBin  chan []byte
 	t0      time.Time
 	screen  *heldKeys // nil: a worker that cannot type
+	clip    *pcClip   // nil: no clipboard on this PC
 	server  atomic.Pointer[svcpipe.Server]
+	sent    atomic.Int64 // media packets the worker sent
 }
+
+// counted counts what is sent.
+type counted struct {
+	net.Conn
+	n *atomic.Int64
+}
+
+func (c counted) Write(b []byte) (int, error) { c.n.Add(1); return c.Conn.Write(b) }
 
 func (h *liveHost) Now() (time.Time, time.Duration) { return time.Now(), time.Since(h.t0) }
 func (h *liveHost) WritePub(b []byte) error         { h.pubBin <- b; return nil }
@@ -62,8 +73,14 @@ func (p livePlatform) ShowNotice(en, el, _ string) (string, error) {
 	p.h.notices <- [2]string{en, el}
 	return "shown", nil
 }
-func (p livePlatform) EndNotice()        { p.h.ended.Add(1) }
-func (p livePlatform) NudgeNotice()      {}
+func (p livePlatform) EndNotice()   { p.h.ended.Add(1) }
+func (p livePlatform) NudgeNotice() {}
+func (p livePlatform) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) {
+	if p.h.clip == nil {
+		return nil, nil, nil, errors.New("no clipboard here")
+	}
+	return p.h.clip.start()
+}
 func (p livePlatform) SASPolicy() string { return "services" }
 
 type liveWorker struct {
@@ -80,8 +97,19 @@ func (w liveWorker) Kill() {
 	w.cancel()
 }
 
-func (h *liveHost) StartWorker(sid uint32, srv *svcpipe.Server, logf func(string, ...any)) (Worker, error) {
+func (h *liveHost) StartWorker(sid uint32, srv *svcpipe.Server, files *xfer.Service, logf func(string, ...any)) (Worker, error) {
 	h.do("worker")
+	h.mu.Lock()
+	h.piped = append(h.piped, files)
+	h.mu.Unlock()
+	var filesPipe *xfer.Client
+	var filesEnd io.Closer
+	if files != nil {
+		toW, fromS := io.Pipe()
+		toS, fromW := io.Pipe()
+		go func() { _ = files.Serve(toS, fromS); fromS.Close() }()
+		filesPipe, filesEnd = xfer.NewClient(toW, fromW), fromW
+	}
 	toW, fromS := io.Pipe()
 	toS, fromW := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -89,7 +117,14 @@ func (h *liveHost) StartWorker(sid uint32, srv *svcpipe.Server, logf func(string
 	go srv.Serve(toS, fromS)
 	done := make(chan uint32, 1)
 	go func() {
-		defer func() { fromW.Close(); toW.Close(); done <- 0 }()
+		defer func() {
+			fromW.Close()
+			toW.Close()
+			if filesEnd != nil {
+				filesEnd.Close()
+			}
+			done <- 0
+		}()
 		cl := svcpipe.NewClient(toW, fromW)
 		id, err := cl.SupportIdentity()
 		if err != nil {
@@ -105,13 +140,22 @@ func (h *liveHost) StartWorker(sid uint32, srv *svcpipe.Server, logf func(string
 				}
 				return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp4", h.addr)
 			},
-			DialUDP:   func(netip.AddrPort) (net.Conn, error) { return net.Dial("udp4", "127.0.0.1:9") },
+			DialUDP: func(netip.AddrPort) (net.Conn, error) {
+				c, err := net.Dial("udp4", "127.0.0.1:9")
+				return counted{c, &h.sent}, err
+			},
 			NewSource: func() (streamer.FrameSource, error) { return synth.NewSource(320, 180, 30, "idle"), nil },
 			NewEncoder: func(_ byte, c media.EncoderConfig) (media.Encoder, error) {
 				return synth.NewFakeEncoder(media.H264, c), nil
 			}}
+		if filesPipe != nil { // as cmd/streamer does
+			c.Files, c.FilesDesktop = filesPipe, func() string { return "Default" }
+		}
 		if h.screen != nil {
 			c.NewInjector = func() (input.Injector, error) { return h.screen, nil }
+		}
+		if h.clip != nil {
+			c.ClipSeq = h.clip.seq.Load // as cmd/streamer does
 		}
 		TuneWorker(&c, cl, id, h.Console)
 		c.Support.Redial = func() time.Duration { return 50 * time.Millisecond }
@@ -155,9 +199,12 @@ type together struct {
 	code chan uint32
 	pub  []byte
 	srv  *pcctl.Conn
+	fls  chan *pcctl.Conn // the PC's files connections
 	gkey ed25519.PrivateKey
 	sess [16]byte
 	key  []byte // the session's input key
+
+	named string // the rights line of the next grants; "" = plss.Rights
 }
 
 func newTogether(t *testing.T, screen *heldKeys, change func(*fakeHost)) *together {
@@ -170,7 +217,7 @@ func newTogether(t *testing.T, screen *heldKeys, change func(*fakeHost)) *togeth
 	}
 	t.Cleanup(func() { ln.Close() })
 	keys := &admitted{}
-	conns := make(chan *pcctl.Conn, 4)
+	conns, fls := make(chan *pcctl.Conn, 4), make(chan *pcctl.Conn, 4)
 	var turned atomic.Int32
 	go func() {
 		for {
@@ -179,7 +226,11 @@ func newTogether(t *testing.T, screen *heldKeys, change func(*fakeHost)) *togeth
 				return
 			}
 			if a, err := pcctl.Accept(c, relayKey, keys); err == nil && a.Conn != nil {
-				conns <- a.Conn
+				if a.Files {
+					fls <- a.Conn
+				} else {
+					conns <- a.Conn
+				}
 			} else {
 				turned.Add(1)
 				c.Close()
@@ -192,7 +243,10 @@ func newTogether(t *testing.T, screen *heldKeys, change func(*fakeHost)) *togeth
 	if change != nil {
 		change(h.fakeHost)
 	}
-	r := &together{t: t, h: h, stop: make(chan struct{}), code: make(chan uint32, 1), gkey: grantKey, key: bytes.Repeat([]byte{9}, 32)}
+	if strings.Contains(h.config, `"clipboard":true`) || screen != nil {
+		h.clip = &pcClip{}
+	}
+	r := &together{t: t, h: h, stop: make(chan struct{}), code: make(chan uint32, 1), fls: fls, gkey: grantKey, key: bytes.Repeat([]byte{9}, 32)}
 	go func() { r.code <- Run(h, r.stop, nil) }()
 
 	r.pub = <-h.pubBin
@@ -226,7 +280,7 @@ func (r *together) ask(typ byte, body []byte, kind string) {
 		r.t.Fatal(err)
 	}
 	n := r.next(pcctl.TypeNonce)
-	m := map[string]string{"support": "157", "key": plsg.KeySHA(ed25519.PublicKey(r.pub[21:])), "session": plsg.UUID(r.sess), "rights": "screen,input",
+	m := map[string]string{"support": "157", "key": plsg.KeySHA(ed25519.PublicKey(r.pub[21:])), "session": plsg.UUID(r.sess), "rights": r.rights(),
 		"valid": "60", "nonce": hex.EncodeToString(n[16:48]), "who": "Μαρία", "team": "Example IT", "kind": kind,
 		"box": hex.EncodeToString(n[48:80]), "sbox": "", "sealed": ""}
 	if kind == "start" {
@@ -242,6 +296,14 @@ func (r *together) ask(typ byte, body []byte, kind string) {
 	}
 }
 
+// rights: what our server signs next.
+func (r *together) rights() string {
+	if r.named != "" {
+		return r.named
+	}
+	return plss.Rights
+}
+
 // window: a technician's window opens.
 func (r *together) window() {
 	r.t.Helper()
@@ -250,6 +312,14 @@ func (r *together) window() {
 	r.ask(pcctl.TypeStart, pcctl.Start{Session: r.sess, MediaPort: 9, Codec: pcctl.CodecAuto, MaxKbps: 4000}.Marshal(), "start")
 	r.next(pcctl.TypeHello)
 	_ = r.srv.Write(pcctl.TypeGo, nil)
+}
+
+// press: the person at the PC presses End session.
+func (r *together) press() {
+	r.h.mu.Lock()
+	press := r.h.person
+	r.h.mu.Unlock()
+	press()
 }
 
 func TestServiceAndWorkerTogether(t *testing.T) {
@@ -267,10 +337,7 @@ func TestServiceAndWorkerTogether(t *testing.T) {
 		t.Fatalf("ended with %d\n%s", c, h.log())
 	default:
 	}
-	h.mu.Lock()
-	press := h.person
-	h.mu.Unlock()
-	press()
+	r.press()
 	select {
 	case c := <-code:
 		if c != ExitPersonEnd {

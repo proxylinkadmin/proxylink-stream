@@ -178,9 +178,71 @@ func copyChanged(clipSeq func() uint32, mark copyMark, copyKey uint64, now time.
 	return cur != 0 && cur != mark.clip
 }
 
+// The input queue's places. The loop can stand still for some seconds (input.Waiter, a slow program at the
+// other end), and a queue that is full then must not lose what lets a key go. Moves are dropped first: there
+// are many, and each click says its own place. The last places are for key-ups, button-ups and releases.
+// queueAll holds far more than a person types and clicks in the longest wait (about 5 s, package inject).
+const (
+	queueAll   = 1024
+	queueMoves = 64
+	queueUps   = 48
+)
+
+// queued: a message that waits for the input loop, and when it came.
+type queued struct {
+	m    []byte
+	came time.Time
+}
+
+// takeInput: the control reader hands a message to the input loop, and never waits for it. fresh false: it
+// was typed blind during a silence, perhaps: answered, never applied.
+func (x *sess) takeInput(m []byte, fresh bool) {
+	x.ic.Received.Add(1)
+	ch := x.inputCh
+	if !fresh {
+		ch = x.lateCh
+	}
+	most := cap(ch) - queueUps
+	switch c, _ := input.Header(m); {
+	case c == input.ChanMove:
+		most = queueMoves
+	case letsGo(m):
+		most = cap(ch)
+	}
+	if len(ch) >= most { // only this goroutine puts anything in
+		x.ic.Overflow.Add(1)
+		return
+	}
+	if fresh && isRelease(x.key, x.start.Session, m) {
+		_, seq := input.Header(m)
+		x.pageLetGo.Store(seq) // before it is queued: a wait in the loop ends for it (input.Waiter)
+	}
+	ch <- queued{m, time.Now()}
+}
+
+// letsGo: m says it is a key-up, a button-up or a release. Not proven, it only gives it a place in the queue.
+func letsGo(m []byte) bool {
+	c, err := input.Split(m)
+	if err != nil {
+		return false
+	}
+	ev, err := input.Decode(c.Body)
+	return err == nil && (ev.Kind == input.KindRelease || (ev.Kind == input.KindKey || ev.Kind == input.KindButton) && !ev.Down)
+}
+
+// isRelease: m is the page's release, and this session's key authenticates it.
+func isRelease(key []byte, session [16]byte, m []byte) bool {
+	if !letsGo(m) {
+		return false
+	}
+	c, err := input.CheckPC(key, session, m)
+	return err == nil && len(c.Body) > 0 && c.Body[0] == input.KindRelease
+}
+
 // inputLoop owns the Applier: every input message of the session goes
 // through it, on this ONE goroutine. SAS and clipboard requests run on a
 // second goroutine, one at a time, so a slow helper never holds a key.
+// w, h: the first picture's size.
 func (x *sess) inputLoop(w, h int, done chan<- struct{}) {
 	defer close(done)
 	cfg := x.a.cfg
@@ -197,6 +259,7 @@ func (x *sess) inputLoop(w, h int, done chan<- struct{}) {
 		}
 	}
 	app := input.NewApplier(x.start.Session, x.key, byte(x.gs.rights), w, h, inj, x.gs.deadline)
+	app.Full(x.full[0], x.full[1])
 	app.AllowSecureDesktops(cfg.SecureDesktops...)
 	// The hold after a change of the input desktop leaves "wait" only once the capture has handed
 	// out a picture OF THE NEW DESKTOP (pictureOf): until then the encoder may still be sending the
@@ -450,16 +513,74 @@ func (x *sess) inputLoop(w, h int, done chan<- struct{}) {
 	} else {
 		app.Stop()
 	}
+	resized := func(sz [4]int) {
+		// The screen changed size and the session goes on: clicks map to the new size under a
+		// new generation, held buttons are let go (keys stay), and the page hears both at once.
+		if app.ResizeOf(sz[0], sz[1], sz[2], sz[3]) {
+			picW, picH = sz[0], sz[1]
+			notes()
+			flush()
+			state(true)
+			again = time.After(StateAgainAfterResize)
+		}
+	}
+	shown := func(m screenMsg) {
+		// The picture is of another screen from its next frame on (the capture loop waits
+		// here before it encodes it): the rectangle, the size and a new generation are taken
+		// as one step, and the page hears generation, size, list and the frame it starts at
+		// in ONE message.
+		// A list still waiting is of the screen before this one (the capture loop wrote it a
+		// frame earlier): it is thrown away, never applied after this.
+		select {
+		case <-x.listCh:
+		default:
+		}
+		scrV, scrTS, scrWhy, scrSaid = m.v, m.ts, m.why, true
+		picW, picH = m.w, m.h
+		app.SetScreenOf(screenOf(m.v), m.w, m.h, m.fw, m.fh, time.Now())
+		// No list that can be said for this generation: none is said, never the old one.
+		outText = screenText(scrV, scrTS, scrWhy, picW, picH)
+		notes()
+		flush()
+		state(true)
+		again = time.After(StateAgainAfterResize)
+		close(m.done)
+	}
+	// What ends a wait inside the injector at once, so that nothing which lets go stands behind it.
+	var waits uint64 // the sequence number of the message that is applied now
+	if w, ok := inj.(input.Waiter); ok {
+		w.WaitsUntil(func() bool {
+			now := time.Now()
+			if x.ctx.Err() != nil || isClosed(letGo) || len(x.releaseCh) > 0 || x.line.silent(now) ||
+				now.After(x.gs.deadline()) || cfg.HasConsole != nil && !cfg.HasConsole() {
+				return true
+			}
+			// Another screen, or another size of it, does not end the wait: it is taken in the middle of it (this
+			// is the loop's own goroutine). The capture loop stands still until its screen is taken, and a wait
+			// that ended here would cost the technician the shortcut. The key that waits has no place on a screen.
+			select {
+			case m := <-x.screenCh:
+				shown(m)
+			case sz := <-x.resizeCh:
+				resized(sz)
+			default:
+			}
+			return false
+		}, func() bool { return x.pageLetGo.Load() > waits })
+	}
+	// cutTo: such a wait ended because of the page's release with this number. The rest of the shortcut that
+	// stands before it is refused too: without its Ctrl the A of a Ctrl+A is a letter.
+	var cutTo uint64
 	// drain: everything still queued is refused (It arrived before
 	// the release or the stop, and must not be applied after it), the requests that
 	// wait behind a slow one included.
 	drain := func() {
 		for {
 			select {
-			case m := <-x.inputCh:
-				refuse(m)
-			case m := <-x.lateCh:
-				late(m)
+			case q := <-x.inputCh:
+				refuse(q.m)
+			case q := <-x.lateCh:
+				late(q.m)
 			case o := <-ops:
 				app.Counts[input.Stopped]++
 				acks = input.AppendAck(acks, input.Ack{Ch: input.ChanIn, Seq: o.seq, Result: input.Stopped})
@@ -467,6 +588,26 @@ func (x *sess) inputLoop(w, h int, done chan<- struct{}) {
 				return
 			}
 		}
+	}
+	stopFor := func() {
+		letGo = nil
+		app.Stop()
+		if mayHold {
+			mayHold = false
+			x.a.holds.leave()
+		}
+		notes()
+		drain()
+		flush()
+	}
+	// ingest's release comes only as the session ends (its closeInput, or the page's heartbeat lapsed): let
+	// go, refuse what is still queued, and accept nothing more. Stop follows on the wire.
+	released := func() {
+		app.ReleaseFor(input.ReasonServerRelease)
+		notes()
+		drain()
+		app.Stop()
+		flush()
 	}
 	for {
 		x.mayHold.Store(app.Held() > 0)
@@ -480,30 +621,49 @@ func (x *sess) inputLoop(w, h int, done chan<- struct{}) {
 			x.setInputStats(app, build, last)
 			return
 		case <-letGo:
-			letGo = nil
-			app.Stop()
-			mayHold = false
-			x.a.holds.leave()
-			notes()
-			drain()
-			flush()
-		case m := <-x.lateCh:
+			stopFor()
+		case q := <-x.lateCh:
 			silence(time.Now()) // the keys are let go before the refusal is answered
-			late(m)
-		case m := <-x.inputCh:
+			late(q.m)
+		case q := <-x.inputCh:
+			m := q.m
 			x.mayHold.Store(true) // before the look at the context (sayMoved)
 			if x.ctx.Err() != nil {
 				app.Stop() // the stop came first: nothing queued is applied after it
+			}
+			// So with the other two: select picks any of what is ready.
+			if isClosed(letGo) {
+				refuse(m)
+				stopFor()
+				continue
+			}
+			select {
+			case <-x.releaseCh:
+				refuse(m)
+				released()
+				continue
+			default:
 			}
 			silences := x.line.silences(time.Now()) // before the look at the line: a silence that begins after it counts
 			if silence(time.Now()) {
 				late(m)
 				continue
 			}
+			// The console is gone: watchConsole ends the session in a moment, and until then nothing is sent. A
+			// wait may have ended for this just now, and the rest of its shortcut is a letter.
+			if cfg.HasConsole != nil && !cfg.HasConsole() {
+				refuse(m)
+				continue
+			}
+			if _, waits = input.Header(m); waits < cutTo && ofShortcut(m) {
+				refuse(m)
+				continue
+			}
 			pre := keyfield.NotKnown
 			// The focused element is asked only on the user's desktop: on the secure desktop every
 			// field is a password field (below), and what has the focus there is not ours to read.
-			if probe != nil && x.ctx.Err() == nil && typesInto(x.key, x.start.Session, m) && !app.Holding(time.Now()) && inj.Desktop() == "Default" {
+			asks := probe != nil && x.ctx.Err() == nil && typesInto(x.key, x.start.Session, m) && !app.Holding(time.Now()) && inj.Desktop() == "Default"
+			if asks {
 				pre = probe.Field() // before the key goes in: a Tab moves the focus
 			}
 			var before uint32
@@ -517,9 +677,26 @@ func (x *sess) inputLoop(w, h int, done chan<- struct{}) {
 			var seq uint64
 			var res input.Result
 			var ev input.Event
-			look(now, func() { ch, seq, res, ev = app.Apply(m, now) })
+			look(now, func() { ch, seq, res, ev = app.ApplyCame(m, now, q.came) })
+			if asks && ev.Kind == input.KindText {
+				// A text may have waited (input.Late), and a click before it moved the keyboard meanwhile, perhaps
+				// into a password box: the stricter of the field before and the field after.
+				post := keyfield.NotKnown
+				if inj.Desktop() == "Default" {
+					post = probe.Field()
+				}
+				pre = keyfield.Stricter(pre, post)
+			}
 			if isCopy && res == input.Applied && ch == input.ChanIn {
 				mark = copyMark{seq: seq, clip: before, at: now}
+			}
+			if res == input.Applied && (ev.Kind == input.KindMove || ev.Kind == input.KindButton || ev.Kind == input.KindWheel) {
+				x.lookAt(int(ev.X), int(ev.Y))
+			}
+			if res == input.Stopped && !app.Stopped() {
+				if to := x.pageLetGo.Load(); to > seq {
+					cutTo = to
+				}
 			}
 			notes() // a release this message caused (a desktop change) comes before its answer
 			f := ackField(&fields, ev, res, fieldOn(app.OnSecureDesktop(), pre))
@@ -561,36 +738,9 @@ func (x *sess) inputLoop(w, h int, done chan<- struct{}) {
 			}
 			checkPic(now)
 		case sz := <-x.resizeCh:
-			// The screen changed size and the session goes on: clicks map to the new size under a
-			// new generation, held buttons are let go (keys stay), and the page hears both at once.
-			if app.Resize(sz[0], sz[1]) {
-				picW, picH = sz[0], sz[1]
-				notes()
-				flush()
-				state(true)
-				again = time.After(StateAgainAfterResize)
-			}
+			resized(sz)
 		case m := <-x.screenCh:
-			// The picture is of another screen from its next frame on (the capture loop waits
-			// here before it encodes it): the rectangle, the size and a new generation are taken
-			// as one step, and the page hears generation, size, list and the frame it starts at
-			// in ONE message.
-			// A list still waiting is of the screen before this one (the capture loop wrote it a
-			// frame earlier): it is thrown away, never applied after this.
-			select {
-			case <-x.listCh:
-			default:
-			}
-			scrV, scrTS, scrWhy, scrSaid = m.v, m.ts, m.why, true
-			picW, picH = m.w, m.h
-			app.SetScreen(screenOf(m.v), m.w, m.h, time.Now())
-			// No list that can be said for this generation: none is said, never the old one.
-			outText = screenText(scrV, scrTS, scrWhy, picW, picH)
-			notes()
-			flush()
-			state(true)
-			again = time.After(StateAgainAfterResize)
-			close(m.done)
+			shown(m)
 		case m := <-x.listCh:
 			// The list changed (or this is the session's first): the same screen at the same
 			// place is in the picture, no generation moves.
@@ -620,15 +770,22 @@ func (x *sess) inputLoop(w, h int, done chan<- struct{}) {
 			again = nil
 			state(true)
 		case <-x.releaseCh:
-			// ingest's release comes only as the session ends (its closeInput,
-			// or the page's heartbeat lapsed): let go, refuse what is still
-			// queued, and accept nothing more. Stop follows on the wire.
-			app.ReleaseFor(input.ReasonServerRelease)
-			notes()
-			drain()
-			app.Stop()
-			flush()
+			released()
 		case d := <-results:
+			if cfg.Support != nil && d.res == input.Applied && d.units != nil {
+				// The request may have waited, and the helper may have been slow: a prompt or the sign-in
+				// screen that came meanwhile, also one that is gone again, keeps the text here.
+				now := time.Now()
+				look(now, func() { app.Tick(now) })
+				app.TakeHoldChange()
+				notes()
+				checkPic(now)
+				state(false)
+				watchSettle()
+				if app.DesktopName() != "Default" || app.Holding(now) {
+					d.res, d.units, d.n = input.SecureDesktop, nil, 0
+				}
+			}
 			if d.res == input.Applied && d.units != nil {
 				text := input.AppendClipText(x.key, x.start.Session, d.seq, d.copyKey, d.flags, d.units)
 				if out.putText(text, input.Ack{Ch: input.ChanIn, Seq: d.seq, Result: d.res, N: uint16(d.n)}) {
@@ -691,6 +848,29 @@ func (x *sess) setInputStats(app *input.Applier, build string, st pcctl.InputSta
 }
 
 func (g *grantState) rightsNow() grant.Rights { g.mu.Lock(); defer g.mu.Unlock(); return g.rights }
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c: // a nil one is never ready
+		return true
+	default:
+		return false
+	}
+}
+
+// ofShortcut: m presses a key or a button or turns the wheel, which means something else without the Ctrl,
+// Shift, Alt or Windows key before it. Text does not, and what lets a key go is never refused for this.
+func ofShortcut(m []byte) bool {
+	c, err := input.Split(m)
+	if err != nil || c.Ch != input.ChanIn || len(c.Body) == 0 || letsGo(m) {
+		return false
+	}
+	switch c.Body[0] {
+	case input.KindKey, input.KindButton, input.KindWheel:
+		return true
+	}
+	return false
+}
 
 // typesInto: m is a key or text message this session's key authenticates (a peek: nothing is
 // applied or counted; Apply checks it again). Only those ask the focused element.

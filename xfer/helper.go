@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -161,6 +162,11 @@ type PartFile interface {
 	Rename(to string, replace bool) error
 	ClearHidden() error // by handle
 	Delete() error      // by handle
+	// MarkDelete: the part goes when this handle closes, so also when this process ends in
+	// any way; until ClearDelete nobody opens its streams or renames it. The support
+	// program marks a part while it is written.
+	MarkDelete() error
+	ClearDelete() error
 	ID() uint64
 	Close() error
 }
@@ -207,6 +213,9 @@ func decimal(n uint64) string {
 // Errors an FS reports, mapped to results.
 var (
 	ErrNotFound = errors.New("not found")
+	// ErrNoMedium: the drive has nothing in it. To look or to download that is not_found. It is no proof
+	// that an item is gone: see mustOpen.
+	ErrNoMedium = fmt.Errorf("the drive is empty: %w", ErrNotFound)
 	ErrDenied   = errors.New("access denied")
 	ErrExists   = errors.New("exists")
 	ErrGone     = errors.New("the file was removed") // e.g. by the security software
@@ -275,6 +284,7 @@ type helperState struct {
 	downDir  Dir
 	downFile ReadFile
 	asks     driveAsks
+	people   lastProfiles // the support program's (rules_support.go)
 }
 
 func (h *helperState) closeAll() {
@@ -388,14 +398,14 @@ func (h *helperState) do(typ byte, p []byte) (Result, []byte) {
 		if h.upFile != nil && strings.EqualFold(name, h.name) {
 			return Busy, nil // never the part an open upload is writing
 		}
-		d, res := h.resolve(folder)
+		d, res := h.resolveWith(folder, mustOpen(h.fs.OpenDir))
 		if res != OK {
 			return res, nil
 		}
 		defer d.Close()
 		return mapErr(d.RemovePart(name + PartSuffix)), nil
 	}
-	return BadFrame, nil
+	return h.doMore(typ, r)
 }
 
 // resolve opens a folder AS THE USER and checks where it really is:
@@ -426,13 +436,25 @@ func (h *helperState) resolveWith(folder string, open func(string) (Dir, error))
 	}
 	d, err := open(path)
 	if err != nil {
-		return nil, mapErr(err)
+		return nil, h.notOpened(path, err)
 	}
 	if r := h.judge(d, folder); r != OK {
 		d.Close()
 		return nil, r
 	}
 	return d, OK
+}
+
+// mustOpen: open, for a change (a rename, a delete, a part that is removed). Its not_found is read as "it is
+// gone", and what is on a drive that is not ready is not gone: helper_failed.
+func mustOpen(open func(string) (Dir, error)) func(string) (Dir, error) {
+	return func(p string) (Dir, error) {
+		d, err := open(p)
+		if errors.Is(err, ErrNoMedium) {
+			return nil, errors.New("the drive is not ready")
+		}
+		return d, err
+	}
 }
 
 // judge: where an opened folder really is, from its handle's final
@@ -457,13 +479,16 @@ func (h *helperState) judge(d Dir, folder string) Result {
 		if root == "" || !under(final, root) {
 			return NetworkPath
 		}
+		if r := h.ownShare(final); r != OK {
+			return r
+		}
 	}
 	for _, s := range h.fs.Startup() {
 		if under(final, s) {
 			return StartupFolder
 		}
 	}
-	return OK
+	return h.foreign(final)
 }
 
 // resolveBelow: the folder of a batch. The BASE is
@@ -506,6 +531,10 @@ func (h *helperState) resolveBelow(folder, base string) (Dir, Result) {
 			next.Close()
 			return nil, ExistsUnderAnotherName
 		}
+		if r := h.foreignDir(next); r != OK { // before what is in it is looked for
+			next.Close()
+			return nil, r
+		}
 		d = next
 	}
 	if r := h.judge(d, folder); r != OK {
@@ -535,6 +564,9 @@ func (h *helperState) openUpIn(folder, name string, size, off uint64, replace bo
 	}
 	if CheckName(name) != "" || CheckFolder(folder) != "" || off > size || size > MaxCap {
 		return Fields
+	}
+	if supportRules && off != 0 {
+		return Fields // no resume
 	}
 	if CheckUploadName(name) != "" {
 		return ExplorerFile
@@ -603,25 +635,35 @@ func (h *helperState) openUpIn(folder, name string, size, off uint64, replace bo
 	// After the create, by the FILE's handle: still not in Startup, not on a
 	// share (a junction swapped between the folder's open and the create
 	// would show here).
-	if fp, err := f.FinalPath(); err != nil || h.badFinal(fp, UnderKnown(folder)) || h.uploadPlace(parentOf(fp)) != OK {
-		f.Delete()
+	undo := func(r Result) Result {
+		err := f.Delete()
 		f.Close()
 		d.Close()
+		if supportRules && err != nil {
+			return HelperFailed // it may still be there: the service looks (ends_support.go)
+		}
+		return r
+	}
+	if fp, err := f.FinalPath(); err != nil || h.badFinal(fp, UnderKnown(folder)) || h.uploadPlace(parentOf(fp)) != OK {
 		if err != nil {
-			return HelperFailed
+			return undo(HelperFailed)
 		}
 		if h.badFinal(fp, UnderKnown(folder)) {
-			return StartupFolder
+			return undo(StartupFolder)
 		}
-		return UploadPlace
+		return undo(UploadPlace)
+	} else if r := h.foreign(parentOf(fp)); r != OK {
+		return undo(r)
 	}
 	// The mark BEFORE any data: there is never a moment where the
 	// file exists unmarked; the stream survives the rename.
 	if err := f.WriteStream("Zone.Identifier", []byte(MotW)); err != nil {
-		f.Delete()
-		f.Close()
-		d.Close()
-		return NoMotW
+		return undo(NoMotW)
+	}
+	if supportRules { // after the internet mark: a marked file's streams cannot be opened
+		if err := f.MarkDelete(); err != nil {
+			return undo(mapErr(err))
+		}
 	}
 	h.upDir, h.upFile, h.name, h.size = d, f, name, size
 	return OK
@@ -891,6 +933,10 @@ func (h *helperState) badFinal(fp string, known bool) bool {
 // handle. After the handle is closed, the file is looked up again (relative
 // to the directory): gone or another file = removed, probably by the
 // security software when the file was closed.
+//
+// In the support program the part carries its delete mark until everything but the
+// rename is done, and the internet mark can only be looked at after that. Nothing may
+// set the delete mark once the file has its name.
 func (h *helperState) finish(want []byte, replace bool) Result {
 	d, f, name := h.upDir, h.upFile, h.name
 	h.upFile, h.upDir = nil, nil
@@ -900,7 +946,7 @@ func (h *helperState) finish(want []byte, replace bool) Result {
 		f.Close()
 		return r
 	}
-	if !f.HasStream("Zone.Identifier") { // the mark must still be there (a resumed part too)
+	if !supportRules && !f.HasStream("Zone.Identifier") { // the mark must still be there (a resumed part too)
 		return fail(NoMotW)
 	}
 	hs := sha256.New()
@@ -932,6 +978,14 @@ func (h *helperState) finish(want []byte, replace bool) Result {
 			return fail(ExistsUnderAnotherName)
 		}
 	}
+	if supportRules {
+		if err := f.ClearDelete(); err != nil {
+			return fail(mapErr(err))
+		}
+		if !f.HasStream("Zone.Identifier") {
+			return fail(NoMotW)
+		}
+	}
 	if err := f.Rename(name, replace); err != nil {
 		return fail(mapErr(err))
 	}
@@ -950,6 +1004,9 @@ func (h *helperState) openDown(folder, name string, size uint64) Result {
 	}
 	if CheckName(name) != "" {
 		return Fields
+	}
+	if r := downloadName(name); r != OK {
+		return r
 	}
 	d, res := h.resolve(folder)
 	if res != OK {
@@ -975,6 +1032,9 @@ func (h *helperState) openDown(folder, name string, size uint64) Result {
 // serial number (listHead), for the service.
 func (h *helperState) list(folder string) (Result, []byte) {
 	if folder == KnownDrives {
+		if r := h.profilesRead(); r != OK {
+			return r, nil
+		}
 		r, b := h.listDrives()
 		if r != OK {
 			return r, nil

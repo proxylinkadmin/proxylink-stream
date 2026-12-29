@@ -104,7 +104,20 @@ func (p *Pacer) PushRTX(k *rtp.Packet, now time.Time) bool {
 		p.st.DroppedRTX++
 		return false
 	}
-	p.rtx = append(p.rtx, item{p: k, size: k.MarshalSize(), at: now, rtx: true})
+	// Each once: a packet asked for again while it still waits is not queued twice. In order within one request,
+	// but behind what waits already: what is asked for again may be on its way, and what was never sent goes first.
+	for i := range p.rtx {
+		if p.rtx[i].p.SequenceNumber == k.SequenceNumber {
+			return true
+		}
+	}
+	i := len(p.rtx)
+	for i > 0 && p.rtx[i-1].at.Equal(now) && int16(k.SequenceNumber-p.rtx[i-1].p.SequenceNumber) < 0 {
+		i--
+	}
+	p.rtx = append(p.rtx, item{})
+	copy(p.rtx[i+1:], p.rtx[i:])
+	p.rtx[i] = item{p: k, size: k.MarshalSize(), at: now, rtx: true}
 	return true
 }
 

@@ -48,10 +48,11 @@ func (r *resizes) add(now time.Time) int {
 // it, so a click aimed at the old picture is refused as stale from here on instead of being
 // mapped with the old size onto the new screen. The newest size wins: an older one still waiting
 // is replaced.
-func (x *sess) tellInput(w, h int) {
+// fullW, fullH: the screen's size, another one when the picture was made smaller.
+func (x *sess) tellInput(w, h, fullW, fullH int) {
 	for {
 		select {
-		case x.resizeCh <- [2]int{w, h}:
+		case x.resizeCh <- [4]int{w, h, fullW, fullH}:
 			return
 		default:
 		}

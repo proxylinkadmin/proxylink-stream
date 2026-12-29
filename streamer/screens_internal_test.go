@@ -75,7 +75,7 @@ func newScreenLoop(t *testing.T) *screenLoop {
 	r.x = &sess{a: &Agent{cfg: Config{NewInjector: func() (input.Injector, error) { return r.inj, nil }}},
 		ctx: ctx, cancel: cancel, start: pcctl.Start{Session: sid}, key: key,
 		gs:      &grantState{rights: grant.View | grant.Input, expiry: time.Now().Add(time.Hour), skew: time.Minute},
-		inputCh: make(chan []byte, 256), releaseCh: make(chan struct{}, 1), resizeCh: make(chan [2]int, 1),
+		inputCh: make(chan queued, 256), releaseCh: make(chan struct{}, 1), resizeCh: make(chan [4]int, 1),
 		screenCh: make(chan screenMsg), listCh: make(chan screenMsg, 1), view0: viewOf(1, 1, 1, 2)}
 	r.x.wr = func(typ byte, p []byte) error {
 		if typ == pcctl.TypeInputState {
@@ -135,7 +135,7 @@ func (r *screenLoop) move(gen uint16) (int32, int32, bool) {
 	if fwd == nil {
 		r.t.Fatal(res)
 	}
-	r.x.inputCh <- fwd
+	r.x.inputCh <- inNow(fwd)
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if x, y, n := r.inj.last(); n > before {

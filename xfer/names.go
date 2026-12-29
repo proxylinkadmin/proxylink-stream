@@ -196,25 +196,10 @@ func CheckUploadName(n string) string {
 		return r
 	}
 	u := strings.ToUpper(n)
-	ext := "" // after the LAST dot, without it; "" when there is none
-	if i := strings.LastIndexByte(u, '.'); i >= 0 {
-		ext = u[i+1:]
+	if !ExplorerFilesAllowed && explorerFile(u) {
+		return RefExplorerFile
 	}
-	if !ExplorerFilesAllowed {
-		if u == "DESKTOP.INI" {
-			return RefExplorerFile
-		}
-		for _, e := range explorerExts {
-			if strings.HasSuffix(u, e) {
-				return RefExplorerFile
-			}
-		}
-		for _, e := range short3Explorer {
-			if strings.HasPrefix(ext, e) {
-				return RefExplorerFile
-			}
-		}
-	}
+	ext := extOf(u)
 	for _, e := range loadedExts {
 		if strings.HasSuffix(u, e) {
 			return RefLoadedFile
@@ -226,6 +211,32 @@ func CheckUploadName(n string) string {
 		}
 	}
 	return ""
+}
+
+// extOf: after the LAST dot, without it; "" when there is none.
+func extOf(u string) string {
+	if i := strings.LastIndexByte(u, '.'); i >= 0 {
+		return u[i+1:]
+	}
+	return ""
+}
+
+// explorerFile: u (upper-cased) names a file Explorer reads when it shows the folder.
+func explorerFile(u string) bool {
+	if u == "DESKTOP.INI" {
+		return true
+	}
+	for _, e := range explorerExts {
+		if strings.HasSuffix(u, e) {
+			return true
+		}
+	}
+	for _, e := range short3Explorer {
+		if strings.HasPrefix(extOf(u), e) {
+			return true
+		}
+	}
+	return false
 }
 
 // isPartName: the name ends in our part suffix. Case is compared as the

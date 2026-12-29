@@ -187,6 +187,8 @@ func TestTheHelpersBytesAreOnlyCopied(t *testing.T) {
 			return true
 		})
 	}
+	// a support session's get: passed on as it came, or not at all
+	checkUses(t, fs, funcNamed(files, "stillOpen"), "body", map[string]bool{"return body": true})
 	// Serve: the answer's payload is appended to the frame and nothing else
 	sv := funcNamed(files, "Serve")
 	checkUses(t, fs, sv, "out", map[string]bool{"assign out": true, "append(append(append([]byte{}, p[:4]...), byte(res)), out...)": true})

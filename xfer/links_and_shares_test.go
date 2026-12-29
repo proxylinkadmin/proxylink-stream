@@ -120,6 +120,23 @@ func TestNoOpenFollowsALink(t *testing.T) {
 	}
 }
 
+// The support program asks for the letter the person's process would open, their own before the PC's.
+func TestTheSupportProgramAsksForThePersonsOwnLetter(t *testing.T) {
+	b, err := os.ReadFile("letter_support_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if !strings.Contains(s, "NewNTUnicodeString(`\\??\\` + letter)") || strings.Contains(s, "windows.QueryDosDevice(") {
+		t.Error("it asks for another name, or needs the whole list")
+	}
+	for _, f := range []string{"fs_windows.go", "act_windows.go"} {
+		if b, err = os.ReadFile(f); err != nil || strings.Contains(string(b), "QueryDosDevice(") {
+			t.Errorf("%s asks by itself: %v", f, err)
+		}
+	}
+}
+
 func reparseBuf(tag uint32, subst, print string, flags uint32, symlink bool) []byte {
 	s16 := utf16.Encode([]rune(subst))
 	p16 := utf16.Encode([]rune(print))
@@ -231,7 +248,11 @@ func TestSplitAndLocalDevice(t *testing.T) {
 		`\Device\Mup\;WebDavRedirector\h`:                  false,
 		`\??\C:\folder`:                                    false, // SUBST
 		`\??\UNC\host\share`:                               false,
-		`\Device\CdRom0`:                                   false,
+		`\Device\CdRom0`:                                   true,
+		`\Device\CdRom12`:                                  true,
+		`\Device\CdRom`:                                    false,
+		`\Device\CdRom0\folder`:                            false,
+		`\Device\CdRomRedirector\;D:0\h\s`:                 false,
 		``:                                                 false,
 	} {
 		if localDevice(dev) != want {
@@ -324,5 +345,39 @@ func TestCleanListLeavesNetworkPaths(t *testing.T) {
 	a.OpenSession(sid3, SessRow{Device: device, Link: 1, User: "u1", Team: "t1", Rights: rights})
 	if c, _ := ParseClean(gpub, a.CleanFor(sid3)); len(c.Parts) != 0 {
 		t.Fatalf("listed again: %+v", c.Parts)
+	}
+}
+
+// emptyDrive: every folder is on a drive with nothing in it, as openByPath says it.
+type emptyDrive struct{ *MemFS }
+
+func (emptyDrive) OpenDir(string) (Dir, error)          { return nil, ErrNoMedium }
+func (emptyDrive) OpenAct(string, bool) (ActDir, error) { return nil, ErrNoMedium }
+
+// A drive that is not ready: to look and to download it is not_found. A rename, a delete and the clean of a
+// part never say so, because their not_found is read as "it is gone".
+func TestADriveThatIsNotReadyIsNoProofThatAnItemIsGone(t *testing.T) {
+	fs := actFS(t)
+	e := emptyDrive{fs}
+	h := &helperState{fs: e}
+	if r, _ := h.listing(KnownDocuments); r != NotFound {
+		t.Errorf("list: %v", r)
+	}
+	if r := h.openDown(KnownDocuments, "draft.docx", 9); r != NotFound {
+		t.Errorf("download: %v", r)
+	}
+	if r, _ := h.do(HClean, appendStr(appendStr(nil, KnownDocuments), "x.bin")); r != HelperFailed {
+		t.Errorf("clean: %v", r)
+	}
+	for what, a := range map[string]Transfer{"bin": ask(fs, Delete, draft), "for good": permanent(ask(fs, Delete, draft)),
+		"rename": renamed(ask(fs, Rename, draft), "other.docx")} {
+		if r := Act(e, a, onC, time.Now()); r != HelperFailed && !(what == "for good" && r == Fields) { // the support program never deletes for good
+			t.Errorf("%s: %v", what, r)
+		}
+	}
+	// Only the open of a drive's root says it: inside a drive that dropped out, no name is taken for gone.
+	s := winSrc(t)
+	if strings.Contains(funcBody(t, s, "func werr("), "NOT_READY") || !strings.Contains(funcBody(t, s, "func openByPath("), "ERROR_NOT_READY") {
+		t.Error("ERROR_NOT_READY is read in another place than openByPath")
 	}
 }

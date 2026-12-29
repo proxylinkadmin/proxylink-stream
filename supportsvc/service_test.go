@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
+	"github.com/proxylinkadmin/proxylink-stream/xfer"
 )
 
 func init() { Version = testVersion }
@@ -29,11 +30,17 @@ type fakeHost struct {
 	svcErr       error             // Windows does not answer
 	pubErr       error
 	startErr     error
+	files        Files // what Windows has for files, when the config asks
+	filesErr     error
+	clipErr      error           // Windows does not say who is signed in
+	piped        []*xfer.Service // what each worker's second pipe is served with; nil: it has none
+	lock         string          // what Windows says of the pinned session's lock; "" = unlocked
 	console      uint32
 	parentDone   chan struct{}
 	parentClosed bool
 	pub          []byte
 	workers      []*fakeWorker
+	dies         time.Duration // how long a worker still runs after Kill; negative: for ever
 	person, lost func()
 	sas          int          // Ctrl+Alt+Del that reached Windows
 	logged       bytes.Buffer // read it with log()
@@ -63,10 +70,35 @@ type fakeWorker struct {
 	done   chan uint32
 	killed bool
 	h      *fakeHost
+	gone   chan struct{} // closed when it is gone, some time after Kill
 }
 
 func (w *fakeWorker) Done() <-chan uint32 { return w.done }
-func (w *fakeWorker) Kill()               { w.h.mu.Lock(); w.killed = true; w.h.mu.Unlock() }
+func (w *fakeWorker) Kill() {
+	w.h.mu.Lock()
+	defer w.h.mu.Unlock()
+	went := func() { w.done <- 0; close(w.gone) }
+	if w.killed = true; w.h.dies == 0 {
+		went()
+	} else if w.h.dies > 0 {
+		time.AfterFunc(w.h.dies, went)
+	}
+}
+
+func (h *fakeHost) Gone(most time.Duration) bool {
+	h.mu.Lock()
+	all := append([]*fakeWorker(nil), h.workers...)
+	h.mu.Unlock()
+	late := time.After(most)
+	for _, w := range all {
+		select {
+		case <-w.gone:
+		case <-late:
+			return false
+		}
+	}
+	return true
+}
 
 func newHost() *fakeHost {
 	return &fakeHost{wall: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), config: goodConfig(), console: 1, parentDone: make(chan struct{}),
@@ -103,6 +135,14 @@ func (h *fakeHost) WritePub(b []byte) error {
 	h.pub = append([]byte(nil), b...)
 	return h.pubErr
 }
+func (h *fakeHost) SessionLock(sid uint32) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if sid != 1 {
+		return "another session was asked"
+	}
+	return h.lock
+}
 func (h *fakeHost) Console() uint32 { h.mu.Lock(); defer h.mu.Unlock(); return h.console }
 func (h *fakeHost) Platform(_ uint32, _ string, personEnd, noticeLost func(), _ func(string, ...any)) svcpipe.Platform {
 	h.mu.Lock()
@@ -110,14 +150,25 @@ func (h *fakeHost) Platform(_ uint32, _ string, personEnd, noticeLost func(), _ 
 	h.mu.Unlock()
 	return fakePlatform{h: h}
 }
-func (h *fakeHost) StartWorker(sid uint32, srv *svcpipe.Server, _ func(string, ...any)) (Worker, error) {
+func (h *fakeHost) Files(sid uint32, _ func(string, ...any)) (Files, error) {
+	h.do(fmt.Sprint("files ", sid))
+	return h.files, h.filesErr
+}
+func (h *fakeHost) Clipboard(sid uint32, _ func(string, ...any)) error {
+	h.do(fmt.Sprint("clipboard ", sid))
+	return h.clipErr
+}
+func (h *fakeHost) StartWorker(sid uint32, srv *svcpipe.Server, files *xfer.Service, _ func(string, ...any)) (Worker, error) {
+	h.mu.Lock()
+	h.piped = append(h.piped, files)
+	h.mu.Unlock()
 	h.do(fmt.Sprint("worker ", sid))
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.startErr != nil {
 		return nil, h.startErr
 	}
-	w := &fakeWorker{srv: srv, done: make(chan uint32, 1), h: h}
+	w := &fakeWorker{srv: srv, done: make(chan uint32, 1), h: h, gone: make(chan struct{})}
 	h.workers = append(h.workers, w)
 	return w, nil
 }
@@ -237,6 +288,35 @@ func TestFirstActsInOrder(t *testing.T) {
 	r.ends(ExitStopped)
 	if !w.dead() {
 		t.Fatal("the worker was left running")
+	}
+}
+
+// The tool deletes our folder when the service has ended: so the worker is gone by then, also one that was
+// ended earlier and replaced. One that never goes holds the service up for goneWait and no longer.
+func TestTheServiceOutlivesItsWorker(t *testing.T) {
+	for _, dies := range []time.Duration{300 * time.Millisecond, -1} {
+		h := newHost()
+		h.dies = dies
+		r := start(t, h)
+		w := r.worker()
+		t0 := time.Now()
+		close(r.stop)
+		r.ends(ExitStopped)
+		took := time.Since(t0)
+		if dies < 0 {
+			if took < goneWait || took > goneWait+letGoWait+time.Second || !strings.Contains(h.log(), "was still there after 1s") {
+				t.Errorf("it took %s\n%s", took, h.log())
+			}
+			continue
+		}
+		select {
+		case <-w.gone:
+		default:
+			t.Error("the service ended before its worker")
+		}
+		if took > goneWait || strings.Contains(h.log(), "still there") {
+			t.Errorf("it took %s\n%s", took, h.log())
+		}
 	}
 }
 

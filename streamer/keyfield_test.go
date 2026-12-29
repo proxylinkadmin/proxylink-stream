@@ -90,17 +90,17 @@ func TestKeyAcksCarryTheFieldAndRolloverStaysSecret(t *testing.T) {
 	defer func() { r.x.cancel(nil); <-r.done }()
 
 	fp.set(keyfield.Secret)
-	r.x.inputCh <- r.fwd(t, key(0x23, true)) // H down
-	r.x.inputCh <- r.fwd(t, key(0x1C, true)) // Enter down
+	r.x.inputCh <- inNow(r.fwd(t, key(0x23, true))) // H down
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1C, true))) // Enter down
 	r.waitAcks(t, 2)
 	fp.set(keyfield.Clear)
-	r.x.inputCh <- r.fwd(t, key(0x23, false)) // H up
-	r.x.inputCh <- r.fwd(t, key(0x1C, false)) // Enter up
-	r.x.inputCh <- r.fwd(t, key(0x1E, true))  // A down
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindText, Units: utf16.Encode([]rune("ab"))})
+	r.x.inputCh <- inNow(r.fwd(t, key(0x23, false))) // H up
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1C, false))) // Enter up
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, true)))  // A down
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindText, Units: utf16.Encode([]rune("ab"))}))
 	r.waitAcks(t, 6)
 	fp.set(keyfield.NotKnown)
-	r.x.inputCh <- r.fwd(t, key(0x1E, false)) // A up, the look failed: NotKnown beats Clear
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, false))) // A up, the look failed: NotKnown beats Clear
 	acks := r.waitAcks(t, 7)
 
 	want := []keyfield.Field{keyfield.Secret, keyfield.Secret, keyfield.Secret, keyfield.Secret, keyfield.Clear, keyfield.Clear, keyfield.NotKnown}
@@ -117,12 +117,12 @@ func TestKeyAcksCarryTheFieldAndRolloverStaysSecret(t *testing.T) {
 	fp.mu.Lock()
 	asked := append([]int(nil), fp.asked...)
 	fp.mu.Unlock()
-	if len(asked) != 7 {
-		t.Fatalf("asked %d times, want once per key and text message", len(asked))
+	if len(asked) != 8 {
+		t.Fatalf("asked %d times, want once per key and twice per text message", len(asked))
 	}
 	// asked before each message was injected: the i-th question saw only the earlier keys applied
 	// (recInj records keys, not text: the A up's question sees the five keys before it)
-	for i, n := range []int{0, 1, 2, 3, 4, 5, 5} {
+	for i, n := range []int{0, 1, 2, 3, 4, 5, 5, 5} {
 		if asked[i] != n {
 			t.Fatalf("question %d came after %d injector calls, want %d: not before the key went in (%v)", i, asked[i], n, asked)
 		}
@@ -135,9 +135,9 @@ func TestOnlyKeysAndTextAsk(t *testing.T) {
 	fp := &fakeProbe{inj: r.inj, answer: keyfield.Secret}
 	r.x.a.cfg.KeyField = fp
 	go r.x.inputLoop(320, 180, r.done)
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindButton, Button: input.BtnLeft, Down: true, X: 1, Y: 1})
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindWheel, DY: 120, X: 1, Y: 1})
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindRelease})
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindButton, Button: input.BtnLeft, Down: true, X: 1, Y: 1}))
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindWheel, DY: 120, X: 1, Y: 1}))
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindRelease}))
 	acks := r.waitAcks(t, 3)
 	r.x.cancel(nil)
 	<-r.done
@@ -152,7 +152,7 @@ func TestOnlyKeysAndTextAsk(t *testing.T) {
 
 	r2 := newLoopRig(t) // no KeyField
 	go r2.x.inputLoop(320, 180, r2.done)
-	r2.x.inputCh <- r2.fwd(t, key(0x1E, true))
+	r2.x.inputCh <- inNow(r2.fwd(t, key(0x1E, true)))
 	a := r2.waitAcks(t, 1)
 	r2.x.cancel(nil)
 	<-r2.done
@@ -175,8 +175,8 @@ func TestTheSecureDesktopIsAlwaysAPasswordField(t *testing.T) {
 	fp := &fakeProbe{inj: &si.recInj, answer: keyfield.Clear}
 	r.x.a.cfg.KeyField = fp
 	go r.x.inputLoop(320, 180, r.done)
-	r.x.inputCh <- r.fwd(t, key(0x1E, true))
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindText, Units: []uint16{'x'}})
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, true)))
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindText, Units: []uint16{'x'}}))
 	acks := r.waitAcks(t, 2)
 	r.x.cancel(nil)
 	<-r.done
@@ -222,8 +222,8 @@ func TestASlowLookNeverHoldsTheKey(t *testing.T) {
 	r.x.a.cfg.KeyField = p
 	go r.x.inputLoop(320, 180, r.done)
 	t0 := time.Now()
-	r.x.inputCh <- r.fwd(t, key(0x1E, true))
-	r.x.inputCh <- r.fwd(t, key(0x1E, false))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, true)))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, false)))
 	acks := r.waitAcks(t, 2)
 	d := time.Since(t0)
 	r.x.cancel(nil)

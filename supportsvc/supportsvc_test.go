@@ -78,7 +78,7 @@ var hexA, hexB = strings.Repeat("a1", 32), strings.Repeat("b2", 32)
 func goodConfig() string {
 	return `{"v":1,"support":157,"ingest":"10.100.0.1:47901","relay_public":"` + hexA + `","grant_public":"` + hexB + `","version":"` + testVersion + `",
  "tool":{"pid":1234,"image":"C:\\Users\\Μαρία\\ProxyLinkSupport.exe","created":133790000000000000},
- "windows_session":1,"expires_in_ms":3540000,"start_token":"00112233445566778899aabbccddeeff","lang":"el"}`
+ "windows_session":1,"expires_in_ms":3540000,"start_token":"00112233445566778899aabbccddeeff","lang":"el","files":false,"clipboard":false}`
 }
 
 func TestConfig(t *testing.T) {
@@ -91,10 +91,30 @@ func TestConfig(t *testing.T) {
 		hex.EncodeToString(c.StartToken[:]) != "00112233445566778899aabbccddeeff" || c.Lang != "el" {
 		t.Fatalf("%+v", c)
 	}
+	if c.Files || c.Clipboard {
+		t.Fatal("files or the clipboard, and the config says false")
+	}
+	if c, err := ParseConfig([]byte(strings.Replace(goodConfig(), `"clipboard":false`, `"clipboard":true`, 1)), testVersion); err != nil || !c.Clipboard || c.Files {
+		t.Fatalf("clipboard true: %+v %v", c, err)
+	}
+	if c, err := ParseConfig([]byte(strings.Replace(goodConfig(), `"files":false`, `"files":true`, 1)), testVersion); err != nil || !c.Files || c.Clipboard {
+		t.Fatalf("files true: %v %v", c.Files, err)
+	}
 	bad := map[string][2]string{
 		"an extra key":           {`"v":1`, `"v":1,"log":"C:\\x"`},
 		"an extra key in tool":   {`"pid":1234`, `"pid":1234,"args":""`},
 		"a missing key":          {`,"lang":"el"`, ``},
+		"no files":               {`,"files":false`, ``},
+		"files twice":            {`"files":false`, `"files":false,"files":false`},
+		"files a text":           {`"files":false`, `"files":"false"`},
+		"files a number":         {`"files":false`, `"files":0`},
+		"files null":             {`"files":false`, `"files":null`},
+		"files in capitals":      {`"files":false`, `"files":TRUE`},
+		"no clipboard":           {`,"clipboard":false`, ``},
+		"clipboard twice":        {`"clipboard":false`, `"clipboard":false,"clipboard":false`},
+		"clipboard a text":       {`"clipboard":false`, `"clipboard":"true"`},
+		"clipboard a number":     {`"clipboard":false`, `"clipboard":1`},
+		"clipboard null":         {`"clipboard":false`, `"clipboard":null`},
 		"a missing key in tool":  {`"pid":1234,`, ``},
 		"a key twice":            {`"v":1`, `"v":1,"v":1`},
 		"a key in another case":  {`"lang"`, `"Lang"`},
@@ -126,8 +146,8 @@ func TestConfig(t *testing.T) {
 		"a short token":          {`00112233445566778899aabbccddeeff`, `00112233445566778899aabbccddee`},
 		"lang null":              {`"lang":"el"`, `"lang":null`},
 		"lang a path":            {`"lang":"el"`, `"lang":"../x"`},
-		"something after it":     {`"lang":"el"}`, `"lang":"el"} {}`},
-		"cut short":              {`"lang":"el"}`, `"lang":"el"`},
+		"something after it":     {`"clipboard":false}`, `"clipboard":false} {}`},
+		"cut short":              {`"clipboard":false}`, `"clipboard":false`},
 		"a list":                 {`{"v":1`, `[{"v":1`},
 		"larger than 4096 bytes": {`{"v":1`, strings.Repeat(" ", MaxConfig) + `{"v":1`},
 		"not UTF-8":              {"Μαρία", "\xcc"},

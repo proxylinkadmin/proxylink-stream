@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/proxylinkadmin/proxylink-stream/grant"
 	"github.com/proxylinkadmin/proxylink-stream/input"
@@ -113,6 +114,11 @@ func TestSupportServiceTakesTheFixtureRowByRow(t *testing.T) {
 	if res := r.give(r.f.Accepted[1], grant.Renew); res != input.Applied {
 		t.Fatalf("renew: %v", res)
 	}
+	f := newSupRig(t)
+	f.s.Support.Files = true
+	if a, b := f.give(f.f.Accepted[2], grant.Start), f.give(f.f.Accepted[3], grant.Renew); a != input.Applied || b != input.Applied || len(f.refused) != 0 {
+		t.Fatalf("with files: %v %v %v", a, b, f.refused)
+	}
 	if len(r.refused) != 0 {
 		t.Fatalf("good grants were refused: %v", r.refused)
 	}
@@ -160,7 +166,7 @@ func TestSupportNonceIsUsedOnceAndExpiryIsNotARefusal(t *testing.T) {
 	}
 }
 
-// Nothing starts a helper, and the managed service answers none of support's questions.
+// Without the person's yes nothing starts a helper, and the managed service answers none of support's questions.
 func TestSupportHasNoClipboardAndManagedHasNoIdentity(t *testing.T) {
 	r := newSupRig(t)
 	r.give(r.f.Accepted[0], grant.Start)
@@ -217,13 +223,175 @@ func TestSupportIdentityOnceThroughThePipe(t *testing.T) {
 }
 
 func TestSupportNoticeText(t *testing.T) {
-	if got, want := SupportNoticeText("Maria P.", "Example IT", "en"), "Maria P. from Example IT can see and control this PC, also permission prompts and the sign-in screen. Locking the PC does not end this. Press End session."; got != want {
+	clipWords := map[string]string{"en": ", and can copy and paste text between this PC and theirs",
+		"el": ", και να αντιγράφει και να επικολλά κείμενο ανάμεσα σε αυτόν τον υπολογιστή και στον δικό του"}
+	if got, want := SupportNoticeText("Maria P.", "Example IT", "en", plss.Granted), "Maria P. from Example IT can see and control this PC, also permission prompts and the sign-in screen. Locking the PC does not end this. Press End session."; got != want {
 		t.Errorf("%q", got)
 	}
-	if got := SupportNoticeText("Maria", "", "en"); !strings.HasPrefix(got, "Maria can see") {
+	if got := SupportNoticeText("Maria", "", "en", plss.Granted); !strings.HasPrefix(got, "Maria can see") {
 		t.Errorf("%q", got)
 	}
-	if got := SupportNoticeText("Μαρία", "Example IT", "el"); !strings.HasPrefix(got, "Μαρία από Example IT: μπορεί") || !strings.Contains(got, "Τέλος συνεδρίας") {
+	if got := SupportNoticeText("Μαρία", "Example IT", "el", plss.Granted); !strings.HasPrefix(got, "Μαρία από Example IT: μπορεί") || !strings.Contains(got, "Τέλος συνεδρίας") {
 		t.Errorf("%q", got)
+	}
+	// with files: these exact words, from the grant
+	for lang, want := range map[string]string{
+		"en": "Maria from Example IT can see and control this PC, also permission prompts and the sign-in screen, and can copy, rename and delete files. Locking the PC does not end this. Press End session.",
+		"el": "Maria από Example IT: μπορεί να βλέπει και να χειρίζεται αυτόν τον υπολογιστή, και τα μηνύματα που ζητούν άδεια και την οθόνη σύνδεσης, και να αντιγράφει, να μετονομάζει και να διαγράφει αρχεία. Το κλείδωμα του υπολογιστή δεν το σταματά. Πατήστε Τέλος συνεδρίας.",
+	} {
+		if got := SupportNoticeText("Maria", "Example IT", lang, plss.GrantedFiles); got != want {
+			t.Errorf("%s: %q", lang, got)
+		}
+		both := strings.Replace(want, map[string]string{"en": ", and can copy, r", "el": ", και να αντιγράφει, να"}[lang], clipWords[lang]+map[string]string{"en": ", and can copy, r", "el": ", και να αντιγράφει, να"}[lang], 1)
+		if got := SupportNoticeText("Maria", "Example IT", lang, plss.GrantedFilesClipboard); got != both {
+			t.Errorf("%s with both: %q", lang, got)
+		}
+		if got := SupportNoticeText("Maria", "Example IT", lang, plss.GrantedClipboard); !strings.Contains(got, clipWords[lang]+". ") {
+			t.Errorf("%s with the clipboard: %q", lang, got)
+		}
+		if got := SupportNoticeText("Maria", "Example IT", lang, plss.Granted); got == want || strings.Contains(got, clipWords[lang]) || strings.Contains(got, "files") || strings.Contains(got, "αρχεία") {
+			t.Errorf("%s without files: %q", lang, got)
+		}
+	}
+}
+
+// What config.json and the grant say together: only a grant that names files where the
+// person was not asked for them is refused.
+func TestSupportFilesNeedBothTheConfigAndTheGrant(t *testing.T) {
+	for _, c := range []struct {
+		config, grant bool
+		want          input.Result
+		rights        grant.Rights
+	}{
+		{true, true, input.Applied, plss.GrantedFiles},
+		{true, false, input.Applied, plss.Granted},
+		{false, false, input.Applied, plss.Granted},
+		{false, true, input.BadMAC, 0},
+	} {
+		r := newSupRig(t)
+		r.s.Support.Files = c.config
+		row := r.f.Accepted[0]
+		if c.grant {
+			row = r.f.Accepted[2]
+		}
+		res := r.give(row, grant.Start)
+		_, _, rights, _, ok := r.s.View()
+		if res != c.want || rights != c.rights || ok != (c.want == input.Applied) || (len(r.refused) == 1) != (c.want != input.Applied) || (len(r.pl.notices) == 1) != ok {
+			t.Errorf("%+v: %v, rights %v, refused %v, notices %d", c, res, rights, r.refused, len(r.pl.notices))
+		}
+	}
+}
+
+// The clipboard: config.json and the grant together, for a put and for a get. A window whose grant does not
+// name it has none, also when the person agreed to it.
+func TestSupportClipboardNeedsBothTheConfigAndTheGrant(t *testing.T) {
+	text := []uint16{'κ', 'a'}
+	for _, c := range []struct {
+		config bool
+		row    int
+		start  input.Result
+		clip   input.Result
+	}{
+		{true, 4, input.Applied, input.Applied},
+		{true, 0, input.Applied, input.NoRight},
+		{false, 0, input.Applied, input.NoRight},
+		{false, 4, input.BadMAC, input.NoRight},
+		{true, 6, input.Applied, input.Applied}, // with files
+		{true, 2, input.Applied, input.NoRight},
+		{false, 2, input.Applied, input.NoRight},
+		{false, 6, input.BadMAC, input.NoRight},
+	} {
+		r := newSupRig(t)
+		r.s.Support.Files, r.s.Support.Clipboard, r.s.Support.Unlocked = true, c.config, unlocked
+		var put []uint16
+		r.pl.helper = func(in io.Reader, out io.Writer) {
+			_ = ServeHelper(in, out, func(u []uint16) error { put = u; return nil }, func() ([]uint16, error) { return text, nil })
+		}
+		if res := r.give(r.f.Accepted[c.row], grant.Start); res != c.start || (len(r.refused) == 1) != (res != input.Applied) || (len(r.pl.notices) == 1) != (res == input.Applied) {
+			t.Errorf("%+v: start %v, refused %v, %d notices", c, res, r.refused, len(r.pl.notices))
+		}
+		res, _ := r.s.Handle(TClipPut, unitsBytes(text))
+		if res != c.clip || (string(utf16.Decode(put)) == "κa") != (c.clip == input.Applied) {
+			t.Errorf("%+v: put %v %v", c, res, put)
+		}
+		res, got := r.s.Handle(TClipGet, nil)
+		if res != c.clip || string(got) != map[bool]string{true: string(unitsBytes(text))}[c.clip == input.Applied] {
+			t.Errorf("%+v: get %v %x", c, res, got)
+		}
+		if (r.pl.starts == 1) != (c.clip == input.Applied) {
+			t.Errorf("%+v: %d helpers", c, r.pl.starts)
+		}
+		if c.clip != input.Applied {
+			continue
+		}
+		r.now = r.now.Add(7 * time.Minute) // the grant's time is over
+		if res, _ := r.s.Handle(TClipGet, nil); res != input.Expired {
+			t.Errorf("%+v: after the grant ran out: %v", c, res)
+		}
+		r.s.Handle(TEnd, []byte{0})
+		if res, _ := r.s.Handle(TClipGet, nil); res != input.NoRight || r.s.help != nil {
+			t.Errorf("%+v: after the window: %v, helper kept %v", c, res, r.s.help != nil)
+		}
+	}
+}
+
+// A renew of ours that names other rights than the start, more or fewer: the window ends as a revoke and
+// the support session stands (nothing is "refused"). The next window's start grant is taken.
+func TestSupportRenewWithOtherRightsEndsTheWindowOnly(t *testing.T) {
+	for _, more := range []bool{true, false} {
+		for _, config := range []bool{true, false} {
+			r := newSupRig(t)
+			r.s.Support.Files = config
+			start, renew := r.f.Accepted[2], r.f.Accepted[1]
+			if more {
+				start, renew = r.f.Accepted[0], r.f.Accepted[3]
+			} else if !config {
+				continue
+			}
+			var ends []bool
+			r.s.OnSessionEnd = func(revoke bool) { ends = append(ends, revoke) }
+			if res := r.give(start, grant.Start); res != input.Applied {
+				t.Fatal(res)
+			}
+			if res := r.give(renew, grant.Renew); res != input.RightsChanged || len(ends) != 1 || !ends[0] || len(r.refused) != 0 {
+				t.Errorf("more %v: %v, ends %v, refused %v", more, res, ends, r.refused)
+			}
+			if _, _, _, _, ok := r.s.View(); ok || r.s.Counts.RightsChanged != 1 {
+				t.Errorf("more %v: the window goes on", more)
+			}
+			if res := r.give(start, grant.Start); res != input.Applied || len(r.refused) != 0 {
+				t.Errorf("more %v: the next window: %v", more, res)
+			}
+		}
+	}
+}
+
+// The same of the clipboard: with other rights at a renew the window ends, and its helper with it.
+func TestSupportRenewWithOtherClipboardEndsTheWindowOnly(t *testing.T) {
+	for _, rows := range [][2]int{{4, 1}, {4, 7}, {0, 5}, {2, 7}} {
+		r := newSupRig(t)
+		r.s.Support.Files, r.s.Support.Clipboard, r.s.Support.Unlocked = true, true, unlocked
+		ended := make(chan struct{})
+		r.pl.helper = func(in io.Reader, out io.Writer) {
+			_ = ServeHelper(in, out, nil, func() ([]uint16, error) { return nil, nil })
+			close(ended)
+		}
+		if res := r.give(r.f.Accepted[rows[0]], grant.Start); res != input.Applied {
+			t.Fatal(res)
+		}
+		had, _ := r.s.Handle(TClipGet, nil)
+		if res := r.give(r.f.Accepted[rows[1]], grant.Renew); res != input.RightsChanged || len(r.refused) != 0 {
+			t.Errorf("%v: %v %v", rows, res, r.refused)
+		}
+		if had == input.Applied {
+			select {
+			case <-ended:
+			case <-time.After(5 * time.Second):
+				t.Errorf("%v: the helper lives on", rows)
+			}
+		}
+		if res, _ := r.s.Handle(TClipGet, nil); res != input.NoRight {
+			t.Errorf("%v: after it: %v", rows, res)
+		}
 	}
 }

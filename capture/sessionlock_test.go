@@ -65,7 +65,7 @@ func TestMainWiresTheSessionLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, need := range []string{"WTSQuerySessionInformationW", "wtsSessionInfoEx", "ProcessIdToSessionId", "WTSFreeMemory", "sessionLockWord("} {
+	for _, need := range []string{"WTSQuerySessionInformationW", "wtsSessionInfoEx", "ProcessIdToSessionId", "WTSFreeMemory", "sessionLockWord(", "return SessionLock(sid)"} {
 		if !strings.Contains(string(w), need) {
 			t.Errorf("sessionlock_windows.go lacks %s", need)
 		}

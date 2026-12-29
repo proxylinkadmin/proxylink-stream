@@ -30,6 +30,13 @@ type BGRA struct {
 	Stride   int
 	Pix      []byte
 	Captured time.Time
+	// Seq names this picture among all of its process, 0 = no name. Base != 0: outside of Changed it is the
+	// same, to the byte, as the picture named Base. Base 0: nothing is known, all of it may have changed.
+	Seq, Base uint64
+	Changed   []Rect // valid as long as Pix
+	// Entire: every pixel of Pix is as the screen shows it, also where Changed names nothing. Not so when Pix is
+	// a copy of our own in which only Changed was brought up to date.
+	Entire bool
 }
 
 // Frame is one picture in I420 (planar YUV 4:2:0, BT.601 limited range).
@@ -40,6 +47,19 @@ type Frame struct {
 	Y, U, V          []byte
 	StrideY, StrideC int
 	Captured         time.Time
+	// Same: the screen gave nothing new, this is the picture the encoder had last, once more.
+	Same bool
+	// FullW, FullH: the size of the screen this picture was made smaller from (package screen's
+	// limit), 0 when it was not. A click on the picture is mapped to the screen with them.
+	FullW, FullH int
+}
+
+// Full: the size of the screen the picture shows: its own unless it was made smaller.
+func (f *Frame) Full() (w, h int) {
+	if f.FullW > 0 && f.FullH > 0 {
+		return f.FullW, f.FullH
+	}
+	return f.W, f.H
 }
 
 // NewFrame allocates a black frame. Odd sizes are rounded down.
@@ -68,6 +88,8 @@ type EncodedFrame struct {
 	Codec    Codec
 	Data     []byte
 	Key      bool // decodable with nothing before it (IDR / VP8 key frame)
+	Repair   bool // VP8: not a key frame, but it needs only a picture the viewers have had for a while (vp8enc/golden.go)
+	Settled  bool // the same picture given again would not come out finer, at the rate the encoder has now
 	Captured time.Time
 }
 

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -247,7 +246,8 @@ func inAnyJob(p windows.Handle) bool {
 // privilege, which CreateProcessAsUser does and a plain user has not. The child
 // inherits no handle, gets the parent's desktop and environment, no console
 // window, and no show command (a window the shell opens must be SEEN). The job
-// is the parent's by inheritance: no breakaway is asked for.
+// is the parent's by inheritance: no breakaway is asked for. Its working folder is
+// ownDir's.
 func StartOwn(args ...string) (*Started, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -265,7 +265,11 @@ func StartOwn(args ...string) (*Started, error) {
 	if err != nil {
 		return nil, err
 	}
-	dirp, err := windows.UTF16PtrFromString(filepath.Dir(exe))
+	dir, err := ownDir(exe)
+	if err != nil {
+		return nil, err
+	}
+	dirp, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return nil, err
 	}

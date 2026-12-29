@@ -50,7 +50,7 @@ type proofRig struct {
 	texts   []input.ClipAnswer
 }
 
-func newProofRig(t *testing.T, withSeq bool) *proofRig {
+func newProofRig(t *testing.T, withSeq bool, change ...func(*Config)) *proofRig {
 	t.Helper()
 	r := &proofRig{loopRig: newLoopRig(t), svc: &clipSvc{units: []uint16{'o', 'l', 'd'}}}
 	rights := grant.View | grant.Input | grant.ClipToPC | grant.ClipFromPC
@@ -60,6 +60,9 @@ func newProofRig(t *testing.T, withSeq bool) *proofRig {
 	r.clipSeq.Store(100)
 	if withSeq {
 		r.x.a.cfg.ClipSeq = func() uint32 { return r.clipSeq.Load() }
+	}
+	for _, f := range change {
+		f(&r.x.a.cfg)
 	}
 	wr := r.x.wr
 	r.x.wr = func(typ byte, p []byte) error {
@@ -87,7 +90,7 @@ func (r *proofRig) send(t *testing.T, e input.Event) uint64 {
 	if fwd == nil {
 		t.Fatalf("gate: %s", res)
 	}
-	r.x.inputCh <- fwd
+	r.x.inputCh <- inNow(fwd)
 	return seq
 }
 

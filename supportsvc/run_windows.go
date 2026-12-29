@@ -19,9 +19,11 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 
+	"github.com/proxylinkadmin/proxylink-stream/capture"
 	"github.com/proxylinkadmin/proxylink-stream/devkey"
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 	"github.com/proxylinkadmin/proxylink-stream/winsvc"
+	"github.com/proxylinkadmin/proxylink-stream/xfer"
 )
 
 // RunService is the service's body, started by the service manager. onLog: called once with the opened
@@ -284,15 +286,39 @@ func (h *windowsHost) support(logf func(string, ...any)) (*winsvc.SupportHost, e
 }
 
 func (h *windowsHost) Platform(session uint32, lang string, personEnd, noticeLost func(), logf func(string, ...any)) svcpipe.Platform {
-	return (&winsvc.SupportHost{Logf: logf}).Platform(session, lang, personEnd, noticeLost)
+	s, err := h.support(logf)
+	if err != nil {
+		s = &winsvc.SupportHost{Logf: logf} // StartWorker, which comes next, says the same error
+	}
+	return s.Platform(session, lang, personEnd, noticeLost)
 }
 
-func (h *windowsHost) StartWorker(session uint32, srv *svcpipe.Server, logf func(string, ...any)) (Worker, error) {
+func (h *windowsHost) Gone(most time.Duration) bool { return h.host == nil || h.host.Gone(most) }
+
+func (h *windowsHost) Files(session uint32, logf func(string, ...any)) (Files, error) {
 	s, err := h.support(logf)
 	if err != nil {
 		return nil, err
 	}
-	w, err := s.StartWorker(session, srv)
+	return s.Files(session), nil
+}
+
+func (h *windowsHost) Clipboard(session uint32, logf func(string, ...any)) error {
+	s, err := h.support(logf)
+	if err != nil {
+		return err
+	}
+	return s.Clipboard(session)
+}
+
+func (*windowsHost) SessionLock(session uint32) string { return capture.SessionLock(session) }
+
+func (h *windowsHost) StartWorker(session uint32, srv *svcpipe.Server, files *xfer.Service, logf func(string, ...any)) (Worker, error) {
+	s, err := h.support(logf)
+	if err != nil {
+		return nil, err
+	}
+	w, err := s.StartWorker(session, srv, files)
 	if err != nil {
 		return nil, err // never a typed nil in the interface
 	}

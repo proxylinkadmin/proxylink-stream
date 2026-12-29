@@ -10,7 +10,8 @@ through ProxyLink.
 
 It is published under the GNU General Public License, version 3 only
 (`GPL-3.0-only`, see `LICENSE`). The licenses of the Go modules compiled into
-the binary are in `THIRD_PARTY_NOTICES`.
+the binary, and of the code that parts of the VP8 encoder follow, are in
+`THIRD_PARTY_NOTICES`.
 
 ## What it does, and what it does not
 
@@ -56,6 +57,25 @@ GOOS=windows go build -tags input ./cmd/streamer     view plus mouse, keyboard, 
 `inject/builds_test.go` checks that the input calls of Windows are named only
 in files built with `-tags input`.
 
+This branch, `stream-0.1`, is the line of the program for managed PCs. The
+program for one support session, which ProxyLink's support tool downloads, is
+released from the branch `main` (tag `support-v0.2.0`). Its source is here too,
+with the later repairs that both programs share, but no support program is
+released from this branch: one built from it has no version and serves no
+session.
+
+## Which video encoder a session gets
+
+The PC chooses by itself when a session starts (`cmd/streamer/choose.go`):
+
+- H.264 where a graphics chip draws the screen;
+- the built-in VP8 encoder where there is none, as on most virtual machines.
+  It sends a scrolling page as movement, treats a film as a film, and makes
+  the text beside it sharp while the film plays;
+- VP8 also where H.264 failed before, or took too much of the processor. The
+  PC remembers that for some days in a small file, `encoder.json`, in its own
+  protected folder; uninstalling removes it.
+
 ## Layout
 
 - `cmd/streamer`: the program (install, uninstall, status, the Windows service,
@@ -66,7 +86,7 @@ in files built with `-tags input`.
   GDI fallback).
 - `vp8enc`, `mfh264`, `enchost`: video encoders (a VP8 encoder written in Go,
   H.264 through Windows Media Foundation, the hardware encoder in its own
-  restricted child process).
+  restricted child process). `cputime`: the processor time the program uses.
 - `pcctl`, `pcleg`, `pacer`, `packetize`, `media`: the wire protocol and the
   media path to the server.
 - `grant`, `plsg`, `plss`, `devkey`, `pcenrol`, `pcready`, `pcstatus`: keys, grants,
@@ -87,13 +107,13 @@ host) and this command, from a clean clone of the release commit:
 ```
 git clone https://github.com/proxylinkadmin/proxylink-stream.git
 cd proxylink-stream
-git checkout v0.1.1
+git checkout v0.1.2
 go version     # go version go1.22.2 linux/amd64
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags input -o streamer-input.exe ./cmd/streamer
 sha256sum streamer-input.exe
 ```
 
-No `-ldflags` are needed: the release version (`0.1.1` for tag `v0.1.1`) is
+No `-ldflags` are needed: the release version (`0.1.2` for tag `v0.1.2`) is
 written in `pcenrol/pcenrol.go` in the tagged commit. `-trimpath` keeps local
 paths out of the binary, and nothing in the build records the time of the
 build, so with the same Go version, the same commit and these flags the output
@@ -117,7 +137,8 @@ go vet ./...
 go test ./...
 ```
 
-Most tests run on Linux. Tests of Windows-only code are in `*_windows_test.go`
+Most tests run on Linux. The tests of the VP8 encoder compare its pictures with
+what `ffmpeg` decodes, and skip that where `ffmpeg` is not installed. Tests of Windows-only code are in `*_windows_test.go`
 files and run on Windows.
 
 ## Where the source of a release binary is

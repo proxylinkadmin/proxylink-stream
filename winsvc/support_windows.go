@@ -8,22 +8,36 @@ package winsvc
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/proxylinkadmin/proxylink-stream/inject"
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
+	"github.com/proxylinkadmin/proxylink-stream/xfer"
 )
 
 // SupportHost starts the worker and the notice of a Remote Support session's temporary service
 // (package supportsvc). The same ways as on a managed PC: the worker with this service's own token
 // moved to the console session and cut down (startWorkerWith), the notice with the signed-in user's own
-// token, both in jobs that end them with the service. What is not here: the files pipe and the
-// clipboard helper.
-type SupportHost struct{ Logf func(string, ...any) }
+// token, both in jobs that end them with the service. Files, when the person agreed to them, are in
+// supportfiles_windows.go, the clipboard helper in supportclip_windows.go.
+type SupportHost struct {
+	Logf func(string, ...any)
+	left leaving
+	clip *SupportFiles // nil: this session has no clipboard. Set before the first worker starts
+}
+
+// Gone waits until no worker, no notice and no clipboard helper this host started runs any more, never longer
+// than most. The worker was told to end (SupportWorker.Kill); its notice ends when the worker's pipe closes.
+// The clipboard helper is ended here, first: a request that waits for it would hold that pipe's end up.
+func (h *SupportHost) Gone(most time.Duration) bool {
+	clip := h.clipGone(most)
+	gone := h.left.wait(most)
+	return <-clip && gone
+}
 
 // spawnDir: where spawn starts its processes ("" = the install folder, as on a managed PC). The support
 // folder is closed to users, and the notice runs as one: it would start in a folder it may not open.
@@ -56,9 +70,9 @@ func (w *SupportWorker) Kill() {
 	}
 }
 
-// StartWorker: this program's `worker` in session sid with ONE pipe pair, served by srv until the
-// worker is gone.
-func (h *SupportHost) StartWorker(sid uint32, srv *svcpipe.Server) (*SupportWorker, error) {
+// StartWorker: this program's `worker` in session sid with one pipe pair, served by srv until the
+// worker is gone, and with a second one for files, served by files, unless that is nil.
+func (h *SupportHost) StartWorker(sid uint32, srv *svcpipe.Server, files *xfer.Service) (*SupportWorker, error) {
 	oursW, childR, err := pipePair(true)
 	if err != nil {
 		return nil, fmt.Errorf("pipes: %w", err)
@@ -70,17 +84,42 @@ func (h *SupportHost) StartWorker(sid uint32, srv *svcpipe.Server) (*SupportWork
 		return nil, fmt.Errorf("pipes: %w", err)
 	}
 	args := []string{"worker", "-svc-in", fmt.Sprint(uintptr(childR)), "-svc-out", fmt.Sprint(uintptr(childW))}
-	p, err := startWorkerWith(sid, args, []windows.Handle{childR, childW}, h.Logf)
-	windows.CloseHandle(childR)
-	windows.CloseHandle(childW)
+	theirs, ours := []windows.Handle{childR, childW}, []windows.Handle{oursR, oursW}
+	closeAll := func(hs []windows.Handle) {
+		for _, h := range hs {
+			windows.CloseHandle(h)
+		}
+	}
+	if files != nil { // a file block never waits behind a notice, a renew or the question to let go
+		for _, reads := range []bool{true, false} {
+			our, their, err := pipePair(reads)
+			if err != nil {
+				closeAll(append(theirs, ours...))
+				return nil, fmt.Errorf("files pipes: %w", err)
+			}
+			theirs, ours = append(theirs, their), append(ours, our)
+		}
+		args = append(args, "-files-in", fmt.Sprint(uintptr(theirs[2])), "-files-out", fmt.Sprint(uintptr(theirs[3])))
+	}
+	p, err := startWorkerWith(sid, args, theirs, h.Logf)
+	closeAll(theirs)
 	if err != nil {
-		windows.CloseHandle(oursR)
-		windows.CloseHandle(oursW)
+		closeAll(ours)
 		return nil, err
+	}
+	if files != nil {
+		go func() {
+			r, wr := os.NewFile(uintptr(ours[3]), "worker-files-out"), os.NewFile(uintptr(ours[2]), "worker-files-in")
+			defer r.Close()
+			defer wr.Close()
+			_ = files.Serve(r, wr)
+		}()
 	}
 	h.Logf("support: worker pid %d in Windows session %d", p.pid, sid)
 	w := &SupportWorker{proc: p.proc, done: make(chan uint32, 1)}
+	served, gone := h.left.one(), h.left.one()
 	go func() {
+		defer served() // a request that is being answered can still show a notice
 		r, wr := os.NewFile(uintptr(oursR), "worker-out"), os.NewFile(uintptr(oursW), "worker-in")
 		defer r.Close()
 		defer wr.Close()
@@ -90,11 +129,13 @@ func (h *SupportHost) StartWorker(sid uint32, srv *svcpipe.Server) (*SupportWork
 		code := uint32(1)
 		_, _ = windows.WaitForSingleObject(p.proc, windows.INFINITE)
 		_ = windows.GetExitCodeProcess(p.proc, &code)
+		h.endClip() // nobody is left who asked it; before the next worker can start
 		w.mu.Lock()
 		windows.CloseHandle(p.proc)
 		windows.CloseHandle(p.job) // held until here: it ends the worker with this process
 		w.proc = 0
 		w.mu.Unlock()
+		gone()
 		w.done <- code
 	}()
 	return w, nil
@@ -103,10 +144,11 @@ func (h *SupportHost) StartWorker(sid uint32, srv *svcpipe.Server) (*SupportWork
 // Platform is svcpipe.Platform for one support worker. lang: the language of the support tool.
 // personEnd: the person pressed End session on the notice. noticeLost: see noticeKeeper.
 func (h *SupportHost) Platform(sid uint32, lang string, personEnd, noticeLost func()) svcpipe.Platform {
-	return &supportPlatform{sid: sid, lang: lang, keep: noticeKeeper{personEnd: personEnd, lost: noticeLost, logf: h.Logf}}
+	return &supportPlatform{h: h, sid: sid, lang: lang, keep: noticeKeeper{personEnd: personEnd, lost: noticeLost, logf: h.Logf}}
 }
 
 type supportPlatform struct {
+	h    *SupportHost
 	sid  uint32
 	lang string
 	keep noticeKeeper
@@ -143,16 +185,20 @@ func (p *supportPlatform) notice(text, mark string) (noticeProc, error) {
 		windows.CloseHandle(job)
 		return nil, err
 	}
-	return &noticeWindow{proc: sp.proc, job: job}, nil
+	return &noticeWindow{proc: sp.proc, job: job, gone: p.h.left.one()}, nil
 }
 
-type noticeWindow struct{ proc, job windows.Handle }
+type noticeWindow struct {
+	proc, job windows.Handle
+	gone      func()
+}
 
 func (n *noticeWindow) wait() uint32 {
 	code := uint32(1)
 	_, _ = windows.WaitForSingleObject(n.proc, windows.INFINITE)
 	_ = windows.GetExitCodeProcess(n.proc, &code)
 	windows.CloseHandle(n.proc)
+	n.gone()
 	return code
 }
 
@@ -160,12 +206,10 @@ func (n *noticeWindow) end() { windows.CloseHandle(n.job) } // kill-on-close end
 
 func (p *supportPlatform) EndNotice() { p.keep.end() }
 
-// NudgeNotice: nothing ever arrives on a support PC.
+// NudgeNotice: on a managed PC the notice opens again when text was put on the clipboard or read from it.
+// Here it is left alone: it carries End session, which must not go away under the person's mouse because the
+// technician pasted something. It said at the start that text can be copied.
 func (p *supportPlatform) NudgeNotice() {}
 
 func (p *supportPlatform) SASPolicy() string { return inject.PolicyWord() }
 func (p *supportPlatform) CtrlAltDel() error { return inject.CtrlAltDel() }
-
-func (p *supportPlatform) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) {
-	return nil, nil, nil, errors.New("a support session has no clipboard")
-}

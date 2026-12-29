@@ -31,6 +31,13 @@ func TestTheServiceLooksAtNoRegistryAndNoTask(t *testing.T) {
 	}
 }
 
+// The lock is asked of the session the service is pinned to. Its own is session 0, which nobody locks.
+func TestTheLockIsAskedOfThePinnedSession(t *testing.T) {
+	if !strings.Contains(windowsSource(t), "SessionLock(session uint32) string { return capture.SessionLock(session) }") {
+		t.Error("run_windows.go does not ask capture.SessionLock for the session it is given")
+	}
+}
+
 // Without AcceptSessionChange Windows tells the service nothing, and only the look every 250 ms would
 // see another user at the console. A run on a PC would not notice the difference.
 func TestTheServiceListensForSessionChanges(t *testing.T) {

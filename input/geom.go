@@ -29,6 +29,16 @@ func Absolute(x, y uint16, picW, picH int, out, virt Rect) (nx, ny int32, ok boo
 	return nx, ny, true
 }
 
+// FromScaled: the screen's pixel for a pixel of a picture that is n pixels long and shows full pixels
+// (a picture made smaller, media.Scaler). The first and the last pixel of the picture are the screen's
+// own first and last, so its edges can be reached. x is inside the picture; Absolute refuses the rest.
+func FromScaled(x uint16, n, full int) uint16 {
+	if full <= n || n < 2 || int(x) >= n {
+		return x
+	}
+	return uint16((int64(x)*int64(full-1) + int64(n-1)/2) / int64(n-1))
+}
+
 // Back: the inverse of Absolute, as Windows maps normalised units to a pixel
 // (tests: every pixel must land on itself).
 func Back(nx, ny int32, virt Rect) (px, py int32) {

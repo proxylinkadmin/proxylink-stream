@@ -24,6 +24,15 @@ type holdSvc struct {
 	clipSvc
 	pmu  sync.Mutex
 	puts [][]uint16
+	// onGet: what happens at the PC while the helper reads
+	onGet func()
+}
+
+func (h *holdSvc) ClipGet() ([]uint16, input.Result) {
+	if h.onGet != nil {
+		h.onGet()
+	}
+	return h.clipSvc.ClipGet()
 }
 
 func (h *holdSvc) ClipPut(u []uint16) input.Result {
@@ -42,7 +51,7 @@ type holdRig struct {
 
 // newHoldRig: a session with input and both clipboard rights on a PC that
 // types on Winlogon, its input desktop moved by the test.
-func newHoldRig(t *testing.T) *holdRig {
+func newHoldRig(t *testing.T, change ...func(*Config)) *holdRig {
 	t.Helper()
 	svc := &holdSvc{clipSvc: clipSvc{units: []uint16{'p', 'w'}}}
 	r := &holdRig{proofRig: &proofRig{loopRig: newLoopRig(t), svc: &svc.clipSvc}, si: &switchInj{desk: "Default"}, svc: svc}
@@ -54,6 +63,9 @@ func newHoldRig(t *testing.T) *holdRig {
 	r.x.a.cfg.Service = svc
 	r.clipSeq.Store(100)
 	r.x.a.cfg.ClipSeq = func() uint32 { return r.clipSeq.Load() }
+	for _, f := range change {
+		f(&r.x.a.cfg)
+	}
 	wr := r.x.wr
 	r.x.wr = func(typ byte, p []byte) error {
 		if typ == pcctl.TypeClipText {
@@ -114,7 +126,10 @@ func (r *holdRig) click(t *testing.T, gen uint16) {
 // three seconds proves nothing, although the user's clipboard changed in the
 // meantime: no text, and the clipboard is not read.
 func TestCopyKeyAppliedOnTheSecureDesktopIsNeverAMark(t *testing.T) {
-	r := newHoldRig(t)
+	managedAndSupport(t, copyKeyAppliedOnTheSecureDesktopIsNeverAMark)
+}
+
+func copyKeyAppliedOnTheSecureDesktopIsNeverAMark(t *testing.T, r *holdRig) {
 	r.key(t, "KeyA", true) // on the user's desktop first
 	r.result(t, r.key(t, "KeyA", false))
 
@@ -148,7 +163,10 @@ func TestCopyKeyAppliedOnTheSecureDesktopIsNeverAMark(t *testing.T) {
 // on the user's clipboard and nothing is read from it; after the click both
 // work again.
 func TestNoClipboardBetweenTheWayBackAndTheClick(t *testing.T) {
-	r := newHoldRig(t)
+	managedAndSupport(t, noClipboardBetweenTheWayBackAndTheClick)
+}
+
+func noClipboardBetweenTheWayBackAndTheClick(t *testing.T, r *holdRig) {
 	r.key(t, "KeyA", true) // on the user's desktop first
 	r.result(t, r.key(t, "KeyA", false))
 	r.moveTo(t, "Winlogon")
@@ -184,4 +202,50 @@ func TestNoClipboardBetweenTheWayBackAndTheClick(t *testing.T) {
 	if a := r.get(t, 0); len(a.Units) != 2 {
 		t.Fatalf("a get after the click: %+v", a)
 	}
+}
+
+// A prompt that comes while the helper reads: in a support session the text stays on the PC, also when the
+// prompt is gone again by then (the hold waits for a click). A managed PC still sends it.
+func TestAPromptDuringAGetKeepsTheText(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		support bool
+		gone    bool
+		want    input.Result
+	}{{"support", true, false, input.SecureDesktop}, {"support, gone again", true, true, input.SecureDesktop}, {"managed", false, false, input.Applied}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var r *holdRig
+			ready := make(chan struct{})
+			change := []func(*Config){func(cfg *Config) {
+				cfg.Service.(*holdSvc).onGet = func() {
+					<-ready
+					r.si.set("Winlogon")
+					if c.gone {
+						time.Sleep(1300 * time.Millisecond) // the loop looks once a second
+						r.si.set("Default")
+					}
+				}
+			}}
+			if c.support {
+				change = append(change, asSupport(inSession1))
+			}
+			r = newHoldRig(t, change...)
+			close(ready)
+			if res := r.result(t, r.send(t, input.Event{Kind: input.KindClipGet})); res != c.want {
+				t.Errorf("the get: %s, want %s", res, c.want)
+			}
+			r.tmu.Lock()
+			defer r.tmu.Unlock()
+			if sent := len(r.texts) != 0; sent != (c.want == input.Applied) {
+				t.Errorf("%d texts left the PC", len(r.texts))
+			}
+		})
+	}
+}
+
+// managedAndSupport: the same rule on a managed PC and in a support session.
+func managedAndSupport(t *testing.T, f func(*testing.T, *holdRig)) {
+	t.Run("managed", func(t *testing.T) { t.Parallel(); f(t, newHoldRig(t)) })
+	t.Run("support", func(t *testing.T) { t.Parallel(); f(t, newHoldRig(t, asSupport(inSession1))) })
 }

@@ -72,7 +72,7 @@ func TestInputCallsLiveOnlyInInjectBehindTheTag(t *testing.T) {
 		}
 		inInject := filepath.Base(filepath.Dir(f)) == "inject"
 		head, _, _ := strings.Cut(src, "\npackage ")
-		tagged := strings.Contains(head, "\n//go:build windows && input\n")
+		tagged := strings.Contains(head, "\n//go:build windows && input\n") || strings.Contains(head, "\n//go:build windows && input && support\n")
 		doc := filepath.Base(f) == "doc.go" // the package comment names what the package does
 		if !inInject || !(tagged || doc) {
 			t.Errorf("%s names %v: only package inject's files built with -tags input may", f, named)
@@ -99,6 +99,9 @@ func TestTheViewOnlyBuildHasNoInputFiles(t *testing.T) {
 	}
 	if got := strings.Join(files("input"), ","); got != "clip_windows.go,doc.go,inject_windows.go,sas_windows.go" {
 		t.Fatalf("input build compiles %s", got)
+	}
+	if got := strings.Join(files("support", "input"), ","); got != "clip_windows.go,clipmarked_windows.go,doc.go,inject_windows.go,sas_windows.go" {
+		t.Fatalf("support build compiles %s", got)
 	}
 }
 
@@ -129,5 +132,40 @@ func TestNoRegistryWriteAnywhere(t *testing.T) {
 				t.Errorf("%s names %s: only inject/sas_windows.go may, to read it", f, policy)
 			}
 		}
+	}
+}
+
+// What a technician pastes on a stranger's PC carries Windows' three marks against the clipboard's history and
+// its copy in the cloud, before the text itself. A managed PC's put has none. That Windows heeds them, only
+// Windows can show.
+func TestTheSupportPutMarksItsText(t *testing.T) {
+	read := func(f string) string {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	marked, plain := read("clipmarked_windows.go"), read("clip_windows.go")
+	if !strings.Contains(marked, `[]string{"ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"}`) {
+		t.Error("the support put does not carry the three marks")
+	}
+	// Everything is allocated first, the text last; then open, empty (and look at what it said), set; and empty
+	// again when one is refused.
+	at := 0
+	for _, step := range []string{"range clipMarks", "global([]uint16{0})", "global(units)", "block{cfUnicodeText, h})", ":= open()",
+		"if r, _, e := procEmptyClipboard.Call(); r == 0 {", "procSetClipboardData.Call(blocks[0].format, blocks[0].h); r == 0 {\n\t\t\tprocEmptyClipboard.Call()\n\t\t\treturn "} {
+		i := strings.Index(marked[at:], step)
+		if i < 0 {
+			t.Fatalf("the support put: no %q, or not in its place", step)
+		}
+		at += i + len(step)
+	}
+	if strings.Contains(plain, "clipMarks") || strings.Contains(plain, "ClipPutMarked") {
+		t.Error("the managed put is not the plain one")
+	}
+	main := read("../cmd/streamer/support.go")
+	if !strings.Contains(main, "inject.ClipPutMarked, func()") || strings.Contains(main, "inject.ClipPut,") {
+		t.Error("the support program's helper does not use the marked put")
 	}
 }

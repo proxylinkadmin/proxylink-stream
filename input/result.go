@@ -37,6 +37,9 @@ const (
 	// counted when it said which screen the picture is of. Not StaleGen: the page holds the right
 	// generation and must not be told it is old.
 	ScreenMoved Result = 23
+	// ClipTooLong: the text on the PC's clipboard is longer than MaxClipUnits, so nothing was copied. Only
+	// the support program says it; a managed PC says ClipFailed.
+	ClipTooLong Result = 24
 )
 
 var resultWords = map[Result]string{
@@ -45,7 +48,7 @@ var resultWords = map[Result]string{
 	Stopped: "stopped", InjectFailed: "inject_failed", OutOfPicture: "out_of_picture", BadBody: "bad_body",
 	SASPolicy: "sas_refused_by_policy", SASFailed: "sas_failed", ClipFailed: "clipboard_failed", NoUser: "nobody_signed_in",
 	NotInThisBuild: "not_in_this_build", Busy: "busy", NotDPIAware: "not_dpi_aware", RightsChanged: "rights_changed",
-	NoOutput: "no_such_screen", ScreenMoved: "screens_changing",
+	NoOutput: "no_such_screen", ScreenMoved: "screens_changing", ClipTooLong: "clipboard_too_long",
 }
 
 func (r Result) String() string {

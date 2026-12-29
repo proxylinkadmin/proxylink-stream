@@ -49,7 +49,7 @@ func loopFor(t *testing.T, rights grant.Rights, key []byte, feed func(x *sess)) 
 	x := &sess{a: &Agent{cfg: Config{NewInjector: func() (input.Injector, error) { return inj, nil }}},
 		ctx: ctx, cancel: cancel, start: pcctl.Start{Session: sid}, key: key,
 		gs:      &grantState{rights: rights, expiry: time.Now().Add(time.Hour), skew: time.Minute},
-		inputCh: make(chan []byte, 256), releaseCh: make(chan struct{}, 1), wr: rec.wr}
+		inputCh: make(chan queued, 256), releaseCh: make(chan struct{}, 1), wr: rec.wr}
 	done := make(chan struct{})
 	go x.inputLoop(320, 180, done)
 	if feed != nil {
@@ -69,7 +69,7 @@ func TestAViewOnlySessionSaysNothingAboutInput(t *testing.T) {
 		k := make([]byte, 32)
 		s := input.NewSealer(sid, k)
 		_, m := s.Seal(input.Event{Kind: input.KindKey, Flags: input.FlagDown, Scan: input.Codes["KeyA"].Scan})
-		x.inputCh <- append([]byte{input.ChanIn}, m[1:]...)
+		x.inputCh <- inNow(append([]byte{input.ChanIn}, m[1:]...))
 		x.releaseCh <- struct{}{}
 	})
 	if len(got) != 0 {

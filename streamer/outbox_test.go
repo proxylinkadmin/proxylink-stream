@@ -42,14 +42,14 @@ func TestAHeldKeyIsLetGoAtInputQuietWhileAWriteBlocks(t *testing.T) {
 	}
 	go r.x.inputLoop(320, 180, r.done)
 	defer func() { r.x.cancel(nil); <-r.done }()
-	r.x.inputCh <- r.fwd(t, key(0x1E, true))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, true)))
 	r.waitAcks(t, 1)
 	quiet := time.Now()
 	r.x.line.begin(quiet)
 	from.Store(quiet.Add(4500 * time.Millisecond).UnixNano())
 	time.Sleep(time.Until(quiet.Add(4500 * time.Millisecond)))
-	r.x.inputCh <- r.fwd(t, key(0x1F, true)) // its answer is the write that blocks
-	for len(r.inj.all()) < 4 {               // two downs, two ups
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1F, true))) // its answer is the write that blocks
+	for len(r.inj.all()) < 4 {                      // two downs, two ups
 		if time.Since(quiet) > InputQuiet+time.Second {
 			t.Fatalf("%s after the last word: %v", time.Since(quiet), r.inj.all())
 		}
@@ -130,11 +130,11 @@ func waitingRig(t *testing.T) (*loopRig, *slowSvc) {
 }
 
 func (r *loopRig) fillRequests(t *testing.T, svc *slowSvc) {
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindClipPut, Units: []uint16{'a'}})
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindClipPut, Units: []uint16{'a'}}))
 	<-svc.entered
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindClipPut, Units: []uint16{'b'}})
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindClipGet})
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindSAS})
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindClipPut, Units: []uint16{'b'}}))
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindClipGet}))
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindSAS}))
 	time.Sleep(100 * time.Millisecond) // taken by the loop
 }
 
@@ -167,7 +167,7 @@ func TestQueuedRequestsDoNotRunAfterASilenceThatIsOver(t *testing.T) {
 		}
 	}
 	svc.onlyTheSlowOneRan(t)
-	r.x.inputCh <- r.fwd(t, input.Event{Kind: input.KindClipGet})
+	r.x.inputCh <- inNow(r.fwd(t, input.Event{Kind: input.KindClipGet}))
 	if a, _ := keyfield.Split(r.waitAcks(t, 5)[4]); a.Result != input.Applied || svc.count() != 1 {
 		t.Fatalf("a request made after the silence: %s, gets %d", a.Result, svc.count())
 	}
@@ -209,7 +209,7 @@ func TestQueuedRequestsDoNotRunAfterTheEndWhileTheLoopIsBusy(t *testing.T) {
 	r.x.a.cfg.NewInjector = func() (input.Injector, error) { return inj, nil }
 	go r.x.inputLoop(320, 180, r.done)
 	r.fillRequests(t, svc)
-	r.x.inputCh <- r.fwd(t, key(0x1E, true))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, true)))
 	<-inj.entered
 	r.x.cancel(nil)
 	close(svc.let)
@@ -234,14 +234,14 @@ func TestNoKeyIsAppliedAfterAFailedWrite(t *testing.T) {
 	}
 	go r.x.inputLoop(320, 180, r.done)
 	defer func() { r.x.cancel(nil); <-r.done }()
-	r.x.inputCh <- r.fwd(t, key(0x1E, true))
+	r.x.inputCh <- inNow(r.fwd(t, key(0x1E, true)))
 	select {
 	case <-r.x.ctx.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("the session goes on after a failed write")
 	}
 	for i := 0; i < 20; i++ {
-		r.x.inputCh <- r.fwd(t, key(0x1F, true))
+		r.x.inputCh <- inNow(r.fwd(t, key(0x1F, true)))
 	}
 	<-r.done
 	if c := r.inj.all(); !slices.Equal(c, []string{"key 1e true", "key 1e false"}) {

@@ -35,7 +35,9 @@ const FlapSettle = 2 * time.Second
 // screenMsg: the capture loop's word to the input loop about the screens.
 type screenMsg struct {
 	v     screens.View
-	w, h  int    // the picture's size (hand)
+	w, h  int // the picture's size (hand)
+	fw    int // and the size of the screen it shows: the same unless the picture was made smaller
+	fh    int
 	ts    uint32 // RTP timestamp of the first frame of v.Shown
 	why   uint8  // screens.Why..
 	hand  bool   // the picture is of another screen, or of another place, from its next frame on
@@ -185,7 +187,8 @@ func (x *sess) screenStep(ss ScreenSource, old screens.View, f *media.Frame, ts 
 		if own := x.ownWish.Load(); why == screens.WhyAsked && (v.Served == own && own != 0 || x.calm.Load()) {
 			why = screens.WhyLost // the wish was the session's own (back to the main screen), nobody's choice
 		}
-		if !x.handScreen(screenMsg{v: v, w: f.W, h: f.H, ts: ts, why: why}) {
+		fw, fh := f.Full()
+		if !x.handScreen(screenMsg{v: v, w: f.W, h: f.H, fw: fw, fh: fh, ts: ts, why: why}) {
 			return v, false, false
 		}
 		x.count(func(s *Stats) {

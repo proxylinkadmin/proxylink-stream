@@ -5,7 +5,7 @@ package supportsvc
 
 import "regexp"
 
-// Version of a support build, written in from its tag (tools/release/build-support.sh). A program
+// Version of a support build, written in from its release tag. A program
 // without one refuses every config.
 var Version = "dev"
 

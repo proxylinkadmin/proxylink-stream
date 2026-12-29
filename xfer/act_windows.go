@@ -232,10 +232,7 @@ func (WinFS) Drives() ([]Drive, error) {
 			continue
 		}
 		dev := string(rune('A'+l)) + ":"
-		p, _ := windows.UTF16PtrFromString(dev)
-		buf := make([]uint16, 1024)
-		if n, err := windows.QueryDosDevice(p, &buf[0], uint32(len(buf))); err != nil || n == 0 ||
-			strings.HasPrefix(windows.UTF16ToString(buf), `\??\`) {
+		if to, err := deviceOf(dev); err != nil || to == "" || strings.HasPrefix(to, `\??\`) {
 			continue // SUBST: a name for a folder, which the walk refuses
 		}
 		root, _ := windows.UTF16PtrFromString(dev + `\`)

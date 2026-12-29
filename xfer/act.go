@@ -271,15 +271,18 @@ func Act(fs ActFS, t Transfer, listed uint32, began time.Time) Result {
 	if !isAct(t.Dir) || t.ActionRule() != "" {
 		return Fields
 	}
+	if r := refusedHere(t); r != OK {
+		return r
+	}
 	a := &actor{helperState: helperState{fs: fs}, fs: fs, t: t, listed: listed, began: began}
 	toBin := t.Dir == Delete && t.Flags&FlagPermanent == 0
-	d, res := a.resolveWith(t.Folder, func(p string) (Dir, error) {
+	d, res := a.resolveWith(t.Folder, mustOpen(func(p string) (Dir, error) {
 		d, err := fs.OpenAct(p, toBin)
 		if err != nil {
 			return nil, err
 		}
 		return d, nil
-	})
+	}))
 	if res != OK {
 		return res
 	}
@@ -309,6 +312,9 @@ func Act(fs ActFS, t Transfer, listed uint32, began time.Time) Result {
 		return r
 	}
 	if t.Kind == KindFolder {
+		if r := a.holdsForeign(old); r != OK {
+			return r
+		}
 		if r := a.protected(old); r != OK {
 			return r
 		}
@@ -318,6 +324,9 @@ func Act(fs ActFS, t Transfer, listed uint32, began time.Time) Result {
 		return a.rename(dir, it, folder)
 	case toBin:
 		return a.recycle(it, old, sid, d.FileSystem())
+	}
+	if supportRules {
+		return Fields // refused above; here so that this program has no delete for good at all
 	}
 	return a.erase(dir, it)
 }

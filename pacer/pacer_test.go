@@ -268,3 +268,71 @@ func TestFifteenSlicesFillThePacketBudgetOneSliceDoesNot(t *testing.T) {
 		}
 	}
 }
+
+// After a stall of the line the viewer asks for the same lost packets every 70 ms, in any order. Each may wait
+// only once and those of one request leave in order: doubles filled the queue, and the picture stood for up to 2.4 s.
+func TestAPacketAskedForAgainWhileItWaitsIsSentOnceAndInOrder(t *testing.T) {
+	p := New(2_000_000, 3)
+	t0 := time.Unix(1000, 0)
+	p.Step(t0)
+	const first, n = uint16(65520), 28 // over the end of the sequence numbers
+	for round := 0; round < 4; round++ {
+		for i := 0; i < n; i++ {
+			if !p.PushRTX(pk(first+uint16((i*11+round*5)%n), 1200), t0) {
+				t.Fatalf("round %d: packet %d refused", round, i)
+			}
+		}
+	}
+	if w, _ := p.Backlog(t0); w != n {
+		t.Fatalf("%d packets wait, %d were lost", w, n)
+	}
+	_, order := drive(p, t0, 200, nil)
+	if len(order) != n {
+		t.Fatalf("%d packets sent for %d lost ones", len(order), n)
+	}
+	for i, s := range order {
+		if s != first+uint16(i) {
+			t.Fatalf("place %d: packet %d, want %d", i, s, first+uint16(i))
+		}
+	}
+	// One that has left may be lost again: it is taken again.
+	p.PushRTX(pk(first, 1200), t0.Add(2*time.Second))
+	if w, _ := p.Backlog(t0); w != 1 {
+		t.Fatal("a packet that has left was not taken a second time")
+	}
+}
+
+// What was just sent again may still be on its way when it is asked for once more. It waits behind what was not sent
+// again at all: in front of it, those came too late on a line with a round trip of 100 ms.
+func TestWhatIsAskedForAgainWaitsBehindWhatWasNeverSentAgain(t *testing.T) {
+	p := New(2_000_000, 3)
+	t0 := time.Unix(1000, 0)
+	p.Step(t0)
+	const first, n = uint16(65526), 20
+	ask := func(now time.Time) {
+		for i := n - 1; i >= 0; i-- {
+			p.PushRTX(pk(first+uint16(i), 1200), now)
+		}
+	}
+	ask(t0)
+	var order []uint16
+	now := t0
+	for len(order) < n/2 {
+		now = now.Add(Tick)
+		for _, k := range p.Step(now) {
+			order = append(order, k.SequenceNumber)
+		}
+	}
+	gone := len(order)
+	ask(now) // all of them once more: the first `gone` have left, the others still wait
+	_, rest := drive(p, now, 200, nil)
+	order = append(order, rest...)
+	if len(order) != n+gone {
+		t.Fatalf("%d packets sent, want %d", len(order), n+gone)
+	}
+	for i, s := range order {
+		if want := first + uint16(i%n); s != want {
+			t.Fatalf("place %d: packet %d, want %d (%v)", i, s, want, order)
+		}
+	}
+}

@@ -7,7 +7,7 @@
 // room to spare ("Network firewalls").
 //
 // The splitting itself is pion/rtp's (H.264: RFC 6184 single NAL, STAP-A and
-// FU-A, packetization-mode 1; VP8: RFC 7741 with a 15-bit picture id). This
+// FU-A, packetization-mode 1), VP8's is in vp8.go (RFC 7741). This
 // package owns the sequence numbers, the timestamp, the marker bit and the
 // size rule, because the pacer and the retransmit cache work on whole
 // packets.
@@ -39,6 +39,7 @@ type Packetizer struct {
 	seq   uint16
 	t0    time.Time
 	ts0   uint32
+	anch  *anchors // VP8 that can be repaired (anchors.go); nil: a picture id only
 }
 
 func New(codec media.Codec, firstSeq uint16, firstTS uint32) (*Packetizer, error) {
@@ -47,7 +48,7 @@ func New(codec media.Codec, firstSeq uint16, firstTS uint32) (*Packetizer, error
 	case media.H264:
 		p.pay = &codecs.H264Payloader{}
 	case media.VP8:
-		p.pay = &codecs.VP8Payloader{EnablePictureID: true}
+		p.pay = &vp8Payloader{}
 	default:
 		return nil, fmt.Errorf("packetize: codec %q", codec)
 	}
@@ -69,7 +70,12 @@ func (p *Packetizer) Packets(f *media.EncodedFrame) []*rtp.Packet {
 		return nil
 	}
 	ts := p.Timestamp(f.Captured)
-	parts := p.pay.Payload(MTU-reserve, f.Data)
+	var parts [][]byte
+	if p.anch != nil {
+		parts = p.anch.payload(MTU-reserve, f)
+	} else {
+		parts = p.pay.Payload(MTU-reserve, f.Data)
+	}
 	out := make([]*rtp.Packet, 0, len(parts))
 	for i, b := range parts {
 		out = append(out, &rtp.Packet{

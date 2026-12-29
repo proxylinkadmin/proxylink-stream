@@ -1,9 +1,10 @@
 // Copyright (C) 2026 Filippos Iliadis (ProxyLink)
 // Portions Copyright 2011 The Go Authors. All rights reserved.
-// SPDX-License-Identifier: GPL-3.0-only AND BSD-3-Clause
+// Portions Copyright (c) 2010, 2011, Google Inc. All rights reserved.
+// Portions Copyright (c) 2011 IETF Trust and the persons identified as authors of the code. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-only AND BSD-3-Clause AND BSD-2-Clause
 //
-// The portions taken from golang.org/x/image/vp8 are under the BSD-3-Clause
-// license of that module; its full text is in THIRD_PARTY_NOTICES (see NOTICE).
+// Which portions, and from where: NOTICE. The license texts are in THIRD_PARTY_NOTICES.
 
 package vp8enc
 
@@ -448,3 +449,12 @@ var mvUpdateProb = [2][19]uint8{
 // (above 2, left 2, above-left 1) whose vector is zero. All vectors of this
 // encoder are zero, so the other three columns are never needed.
 var zeroMVProb = [6]uint8{7, 14, 135, 60, 159, 234}
+
+// modeContexts, mvProbRow, mvProbCol: how a vector and "as the neighbour" are written (RFC 6386, 18.3 and
+// 17.2; the defaults, never updated). The first of each modeContexts row is zeroMVProb.
+var modeContexts = [6][4]uint8{{7, 1, 1, 143}, {14, 18, 14, 107}, {135, 64, 57, 68}, {60, 56, 128, 65}, {159, 134, 128, 34}, {234, 188, 128, 28}}
+
+var (
+	mvProbRow = [19]uint8{162, 128, 225, 146, 172, 147, 214, 39, 156, 128, 129, 132, 75, 145, 178, 206, 239, 254, 254}
+	mvProbCol = [19]uint8{164, 128, 204, 170, 119, 235, 140, 230, 228, 128, 130, 130, 74, 148, 180, 203, 236, 254, 254}
+)

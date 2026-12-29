@@ -136,17 +136,24 @@ func CheckIngest(ingestKey []byte, session [16]byte, ch byte, msg []byte) (Check
 // key is the ONLY thing that makes a message the browser's: whatever ingest
 // or the edge did, a message without it is refused.
 func CheckPC(inputKey []byte, session [16]byte, fwd []byte) (Checked, error) {
+	c, err := Split(fwd)
+	if err != nil {
+		return Checked{}, err
+	}
+	if !hmac.Equal(c.TagPC, mac(inputKey, session, c.Ch, c.Seq, c.Body, TagPC)) {
+		return Checked{}, ErrMAC
+	}
+	return c, nil
+}
+
+// Split: the parts of a forwarded message, NOT checked. Good for its place in a queue and for refusing it,
+// never for applying it.
+func Split(fwd []byte) (Checked, error) {
 	if len(fwd) < 1+8+1+TagPC || len(fwd) > MaxMessage {
 		return Checked{}, ErrShape
 	}
-	ch := fwd[0]
-	if ch != ChanIn && ch != ChanMove {
+	if fwd[0] != ChanIn && fwd[0] != ChanMove {
 		return Checked{}, ErrShape
 	}
-	seq := binary.BigEndian.Uint64(fwd[1:9])
-	body := fwd[9 : len(fwd)-TagPC]
-	if !hmac.Equal(fwd[len(fwd)-TagPC:], mac(inputKey, session, ch, seq, body, TagPC)) {
-		return Checked{}, ErrMAC
-	}
-	return Checked{Ch: ch, Seq: seq, Body: body, TagPC: fwd[len(fwd)-TagPC:]}, nil
+	return Checked{Ch: fwd[0], Seq: binary.BigEndian.Uint64(fwd[1:9]), Body: fwd[9 : len(fwd)-TagPC], TagPC: fwd[len(fwd)-TagPC:]}, nil
 }

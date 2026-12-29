@@ -67,7 +67,7 @@ func newLoopRig(t *testing.T) *loopRig {
 	r.x = &sess{a: &Agent{cfg: Config{NewInjector: func() (input.Injector, error) { return r.inj, nil }}},
 		ctx: ctx, cancel: cancel, start: pcctl.Start{Session: sid}, key: key,
 		gs:      &grantState{rights: grant.View | grant.Input, expiry: time.Now().Add(time.Hour), skew: time.Minute},
-		inputCh: make(chan []byte, 256), releaseCh: make(chan struct{}, 1)}
+		inputCh: make(chan queued, 256), releaseCh: make(chan struct{}, 1)}
 	r.x.wr = func(typ byte, p []byte) error {
 		if typ == pcctl.TypeAck {
 			r.mu.Lock()
@@ -113,7 +113,7 @@ func TestNothingQueuedIsAppliedAfterStop(t *testing.T) {
 	for run := 0; run < 20; run++ {
 		r := newLoopRig(t)
 		for i := 0; i < 30; i++ {
-			r.x.inputCh <- r.keyDown(i)
+			r.x.inputCh <- inNow(r.keyDown(i))
 		}
 		r.x.cancel(fmt.Errorf("stopped by the server"))
 		go r.x.inputLoop(320, 180, r.done)
@@ -140,7 +140,7 @@ func TestNothingIsAppliedAfterTheServersRelease(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	for i := 0; i < 5; i++ {
-		r.x.inputCh <- r.keyDown(i)
+		r.x.inputCh <- inNow(r.keyDown(i))
 	}
 	time.Sleep(150 * time.Millisecond) // the flush ticker is 20 ms
 	r.x.cancel(nil)

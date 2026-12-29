@@ -11,6 +11,9 @@
 //	PLSS2\nsupport=..\nkey=..\nsession=..\nrights=screen,input\nvalid=..\nnonce=..\nwho=..\nteam=..\n
 //	kind=start|renew\nbox=..\nsbox=..\nsealed=..\n
 //
+// The rights line is screen,input and then files, clipboard, both in that order, or neither: what was agreed
+// for the session.
+//
 // On the wire: the text, then the 64-byte Ed25519 signature. There is no PLSS1.
 //
 // What the PC checks (Verify), each against what IT knows, never against the grant itself:
@@ -19,7 +22,8 @@
 //	support    the support session's id from config.json
 //	key        sha256 of THIS service's own in-memory public key
 //	session    the session of the Start it answers, a lowercase dashed uuid v4
-//	rights     exactly "screen,input": no file, no clipboard, whatever a grant says
+//	rights     exactly one of the four lines below. Whether this session may have files or the clipboard
+//	           at all is the caller's to know
 //	valid      1 to 360 seconds from the moment the PC issued its nonce, by the PC's own clock
 //	nonce      the 32 bytes this PC sent for this start or renew, used once (the caller forgets it)
 //	who, team  letters of any script, marks, numbers, space and . & -; who is never empty
@@ -45,8 +49,11 @@ import (
 const (
 	// Label is the first line.
 	Label = "PLSS2"
-	// Rights is the one value the rights line may have.
-	Rights = "screen,input"
+	// The four values the rights line may have. The clipboard is one word for both directions.
+	Rights               = "screen,input"
+	RightsFiles          = "screen,input,files"
+	RightsClipboard      = "screen,input,clipboard"
+	RightsFilesClipboard = "screen,input,files,clipboard"
 	// MaxMessage: bytes of text.
 	MaxMessage = 1024
 	// MaxValid: seconds.
@@ -56,8 +63,17 @@ const (
 // Order: the lines after the label.
 var Order = []string{"support", "key", "session", "rights", "valid", "nonce", "who", "team", "kind", "box", "sbox", "sealed"}
 
-// Granted: what Rights means to the streamer.
-const Granted = grant.View | grant.Input
+// What the four lines mean to the streamer. Clipboard: both directions.
+const (
+	Clipboard             = grant.ClipToPC | grant.ClipFromPC
+	Granted               = grant.View | grant.Input
+	GrantedFiles          = Granted | grant.Files
+	GrantedClipboard      = Granted | Clipboard
+	GrantedFilesClipboard = GrantedFiles | Clipboard
+)
+
+var rights = map[string]grant.Rights{Rights: Granted, RightsFiles: GrantedFiles,
+	RightsClipboard: GrantedClipboard, RightsFilesClipboard: GrantedFilesClipboard}
 
 var (
 	idRE    = regexp.MustCompile(`\A[1-9][0-9]{0,17}\z`)
@@ -81,6 +97,7 @@ type Grant struct {
 	Support   int64
 	KeySHA    string
 	Session   [16]byte
+	Rights    grant.Rights // one of the four Granted above
 	Valid     time.Duration
 	Nonce     [32]byte
 	Who, Team string
@@ -138,7 +155,7 @@ func Parse(msg []byte) (Grant, error) {
 		}
 		f[k] = v
 	}
-	if !idRE.MatchString(f["support"]) || !hex64RE.MatchString(f["key"]) || f["rights"] != Rights ||
+	if !idRE.MatchString(f["support"]) || !hex64RE.MatchString(f["key"]) || rights[f["rights"]] == 0 ||
 		!validRE.MatchString(f["valid"]) || !hex64RE.MatchString(f["nonce"]) || !hex64RE.MatchString(f["box"]) ||
 		!plsg.ValidNoticeWord(f["who"], false) || !plsg.ValidNoticeWord(f["team"], true) {
 		return g, ErrShape
@@ -168,7 +185,7 @@ func Parse(msg []byte) (Grant, error) {
 		return g, ErrShape
 	}
 	g.Valid = time.Duration(v) * time.Second
-	g.KeySHA, g.Who, g.Team = f["key"], f["who"], f["team"]
+	g.KeySHA, g.Who, g.Team, g.Rights = f["key"], f["who"], f["team"], rights[f["rights"]]
 	for to, from := range map[*[32]byte]string{&g.Nonce: f["nonce"], &g.Box: f["box"], &g.SBox: f["sbox"]} {
 		b, _ := hex.DecodeString(from)
 		copy(to[:], b)
@@ -209,7 +226,7 @@ func OpenKey(g Grant, box *ecdh.PrivateKey) ([]byte, error) {
 	if g.Kind != grant.Start || box == nil {
 		return nil, ErrKey
 	}
-	k, err := grant.OpenKey(grant.Grant{Session: g.Session, Kind: grant.Start, Rights: Granted, ServerBox: g.SBox, Sealed: g.Sealed}, box)
+	k, err := grant.OpenKey(grant.Grant{Session: g.Session, Kind: grant.Start, Rights: g.Rights, ServerBox: g.SBox, Sealed: g.Sealed}, box)
 	if err != nil {
 		return nil, ErrKey
 	}

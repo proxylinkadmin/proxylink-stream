@@ -23,6 +23,12 @@ func sessionLock() string {
 	if windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &sid) != nil {
 		return DeskSessionUnknown
 	}
+	return SessionLock(sid)
+}
+
+// SessionLock: the lock word of the Windows session sid, "" when Windows says that it is unlocked. The service
+// of a support session asks it for the session it is pinned to.
+func SessionLock(sid uint32) string {
 	var buf *byte
 	var n uint32
 	r, _, _ := procWTSQuerySessionInformationW.Call(0 /* WTS_CURRENT_SERVER_HANDLE */, uintptr(sid), wtsSessionInfoEx,

@@ -23,7 +23,8 @@ type RTXCache struct {
 	// Whoever still asks for it has a frame that is too late to show; a key
 	// frame request is the way out of that, not more load on the same line.
 	MaxAge time.Duration
-	// MaxTimes: how often one packet is sent again at most.
+	// MaxTimes: how often one packet is sent again at most. 8, for a request also counts while the packet still waits
+	// in the pacer, where it is queued only once. Whoever asks has its own limit (pcleg.NackGen.MaxAsks).
 	MaxTimes int
 }
 
@@ -36,7 +37,7 @@ type rtxEntry struct {
 }
 
 func NewRTXCache(size int) *RTXCache {
-	return &RTXCache{ring: make([]rtxEntry, size), MinGap: 30 * time.Millisecond, MaxAge: time.Second, MaxTimes: 4}
+	return &RTXCache{ring: make([]rtxEntry, size), MinGap: 30 * time.Millisecond, MaxAge: time.Second, MaxTimes: 8}
 }
 
 func (c *RTXCache) Put(p *rtp.Packet) {

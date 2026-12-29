@@ -63,6 +63,13 @@ type DXGI_OUTDUPL_FRAME_INFO struct {
 	PointerShapeBufferSize    uint32
 }
 
+type DXGI_OUTDUPL_MOVE_RECT struct {
+	SourcePoint     POINT
+	DestinationRect RECT
+}
+
+type D3D11_BOX struct{ Left, Top, Front, Right, Bottom, Back uint32 }
+
 type DXGI_MAPPED_RECT struct {
 	Pitch int32
 	PBits *byte
@@ -232,6 +239,8 @@ var Layouts = func() []Layout {
 		g  GUID
 		fi DXGI_OUTDUPL_FRAME_INFO
 		dd DXGI_OUTDUPL_DESC
+		mv DXGI_OUTDUPL_MOVE_RECT
+		bx D3D11_BOX
 		mr DXGI_MAPPED_RECT
 		od DXGI_OUTPUT_DESC
 		ad DXGI_ADAPTER_DESC
@@ -274,6 +283,9 @@ var Layouts = func() []Layout {
 			{"ModeDesc.Width", unsafe.Offsetof(dd.ModeDesc) + unsafe.Offsetof(dd.ModeDesc.Width)}, {"ModeDesc.Height", unsafe.Offsetof(dd.ModeDesc) + unsafe.Offsetof(dd.ModeDesc.Height)},
 			{"ModeDesc.Format", unsafe.Offsetof(dd.ModeDesc) + unsafe.Offsetof(dd.ModeDesc.Format)},
 			{"Rotation", unsafe.Offsetof(dd.Rotation)}, {"DesktopImageInSystemMemory", unsafe.Offsetof(dd.DesktopImageInSystemMemory)}}},
+		{"DXGI_OUTDUPL_MOVE_RECT", unsafe.Sizeof(mv), []Field{{"SourcePoint", unsafe.Offsetof(mv.SourcePoint)}, {"DestinationRect", unsafe.Offsetof(mv.DestinationRect)}}},
+		{"D3D11_BOX", unsafe.Sizeof(bx), []Field{{"left", unsafe.Offsetof(bx.Left)}, {"top", unsafe.Offsetof(bx.Top)}, {"front", unsafe.Offsetof(bx.Front)},
+			{"right", unsafe.Offsetof(bx.Right)}, {"bottom", unsafe.Offsetof(bx.Bottom)}, {"back", unsafe.Offsetof(bx.Back)}}},
 		{"DXGI_MAPPED_RECT", unsafe.Sizeof(mr), []Field{{"Pitch", unsafe.Offsetof(mr.Pitch)}, {"pBits", unsafe.Offsetof(mr.PBits)}}},
 		{"DXGI_OUTPUT_DESC", unsafe.Sizeof(od), []Field{
 			{"DeviceName", unsafe.Offsetof(od.DeviceName)}, {"DesktopCoordinates", unsafe.Offsetof(od.DesktopCoordinates)},

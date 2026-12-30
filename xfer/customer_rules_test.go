@@ -155,8 +155,11 @@ func TestAnEmptyFolderListsAsEmpty(t *testing.T) {
 }
 
 // Documents redirected to the profile's root: known:documents\AppData\... is
-// inside a known folder by its path, and still never an upload place.
+// inside a known folder by its path, and still never an upload place of the strict table.
 func TestAppDataIsNeverAnUploadPlace(t *testing.T) {
+	if !supportRules {
+		t.Skip("a managed PC takes it (tables_test.go)")
+	}
 	rg := newRig(t)
 	home := `C:\Users\anna`
 	rg.fs.KnownF[KnownDocuments] = home
@@ -188,6 +191,9 @@ func TestAppDataIsNeverAnUploadPlace(t *testing.T) {
 // AppData reached through a link below a known folder (the resolved path) is
 // refused too, without any redirection.
 func TestAppDataThroughAJunctionIsRefused(t *testing.T) {
+	if !supportRules {
+		t.Skip("a managed PC takes it (tables_test.go)")
+	}
 	rg := newRig(t)
 	rg.fs.KnownF[knownLocalData] = `C:\Users\anna\AppData\Local`
 	rg.fs.Mkdir(`C:\Users\anna\AppData\Local\Programs`)

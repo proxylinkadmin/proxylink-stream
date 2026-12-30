@@ -16,7 +16,8 @@ import (
 // other half; no program holds both, and nothing sent to it can change which it has).
 // The service and the helper, or the process of an action, each look for themselves:
 //
-//   - no resume, no clean list and no delete for good: the word is fields. An upload
+//   - no resume, no clean list, no delete for good and none of a full folder: the word is
+//     fields. An upload
 //     that did not end is deleted, by the ends of ends_support.go;
 //   - a download takes no file that Explorer reads when it shows a folder: explorer_file;
 //   - nothing in the profile of another person, wherever a path was typed: denied. It is
@@ -30,16 +31,19 @@ const supportRules = true
 
 // refusedHere: what this program never does, whoever signed it.
 func refusedHere(t Transfer) Result {
+	if _, _, clip := ClipFolder(t.Folder); clip {
+		return Fields // files on the clipboard are for managed PCs: nothing here would clean up after them
+	}
 	switch {
 	case t.Dir == Down:
 		return downloadName(t.Name)
-	case t.Dir == Up && (t.Offset != 0 || t.ResumeOf != 0), t.Dir == Delete && t.Flags&FlagPermanent != 0:
+	case t.Dir == Up && (t.Offset != 0 || t.ResumeOf != 0), t.Dir == Delete && t.Flags != 0:
 		return Fields
 	}
 	return OK
 }
 
-// downloadName: the Explorer half of an upload's rule, without its switch: the file goes
+// downloadName: the Explorer half of an upload's rule: the file goes
 // to the technician's PC, where nobody of ours has decided anything.
 func downloadName(n string) Result {
 	if explorerFile(strings.ToUpper(n)) {
@@ -47,6 +51,110 @@ func downloadName(n string) Result {
 	}
 	return OK
 }
+
+// ---- the names and places of an upload: the strict table ------------------------
+//
+// Remote Support: only Downloads, Desktop and Documents. A
+// managed PC had the same table up to 0.1.3; its own is in rules_managed.go since. The two
+// are held by a fixture each (testdata/names.json is this one's), and this one's rows are
+// byte for byte those of 0.1.3.
+
+// takesUnmarked: no disk takes a file without the internet mark.
+func takesUnmarked(Dir) bool { return false }
+
+// spareRoom: the same on every disk.
+func spareRoom(_ Dir, total uint64) uint64 { return spare(total) }
+
+// elsewhereWord: an absolute path is no place for a change.
+const elsewhereWord = RefUploadPlace
+
+// explorerExts: Explorer reads these when the folder is shown, and an icon or target of
+// \\host\x makes the PC authenticate to that host; the Desktop is always shown.
+// They include the four theme and web-shortcut names.
+var explorerExts = []string{".URL", ".LNK", ".SCF", ".LIBRARY-MS", ".SEARCHCONNECTOR-MS",
+	".THEME", ".THEMEPACK", ".DESKTOPTHEMEPACK", ".WEBSITE"}
+
+// loadedExts: "a file another program loads by
+// name without the user choosing it". An installer the user starts in
+// Downloads loads a DLL beside it; an .exe reads its .config, .manifest and
+// .local; a DirectShow filter (.ax), a codec (.acm), an input method (.ime),
+// a telephony provider (.tsp) and a resource library (.rll) are LoadLibrary
+// targets too.
+var loadedExts = []string{".DLL", ".OCX", ".CPL", ".DRV", ".SYS", ".MUI", ".AX", ".ACM", ".IME", ".TSP", ".RLL", ".LOCAL", ".MANIFEST", ".CONFIG"}
+
+// short3: the refused THREE-letter extensions. Windows gives "x.dllx" the
+// 8.3 alias X~1.DLL, which a "*.dll" enumeration finds, so an extension that
+// BEGINS with one of these is refused like the extension itself.
+var short3Explorer = []string{"URL", "LNK", "SCF"}
+var short3Loaded = []string{"DLL", "OCX", "CPL", "DRV", "SYS", "MUI", "ACM", "IME", "TSP", "RLL"}
+
+// refusedKind: the Explorer-file rule and the loaded-by-name class. Case per character,
+// as isPartName.
+func refusedKind(n string) string {
+	u := strings.ToUpper(n)
+	if explorerFile(u) {
+		return RefExplorerFile
+	}
+	ext := extOf(u)
+	for _, e := range loadedExts {
+		if strings.HasSuffix(u, e) {
+			return RefLoadedFile
+		}
+	}
+	for _, e := range short3Loaded {
+		if strings.HasPrefix(ext, e) {
+			return RefLoadedFile
+		}
+	}
+	return ""
+}
+
+// extOf: after the LAST dot, without it; "" when there is none.
+func extOf(u string) string {
+	if i := strings.LastIndexByte(u, '.'); i >= 0 {
+		return u[i+1:]
+	}
+	return ""
+}
+
+// explorerFile: u (upper-cased) names a file Explorer reads when it shows the folder.
+func explorerFile(u string) bool {
+	if u == "DESKTOP.INI" {
+		return true
+	}
+	for _, e := range explorerExts {
+		if strings.HasSuffix(u, e) {
+			return true
+		}
+	}
+	for _, e := range short3Explorer {
+		if strings.HasPrefix(extOf(u), e) {
+			return true
+		}
+	}
+	return false
+}
+
+// elsewhere: a resolved folder outside the three known ones, or in the profile's AppData
+// through whatever known folder it is reached (Documents redirected to the profile's root
+// makes known:documents\AppData a path inside a known folder; its
+// Local\Microsoft\WindowsApps is on the PATH and programs load from Local\Programs).
+// Compared on the resolved AppData folders and on <profile>\AppData.
+func (h *helperState) elsewhere(fp string, inside bool) Result {
+	if !inside {
+		return UploadPlace
+	}
+	for _, root := range h.appData() {
+		if under(fp, root) {
+			return UploadPlace
+		}
+	}
+	return OK
+}
+
+// holdsRunPlace: nothing more: a change stays in this person's three folders, outside AppData
+// (elsewhere), and away from other people's profiles (holdsForeign).
+func (h *helperState) holdsRunPlace(string) Result { return OK }
 
 // Profiles: whose folders are where, each as Windows' list names it and as it resolves.
 type Profiles struct {

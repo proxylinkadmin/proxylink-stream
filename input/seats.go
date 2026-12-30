@@ -39,6 +39,8 @@ const (
 	// PasteWork (18): the most the clipboard is kept for a paste whose text is
 	// still on its way onto it (PasteDone never came).
 	PasteWork = 10 * time.Second
+	// PasteFilesWork: the same for files, a picture or a long text, which the PC may still have to unpack.
+	PasteFilesWork = 30 * time.Second
 )
 
 // Waits is not an answer and never leaves the PC: the message is kept behind
@@ -53,6 +55,7 @@ type person struct {
 	refused   map[Key]Result  // keys that are down at their end and not on this PC, with the answer their key-up gets
 	unpressed map[byte]Result // the same for mouse buttons
 	foreign   uint64          // how often somebody else touched the clipboard
+	acts      uint64          // how often somebody else worked, came or went (OthersActs)
 	deskMoved bool            // another person's message found the desktop changed
 }
 
@@ -84,6 +87,7 @@ type waiting struct {
 func (a *Applier) Join(session [16]byte, key []byte, rights byte, expiry func() time.Time, now time.Time) *Applier {
 	a.look(now)
 	n := a.Desk.seat(session, key, rights, expiry)
+	n.acted()
 	if n.holds() && n.inj != nil && (n.desk != "Default" || n.Settling(now)) {
 		n.needClick, n.holdMoved = true, true
 	}
@@ -105,6 +109,7 @@ func (a *Applier) Leave() {
 	if !a.stopped {
 		a.Stop()
 	}
+	a.acted()
 	d := a.Desk
 	for i, s := range d.seats {
 		if s == a {
@@ -142,11 +147,22 @@ func (a *Applier) guest() bool { return a.rights&RightGuest != 0 }
 // several: the rules between people run.
 func (a *Applier) several() bool { return len(a.seats) > 1 }
 
-// guestMay (17): the kinds a guest has, whatever the other words of the grant say.
+// guestMay (17): the kinds a guest may have at all; which of them this one has, the other words of the grant
+// say (right). ⛔ Not KindLock: a guest types on the lock screen, and never puts it up.
 func guestMay(kind byte) bool {
 	switch kind {
-	case KindKey, KindText, KindMove, KindButton, KindWheel, KindRelease:
+	case KindKey, KindText, KindMove, KindButton, KindWheel, KindRelease, KindSAS, KindClipPut, KindClipGet, KindOutput:
 		return true
+	}
+	return false
+}
+
+// memberIn: somebody who came in without a share link is on the picture, also one who only watches.
+func (a *Applier) memberIn() bool {
+	for _, s := range a.seats {
+		if !s.guest() {
+			return true
+		}
 	}
 	return false
 }
@@ -349,6 +365,34 @@ func (a *Applier) arrived(ev Event, now time.Time) {
 	if works(ev) && !a.guest() {
 		a.memberAt = now
 	}
+	if works(ev) {
+		a.acted()
+	}
+}
+
+// acted: this person did something, came or left. Everybody else's OthersActs moves.
+func (a *Applier) acted() {
+	for _, s := range a.seats {
+		if s != a {
+			s.acts++
+		}
+	}
+}
+
+// OthersActs counts what everybody else on the picture did, the mouse's moves too, and who came and left. The
+// same number at a guest's copy key and when the clipboard was read: nobody else can have copied in between (the
+// person at the PC itself apart, whose keys we do not see).
+func (a *Applier) OthersActs() uint64 { return a.acts }
+
+// Alone: nobody else is on the picture.
+func (a *Applier) Alone() bool { return !a.several() }
+
+// Guest: this person came in with a share link.
+func (a *Applier) Guest() bool { return a.guest() }
+
+// HoldsCtrl: a Ctrl of this person's own is down on the PC, and no Alt (AltGr is both).
+func (a *Applier) HoldsCtrl() bool {
+	return a.holding(func(k Key) bool { return k.Scan == scanCtrl }) && !a.holding(func(k Key) bool { return k.Scan == scanAlt })
 }
 
 // membersWork (8, 9): some member did something within MemberStill.
@@ -413,8 +457,13 @@ func (a *Applier) others(ev Event, now time.Time) (res Result, stop bool) {
 	if !a.several() {
 		return 0, false
 	}
-	if a.guest() && a.membersWork(now) && (ev.Kind == KindMove || ev.Kind == KindButton || ev.Kind == KindWheel) {
-		return a.busy(ev), true // 8
+	if a.guest() && a.membersWork(now) {
+		switch ev.Kind {
+		case KindMove, KindButton, KindWheel:
+			return a.busy(ev), true // 8
+		case KindSAS, KindClipPut: // it takes the screen, or what the member just copied, from under their hands
+			return Busy, true
+		}
 	}
 	blocked, dragged := false, false
 	if works(ev) {
@@ -437,7 +486,7 @@ func (a *Applier) others(ev Event, now time.Time) (res Result, stop bool) {
 		if !a.sasAt.IsZero() && now.Sub(a.sasAt) < SASGap {
 			return Busy, true // 16
 		}
-	case KindClipPut:
+	case KindClipPut, KindClipFiles:
 		if a.paste != nil && a.paste != a && now.Before(a.pasteEnd) {
 			return Busy, true // 18
 		}
@@ -590,6 +639,9 @@ func (a *Applier) TakeWaiting(now time.Time) (seq uint64, res Result, ev Event) 
 	q := a.queue[0]
 	a.queue = a.queue[1:]
 	a.partial, a.onSecure, a.onDesk = [2]int{}, false, false
+	if works(q.ev) && !q.gone {
+		a.acted() // it goes in only now
+	}
 	switch {
 	case a.stopped:
 		res = Stopped
@@ -629,8 +681,11 @@ func (a *Applier) asked(kind byte, now time.Time) {
 	switch kind {
 	case KindSAS:
 		a.sasAt = now
-	case KindClipPut:
+	case KindClipPut, KindClipFiles:
 		a.paste, a.pasteEnd = a, now.Add(PasteWork)
+		if kind == KindClipFiles {
+			a.pasteEnd = now.Add(PasteFilesWork)
+		}
 		a.touched()
 	}
 }

@@ -40,6 +40,9 @@ const (
 	// ClipTooLong: the text on the PC's clipboard is longer than MaxClipUnits, so nothing was copied. Only
 	// the support program says it; a managed PC says ClipFailed.
 	ClipTooLong Result = 24
+	// ClipGone: the PC does not have that paste (any more): it was put on the clipboard and something else was
+	// copied since, its files were moved, its helper ended. The page sends it again (KindClipFiles).
+	ClipGone Result = 25
 )
 
 var resultWords = map[Result]string{
@@ -49,6 +52,7 @@ var resultWords = map[Result]string{
 	SASPolicy: "sas_refused_by_policy", SASFailed: "sas_failed", ClipFailed: "clipboard_failed", NoUser: "nobody_signed_in",
 	NotInThisBuild: "not_in_this_build", Busy: "busy", NotDPIAware: "not_dpi_aware", RightsChanged: "rights_changed",
 	NoOutput: "no_such_screen", ScreenMoved: "screens_changing", ClipTooLong: "clipboard_too_long",
+	ClipGone: "clipboard_gone",
 }
 
 func (r Result) String() string {

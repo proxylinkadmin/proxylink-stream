@@ -345,9 +345,11 @@ type noService struct{}
 func (noService) SessionStart([32]byte, [32]byte, string, []byte) string { return "shown" }
 func (noService) SessionEnd(bool)                                        {}
 func (noService) Renew([32]byte, [32]byte, []byte) input.Result          { return input.Applied }
+func (noService) Lock() input.Result                                     { return input.NotInThisBuild }
 func (noService) SAS() input.Result                                      { return input.NotInThisBuild }
 func (noService) SASPolicy() string                                      { return "unknown" }
 func (noService) ClipPut([]uint16) input.Result                          { return input.NotInThisBuild }
+func (noService) ClipFiles(byte, uint32, uint32) input.Result            { return input.NotInThisBuild }
 func (noService) ClipGet() ([]uint16, input.Result)                      { return nil, input.NotInThisBuild }
 
 // On a product PC the nonce sent to ingest is the SERVICE's, for a start and

@@ -63,9 +63,11 @@ const (
 	TRenew     = 'R'
 	TEnd       = 'n'
 	TSAS       = 'S'
+	TLock      = 'k' // lock the PC: from the worker, and on to the user's helper
 	TPolicy    = 'Q'
 	TClipPut   = 'P'
 	TClipGet   = 'G'
+	TClipFiles = 'C' // what(1) paste(4) count(4): a paste the files gate has whole, on the clipboard (OnClipFiles)
 	THealth    = 'H' // device signals: the restart policy's quick ends in a row and the healthy mark (health.go)
 	TProved    = 'V' // a session sent frames and ended clean: the count of hung workers is forgotten (health.go)
 	TAnswer    = 'a'
@@ -73,6 +75,8 @@ const (
 	AnswerWait = 8 * time.Second // the worker's wait for the service
 	HelperWait = 5 * time.Second // the service's wait for the helper
 	SASEvery   = 5 * time.Second
+	// ClipFilesWait: the worker's wait for a TClipFiles. The files gate answers before (xfer.PasteWait).
+	ClipFilesWait = 25 * time.Second
 )
 
 var ErrFrame = errors.New("svcpipe: bad frame")
@@ -221,6 +225,9 @@ func (c *Client) ask(typ byte, p []byte) (input.Result, []byte) {
 	wait := c.Wait
 	if wait <= 0 {
 		wait = AnswerWait
+		if clipKind(typ, p) == TClipFiles {
+			wait = ClipFilesWait
+		}
 	}
 	t := time.NewTimer(wait)
 	defer t.Stop()
@@ -307,6 +314,9 @@ func renewBody(n [grant.NonceLen]byte, box [grant.BoxLen]byte, wire []byte) []by
 
 func (c *Client) SAS() input.Result { r, _ := c.ask(TSAS, nil); return r }
 
+// Lock: lock the PC, by the signed-in user's own process.
+func (c *Client) Lock() input.Result { r, _ := c.ask(TLock, nil); return r }
+
 func (c *Client) SASPolicy() string {
 	r, w := c.ask(TPolicy, nil)
 	if r != input.Applied {
@@ -316,6 +326,15 @@ func (c *Client) SASPolicy() string {
 }
 
 func (c *Client) ClipPut(u []uint16) input.Result { r, _ := c.ask(TClipPut, unitsBytes(u)); return r }
+
+func (c *Client) ClipFiles(what byte, paste, count uint32) input.Result {
+	r, _ := c.ask(TClipFiles, clipFilesBody(what, paste, count))
+	return r
+}
+
+func clipFilesBody(what byte, paste, count uint32) []byte {
+	return binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32([]byte{what}, paste), count)
+}
 
 func (c *Client) ClipGet() ([]uint16, input.Result) {
 	return asUnits(c.ask(TClipGet, nil))
@@ -389,20 +408,27 @@ type Server struct {
 	// part is deleted, whatever order the worker's files abort and this
 	// end arrive in.
 	OnSessionEnd func(revoke bool)
+	// OnClipFiles (a managed PC): the files gate puts a paste of this session on the clipboard, as the signed-in
+	// user. nil: this program has no paste of files.
+	OnClipFiles func(session [grant.SessionLen]byte, what byte, paste, count uint32) input.Result
+	// OnPersonEnd: this person's session is over. Not told when they only give Files to somebody else. It must
+	// not wait.
+	OnPersonEnd func(session [grant.SessionLen]byte)
 
-	mu      sync.Mutex
-	record            // the first person's
-	more    []*record // a managed PC: everybody who joined, by seat number (seats.go)
-	files   int       // the seat the files gate answers for; 0 = the first person's, nobody = none
-	folds   time.Time // when the open notice folds, as far as the service knows
-	stale   bool      // the notice still names somebody who left: it could not be drawn anew
-	unseen  bool      // nobody was signed in to see it: the next renewal shows it, open
-	lastSAS time.Time
-	nudged  time.Time // the last NudgeNotice
-	help    *helper
-	clip    sync.Mutex                           // one clipboard request at a time (Serve)
-	issued  map[[grant.NonceLen]byte]issuedNonce // product: nonces this service minted, not yet used
-	going   letGo                                // support mode only (support.go)
+	mu       sync.Mutex
+	record             // the first person's
+	more     []*record // a managed PC: everybody who joined, by seat number (seats.go)
+	files    int       // the seat the files gate answers for; 0 = the first person's, nobody = none
+	folds    time.Time // when the open notice folds, as far as the service knows
+	stale    bool      // the notice still names somebody who left: it could not be drawn anew
+	unseen   bool      // nobody was signed in to see it: the next renewal shows it, open
+	lastSAS  time.Time
+	lastLock time.Time
+	nudged   time.Time // the last NudgeNotice
+	help     *helper
+	clip     sync.Mutex                           // one clipboard request at a time (Serve)
+	issued   map[[grant.NonceLen]byte]issuedNonce // product: nonces this service minted, not yet used
+	going    letGo                                // support mode only (support.go)
 
 	Counts struct {
 		SASSent, SASRefusedPolicy, SASRefusedRate, SASRefusedRight, SASRefusedExpired, HelperStarts, HelperKilled, NoticeFailed uint64
@@ -514,6 +540,8 @@ func (s *Server) handle(who *record, typ byte, p []byte) (input.Result, []byte) 
 		return s.proved(p)
 	case TSAS:
 		return s.sas(who)
+	case TLock:
+		return s.lock(who, p), nil
 	case TClipPut:
 		u, ok := bytesUnits(p)
 		if !ok || len(u) == 0 {
@@ -527,6 +555,8 @@ func (s *Server) handle(who *record, typ byte, p []byte) (input.Result, []byte) 
 			s.nudge()
 		}
 		return res, nil
+	case TClipFiles:
+		return s.clipFiles(who, p), nil
 	case TClipGet:
 		if r := s.allowed(who, grant.ClipFromPC); r != input.Applied {
 			return r, nil
@@ -536,6 +566,35 @@ func (s *Server) handle(who *record, typ byte, p []byte) (input.Result, []byte) 
 		return s.nudgedOn(s.helperDo(who, TClipGet, nil, 2*input.MaxClipUnits))
 	}
 	return input.BadBody, nil
+}
+
+// mayPaste: what a paste of files needs: the clipboard's right and those of files, whoever has Files now; never a
+// guest's, whatever their grant says.
+func mayPaste(r grant.Rights) bool {
+	return r.Has(grant.ClipToPC) && r.FilesUsable() && !r.Has(grant.Guest)
+}
+
+func (s *Server) clipFiles(who *record, p []byte) input.Result {
+	if len(p) != 9 {
+		return input.BadBody
+	}
+	if s.OnClipFiles == nil || s.Support != nil {
+		return input.NotInThisBuild
+	}
+	if r := s.allowed(who, grant.ClipToPC); r != input.Applied {
+		return r
+	}
+	s.mu.Lock()
+	may, session := mayPaste(who.rights), who.session
+	s.mu.Unlock()
+	if !may {
+		return input.NoRight
+	}
+	res := s.OnClipFiles(session, p[0], binary.BigEndian.Uint32(p[1:]), binary.BigEndian.Uint32(p[5:]))
+	if res == input.Applied {
+		s.nudge()
+	}
+	return res
 }
 
 // notice: the SERVICE checks the grant's signature itself (the worker could
@@ -664,7 +723,7 @@ func (s *Server) allowed(who *record, r grant.Rights) input.Result {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !who.rights.Has(r) || who.guest() {
+	if !who.rights.Has(r) {
 		return input.NoRight
 	}
 	if !s.liveLocked(who, now) {
@@ -679,7 +738,7 @@ func (s *Server) allowed(who *record, r grant.Rights) input.Result {
 func (s *Server) sas(who *record) (input.Result, []byte) {
 	now := s.now()
 	s.mu.Lock()
-	if !who.rights.Has(grant.Input) || who.guest() {
+	if !who.rights.Has(grant.Input) {
 		s.Counts.SASRefusedRight++
 		s.mu.Unlock()
 		return input.NoRight, nil
@@ -711,6 +770,38 @@ func (s *Server) sas(who *record) (input.Result, []byte) {
 	return input.Applied, nil
 }
 
+// lock: only for a registered session whose grant names input and is no guest's, at most one in SASEvery for all together. The
+// user's own helper process asks Windows (a SYSTEM process of ours does nothing in the user's place). Applied: Windows took it;
+// the picture says when the lock screen stands.
+func (s *Server) lock(who *record, p []byte) input.Result {
+	if len(p) != 0 {
+		return input.BadBody
+	}
+	if s.Support != nil {
+		return input.NotInThisBuild // the support program says no `lock` in its hello
+	}
+	if r := s.allowed(who, grant.Input); r != input.Applied {
+		return r
+	}
+	now := s.now()
+	s.mu.Lock()
+	if who.guest() {
+		s.mu.Unlock()
+		return input.NoRight
+	}
+	if !s.lastLock.IsZero() && now.Sub(s.lastLock) < SASEvery {
+		s.mu.Unlock()
+		return input.RateCapped
+	}
+	s.lastLock = now
+	s.mu.Unlock()
+	res, _ := s.helperDo(who, TLock, nil, 0)
+	if res == input.ClipFailed {
+		return input.InjectFailed // its words are the clipboard's
+	}
+	return res
+}
+
 // nudgedOn: the notice opens again when the helper answered; its body is
 // passed on as it came, unread.
 func (s *Server) nudgedOn(res input.Result, body []byte) (input.Result, []byte) {
@@ -737,12 +828,28 @@ func (s *Server) nudge() {
 	s.P.NudgeNotice()
 }
 
+// FileLeaves: a file of this PC began to go to whoever has Files. For a guest the notice opens again, as it does
+// for everybody when the clipboard is read.
+func (s *Server) FileLeaves() {
+	s.mu.Lock()
+	r := s.filesSeat()
+	guest := r != nil && r.guest()
+	s.mu.Unlock()
+	if guest {
+		s.nudge()
+	}
+}
+
 // endSession: the picture ends, for everybody who is on it.
 func (s *Server) endSession(revoke bool) {
 	s.mu.Lock()
 	h := s.help
 	s.help = nil
 	had := len(s.liveSeats()) != 0
+	var over [][grant.SessionLen]byte
+	for _, r := range s.liveSeats() {
+		over = append(over, r.session)
+	}
 	s.rights, s.starts, s.expiry, s.nudged = 0, 0, time.Time{}, time.Time{}
 	for _, r := range s.more {
 		r.rights = 0
@@ -757,6 +864,15 @@ func (s *Server) endSession(revoke bool) {
 		if s.OnSessionEnd != nil {
 			s.OnSessionEnd(revoke)
 		}
+		for _, session := range over {
+			s.personEnd(session)
+		}
+	}
+}
+
+func (s *Server) personEnd(session [grant.SessionLen]byte) {
+	if s.OnPersonEnd != nil {
+		s.OnPersonEnd(session)
 	}
 }
 
@@ -938,6 +1054,11 @@ var ErrClipTooLong = errors.New("svcpipe: the clipboard's text is longer than th
 // ServeHelper is the helper process's loop (it runs as the user): one
 // request, one answer, until stdin ends. put and get do the work.
 func ServeHelper(r io.Reader, w io.Writer, put func([]uint16) error, get func() ([]uint16, error)) error {
+	return ServeUser(r, w, put, get, nil)
+}
+
+// ServeUser is ServeHelper for a managed PC, whose helper also locks it.
+func ServeUser(r io.Reader, w io.Writer, put func([]uint16) error, get func() ([]uint16, error), lock func() error) error {
 	for {
 		typ, p, err := ReadFrame(r, 4+2*input.MaxClipUnits)
 		if err != nil {
@@ -965,6 +1086,12 @@ func ServeHelper(r io.Reader, w io.Writer, put func([]uint16) error, get func() 
 				res = input.ClipFailed
 			} else {
 				body = unitsBytes(u)
+			}
+		case TLock:
+			if len(p) != 4 || lock == nil {
+				res = input.BadBody
+			} else if lock() != nil {
+				res = input.InjectFailed
 			}
 		default:
 			return ErrFrame

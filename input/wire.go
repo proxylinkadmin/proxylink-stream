@@ -38,16 +38,24 @@ const (
 	ChanIn   = 'i'
 	ChanMove = 'm'
 
-	KindKey     = 'k' // a physical key by scan code
-	KindText    = 't' // UTF-16 code units, typed as Unicode
-	KindMove    = 'm' // pointer to (x, y) in picture pixels
-	KindButton  = 'b' // a mouse button at (x, y)
-	KindWheel   = 'w' // wheel steps at (x, y)
-	KindRelease = 'r' // release every key and button
-	KindSAS     = 's' // Ctrl+Alt+Del (way (a): the PC's policy decides)
-	KindClipPut = 'p' // the technician's text to the PC's clipboard
-	KindClipGet = 'g' // ask for the PC's clipboard text; optionally only if it changed after a copy key
-	KindOutput  = 'o' // show another of the PC's screens (its id, 1..MaxOutputID)
+	KindKey       = 'k' // a physical key by scan code
+	KindText      = 't' // UTF-16 code units, typed as Unicode
+	KindMove      = 'm' // pointer to (x, y) in picture pixels
+	KindButton    = 'b' // a mouse button at (x, y)
+	KindWheel     = 'w' // wheel steps at (x, y)
+	KindRelease   = 'r' // release every key and button
+	KindSAS       = 's' // Ctrl+Alt+Del (way (a): the PC's policy decides)
+	KindClipPut   = 'p' // the technician's text to the PC's clipboard
+	KindClipGet   = 'g' // ask for the PC's clipboard text; optionally only if it changed after a copy key
+	KindClipFiles = 'f' // put a paste that was uploaded whole on the PC's clipboard: its files, its picture or its long text
+	KindOutput    = 'o' // show another of the PC's screens (its id, 1..MaxOutputID)
+	KindLock      = 'l' // lock the PC (LockWorkStation; Windows takes Win+L from no program). Never a guest's
+
+	// What a KindClipFiles is of (package xfer has the same numbers), and the highest number of a paste.
+	PasteFiles   = 1
+	PastePicture = 2
+	PasteText    = 3
+	MaxPaste     = 999_999_999
 
 	MaxTextUnits = 256
 	// MaxClipUnits: 12,000 UTF-16 code units (24,000 bytes) so a clipboard
@@ -84,6 +92,14 @@ type Event struct {
 	CopyKey uint64
 	// Output (KindOutput): the id of the screen to show, as the PC's own list names it.
 	Output byte
+	// KindClipFiles: what, which paste of this session, and how many the page saw arrive.
+	What         byte
+	Paste, Count uint32
+}
+
+// goodPaste: a picture and a text are one.
+func (e Event) goodPaste() bool {
+	return e.What >= PasteFiles && e.What <= PasteText && e.Paste >= 1 && e.Paste <= MaxPaste && e.Count >= 1 && (e.What == PasteFiles || e.Count == 1)
 }
 
 func (e Event) KeyDown() bool  { return e.Flags&FlagDown != 0 }
@@ -144,7 +160,12 @@ func Encode(e Event) []byte {
 			return nil
 		}
 		b = append(b, e.Output)
-	case KindRelease, KindSAS:
+	case KindClipFiles:
+		if !e.goodPaste() {
+			return nil
+		}
+		b = binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(append(b, e.What), e.Paste), e.Count)
+	case KindRelease, KindSAS, KindLock:
 	default:
 		return nil
 	}
@@ -226,7 +247,15 @@ func Decode(b []byte) (Event, error) {
 			return e, ErrBody
 		}
 		e.Output = p[0]
-	case KindRelease, KindSAS:
+	case KindClipFiles:
+		if len(p) != 9 {
+			return e, ErrBody
+		}
+		e.What, e.Paste, e.Count = p[0], binary.BigEndian.Uint32(p[1:]), binary.BigEndian.Uint32(p[5:])
+		if !e.goodPaste() {
+			return e, ErrBody
+		}
+	case KindRelease, KindSAS, KindLock:
 		if len(p) != 0 {
 			return e, ErrBody
 		}

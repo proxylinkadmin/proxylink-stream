@@ -148,8 +148,8 @@ func TestNoticeForSeveralPeople(t *testing.T) {
 		en, el, me, ml string
 	}{
 		{"one member", []Person{nikos},
-			"ProxyLink: technician Nikos P. (Acme) connected. They can see this screen, use the mouse and keyboard, put text on this PC's clipboard, read text from this PC's clipboard and copy files to and from this PC as the signed-in user.",
-			"ProxyLink: συνδέθηκε τεχνικός: Nikos P. (Acme). Μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο, να βάζει κείμενο στο πρόχειρο αυτού του υπολογιστή, να διαβάζει κείμενο από το πρόχειρο αυτού του υπολογιστή και να αντιγράφει αρχεία προς και από αυτόν τον υπολογιστή ως ο συνδεδεμένος χρήστης.",
+			"ProxyLink: technician Nikos P. (Acme) connected. They can see this screen, use the mouse and keyboard, put text, pictures and files on this PC's clipboard, read text from this PC's clipboard and copy files to and from this PC as the signed-in user.",
+			"ProxyLink: συνδέθηκε τεχνικός: Nikos P. (Acme). Μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο, να βάζει κείμενο, εικόνες και αρχεία στο πρόχειρο αυτού του υπολογιστή, να διαβάζει κείμενο από το πρόχειρο αυτού του υπολογιστή και να αντιγράφει αρχεία προς και από αυτόν τον υπολογιστή ως ο συνδεδεμένος χρήστης.",
 			"ProxyLink · NP", "ProxyLink · NP"},
 		{"one guest who watches", []Person{printer},
 			"ProxyLink: 1 person is connected (Acme). Guest: Printer support can see this screen.",
@@ -159,6 +159,14 @@ func TestNoticeForSeveralPeople(t *testing.T) {
 			"ProxyLink: 1 person is connected (Acme). Guest: Printer support can see this screen and use the mouse and keyboard.",
 			"ProxyLink: είναι συνδεδεμένο 1 άτομο (Acme). Επισκέπτης: Printer support. Μπορεί να βλέπει αυτή την οθόνη και να χειρίζεται το ποντίκι και το πληκτρολόγιο.",
 			"ProxyLink · Guest", "ProxyLink · Επισκέπτης"},
+		{"one guest who may also copy", []Person{{"Printer support", "Acme", m | grant.Guest}},
+			"ProxyLink: 1 person is connected (Acme). Guest: Printer support can see this screen, use the mouse and keyboard, and copy text and files to and from this PC.",
+			"ProxyLink: είναι συνδεδεμένο 1 άτομο (Acme). Επισκέπτης: Printer support. Μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο και να αντιγράφει κείμενο και αρχεία προς και από αυτόν τον υπολογιστή.",
+			"ProxyLink · Guest", "ProxyLink · Επισκέπτης"},
+		{"a guest who may copy keeps a sentence of their own", []Person{nikos, {"Printer support", "Acme", m | grant.Guest}},
+			"ProxyLink: 2 people are connected (Acme). Nikos P. can see this screen, use the mouse and keyboard, copy text and files to and from this PC, and put pictures on its clipboard. Guest: Printer support can see this screen, use the mouse and keyboard, and copy text and files to and from this PC.",
+			"ProxyLink: είναι συνδεδεμένα 2 άτομα (Acme). Nikos P.: μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο, να αντιγράφει κείμενο και αρχεία προς και από αυτόν τον υπολογιστή και να βάζει εικόνες στο πρόχειρό του. Επισκέπτης: Printer support: μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο και να αντιγράφει κείμενο και αρχεία προς και από αυτόν τον υπολογιστή.",
+			"ProxyLink · 2 people", "ProxyLink · 2 άτομα"},
 		{"a share link without a name", []Person{{UnnamedGuest, "Acme", g}},
 			"ProxyLink: 1 person is connected (Acme). A guest can see this screen.",
 			"ProxyLink: είναι συνδεδεμένο 1 άτομο (Acme). Ένας επισκέπτης μπορεί να βλέπει αυτή την οθόνη.",
@@ -168,12 +176,12 @@ func TestNoticeForSeveralPeople(t *testing.T) {
 			"ProxyLink: είναι συνδεδεμένο 1 άτομο (Acme). Επισκέπτης: Nikos P. Μπορεί να βλέπει αυτή την οθόνη.",
 			"ProxyLink · Guest", "ProxyLink · Επισκέπτης"},
 		{"two people, the guest came first", []Person{printer, nikos},
-			"ProxyLink: 2 people are connected (Acme). Nikos P. can see this screen, use the mouse and keyboard, and copy text and files to and from this PC. Guest: Printer support can see this screen.",
-			"ProxyLink: είναι συνδεδεμένα 2 άτομα (Acme). Nikos P.: μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο και να αντιγράφει κείμενο και αρχεία προς και από αυτόν τον υπολογιστή. Επισκέπτης: Printer support: μπορεί να βλέπει αυτή την οθόνη.",
+			"ProxyLink: 2 people are connected (Acme). Nikos P. can see this screen, use the mouse and keyboard, copy text and files to and from this PC, and put pictures on its clipboard. Guest: Printer support can see this screen.",
+			"ProxyLink: είναι συνδεδεμένα 2 άτομα (Acme). Nikos P.: μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο, να αντιγράφει κείμενο και αρχεία προς και από αυτόν τον υπολογιστή και να βάζει εικόνες στο πρόχειρό του. Επισκέπτης: Printer support: μπορεί να βλέπει αυτή την οθόνη.",
 			"ProxyLink · 2 people", "ProxyLink · 2 άτομα"},
 		{"five people", []Person{nikos, {"Maria K.", "Acme", m}, {"Camera service", "Acme", gi}, {"ProxyLink staff", "Acme", m}, printer},
-			"ProxyLink: 5 people are connected (Acme). Nikos P., Maria K. and ProxyLink staff can see this screen, use the mouse and keyboard, and copy text and files to and from this PC. Guest: Camera service can see this screen and use the mouse and keyboard. Guest: Printer support can see this screen.",
-			"ProxyLink: είναι συνδεδεμένα 5 άτομα (Acme). Nikos P., Maria K. και ProxyLink staff: μπορούν να βλέπουν αυτή την οθόνη, να χειρίζονται το ποντίκι και το πληκτρολόγιο και να αντιγράφουν κείμενο και αρχεία προς και από αυτόν τον υπολογιστή. Επισκέπτης: Camera service: μπορεί να βλέπει αυτή την οθόνη και να χειρίζεται το ποντίκι και το πληκτρολόγιο. Επισκέπτης: Printer support: μπορεί να βλέπει αυτή την οθόνη.",
+			"ProxyLink: 5 people are connected (Acme). Nikos P., Maria K. and ProxyLink staff can see this screen, use the mouse and keyboard, copy text and files to and from this PC, and put pictures on its clipboard. Guest: Camera service can see this screen and use the mouse and keyboard. Guest: Printer support can see this screen.",
+			"ProxyLink: είναι συνδεδεμένα 5 άτομα (Acme). Nikos P., Maria K. και ProxyLink staff: μπορούν να βλέπουν αυτή την οθόνη, να χειρίζονται το ποντίκι και το πληκτρολόγιο, να αντιγράφουν κείμενο και αρχεία προς και από αυτόν τον υπολογιστή και να βάζουν εικόνες στο πρόχειρό του. Επισκέπτης: Camera service: μπορεί να βλέπει αυτή την οθόνη και να χειρίζεται το ποντίκι και το πληκτρολόγιο. Επισκέπτης: Printer support: μπορεί να βλέπει αυτή την οθόνη.",
 			"ProxyLink · 5 people", "ProxyLink · 5 άτομα"},
 		{"two companies, one who only watches, one with only the clipboard", []Person{{"Maria K.", "Acme", grant.View}, {"ProxyLink staff", "", grant.View | grant.Input | grant.ClipToPC | grant.ClipFromPC}, {UnnamedGuest, "Acme", g}},
 			"ProxyLink: 3 people are connected. Maria K. (Acme) can see this screen. ProxyLink staff can see this screen, use the mouse and keyboard, and copy text to and from this PC. A guest (Acme) can see this screen.",
@@ -307,20 +315,97 @@ func TestSeatsRefusedStarts(t *testing.T) {
 	r.want("a new picture", len(r.s.liveSeats()), 1)
 }
 
-// A guest's limits at the service: whatever the words of the grant.
+// At the service: a guest has what their grant names, and nothing else.
 func TestSeatsAGuestAtTheService(t *testing.T) {
 	r := newCrowd(t)
-	a, g := r.soul(0, "Nikos P.", all4), r.soul(1, "Printer support", "screen,input,guest")
-	r.in(a, g)
+	a, g, w := r.soul(0, "Nikos P.", all4), r.soul(1, "Printer support", "screen,input,guest"), r.soul(2, "Eleni", "screen,guest")
+	r.in(a, g, w)
 	r.pl.policy = "services"
-	r.want("Ctrl+Alt+Del", first(g.do(TSAS, nil)), input.NoRight)
 	a.files(false)
-	r.want("Files", g.files(true), input.NoRight)
-	r.s.more[0].rights |= grant.Files | grant.ClipToPC | grant.ClipFromPC // as no grant can say
-	r.want("the clipboard, read", first(g.do(TClipGet, nil)), input.NoRight)
-	r.want("the clipboard, written", first(g.do(TClipPut, []byte{0, 97})), input.NoRight)
-	r.want("Files", g.files(true), input.NoRight)
-	r.want("the member's Ctrl+Alt+Del", first(a.do(TSAS, nil)), input.Applied)
+	for _, p := range []*soul{g, w} {
+		r.want("Files", p.files(true), input.NoRight)
+		r.want("the clipboard, read", first(p.do(TClipGet, nil)), input.NoRight)
+		r.want("the clipboard, written", first(p.do(TClipPut, []byte{0, 97})), input.NoRight)
+	}
+	r.want("Ctrl+Alt+Del of one who watches", first(w.do(TSAS, nil)), input.NoRight)
+	r.want("of one with control", first(g.do(TSAS, nil)), input.Applied)
+	r.want("a member's right after it", first(a.do(TSAS, nil)), input.RateCapped)
+}
+
+// Lock the PC, at the service itself: a member whose grant has input, once in 5 s for all, done by the user's helper.
+func TestSeatsWhoLocksThePC(t *testing.T) {
+	r := newCrowd(t)
+	locked, fails := 0, false
+	r.pl.helper = func(rd io.Reader, w io.Writer) {
+		_ = ServeUser(rd, w, nil, nil, func() error {
+			if fails {
+				return io.EOF
+			}
+			locked++
+			return nil
+		})
+	}
+	a, b, g, w := r.soul(0, "Nikos P.", "screen,input"), r.soul(1, "Maria K.", "screen,input"), r.soul(2, "Printer support", "screen,input,files,clipboard,guest"), r.soul(3, "Eleni", "screen")
+	r.want("nobody is in", first(a.do(TLock, nil)), input.NoRight)
+	r.in(a, b, g, w)
+	r.want("a guest", first(g.do(TLock, nil)), input.NoRight)
+	r.want("one who watches", first(w.do(TLock, nil)), input.NoRight)
+	r.want("with a body", first(a.do(TLock, []byte{1})), input.BadBody)
+	r.want("locked by them", locked, 0)
+	r.want("a member", first(b.do(TLock, nil)), input.Applied)
+	r.want("another right after", first(a.do(TLock, nil)), input.RateCapped)
+	r.want("locked", locked, 1)
+	r.clock = r.clock.Add(SASEvery)
+	fails = true
+	r.want("Windows refuses", first(a.do(TLock, nil)), input.InjectFailed)
+
+	r = newCrowd(t)
+	g = r.soul(0, "Printer support", "screen,input,guest")
+	r.in(g)
+	r.want("a guest who is alone", first(g.do(TLock, nil)), input.NoRight)
+	r.want("started for them", r.pl.starts, 0)
+
+	r = newCrowd(t)
+	r.pl.helper = goodHelper // the support program's: it has no lock
+	a = r.soul(0, "Nikos P.", "screen,input")
+	r.in(a)
+	r.want("a helper without it", first(a.do(TLock, nil)), input.InjectFailed)
+	r.s.Support = &Support{}
+	r.want("the support program", r.s.lock(&r.s.record, nil), input.NotInThisBuild)
+}
+
+// The one more list: both, beside a member and alone; one person at a time has Files.
+func TestSeatsAGuestWithFilesAtTheService(t *testing.T) {
+	r := newCrowd(t)
+	r.pl.helper = goodHelper
+	a, g := r.soul(0, "Nikos P.", all4), r.soul(1, "Printer support", "screen,input,files,clipboard,guest")
+	r.in(a, g)
+	r.want("while the member has them", g.files(true), input.Busy)
+	a.files(false)
+	r.want("Files", g.files(true), input.Applied)
+	r.want("the clipboard, read", first(g.do(TClipGet, nil)), input.Applied)
+	r.want("the clipboard, written", first(g.do(TClipPut, []byte{0, 97})), input.Applied)
+
+	r = newCrowd(t)
+	g = r.soul(0, "Printer support", "screen,input,files,clipboard,guest")
+	r.in(g)
+	_, _, rights, live, ok := r.s.View()
+	r.want("who comes first has them from the start", fmt.Sprint(rights.FilesUsable(), live, ok), "true true true")
+}
+
+// A file that leaves for a guest opens the notice again, at most once in its time; for a member nothing changes.
+func TestAFileForAGuestOpensTheNoticeAgain(t *testing.T) {
+	for _, c := range []struct {
+		rights string
+		want   int
+	}{{all4, 0}, {"screen,input,files,clipboard,guest", 1}} {
+		r := newCrowd(t)
+		r.in(r.soul(0, "Printer support", c.rights))
+		n := r.pl.nudges
+		r.s.FileLeaves()
+		r.s.FileLeaves()
+		r.want(c.rights, r.pl.nudges-n, c.want)
+	}
 }
 
 func TestSeatsFilesBelongToOne(t *testing.T) {

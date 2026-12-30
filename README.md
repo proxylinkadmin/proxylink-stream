@@ -41,8 +41,19 @@ the binary, and of the code that parts of the VP8 encoder follow, are in
   work is done by a helper that runs with the signed-in user's own token, so
   it reaches nothing that user could not. A delete asks for the Recycle Bin
   unless a permanent one was chosen, and the answer says so if Windows did
-  not put it there. Some places and
-  file names are always refused (see `xfer/names.go`).
+  not put it there. On a managed PC a file or folder may go wherever Windows
+  lets that user write, except where Windows or PowerShell would run it as
+  somebody who did not choose it: the Startup and PowerShell folders of every
+  person on the PC (`xfer/rules_managed.go`). A program for one support session
+  has a stricter table (`xfer/rules_support.go`). A file that arrives is marked
+  as coming from the internet; a USB stick, memory card or USB disk with FAT or
+  exFAT cannot keep that mark and takes files without it.
+- **Files and pictures can be pasted** onto the PC's clipboard, by a technician
+  with the files and clipboard rights, never by a guest. What was pasted lies
+  in a folder of the signed-in user and is taken away after the session, when
+  the service stops, or at the uninstall. The uninstall is the one place where
+  the program deletes in a user's folder as SYSTEM, and only what it put there
+  (`xfer/clipleft.go`).
 - **The person at the PC is told.** While a session is open a notice in the
   corner of the screen says that a technician is connected and what they can
   do. With several people, or a guest, one notice names them all, and somebody
@@ -52,12 +63,14 @@ the binary, and of the code that parts of the VP8 encoder follow, are in
   has their own signed grant, checked on the PC, and nobody gets a right
   from another person's grant. The PC decides whose input goes in when two work
   at the same time (`input/seats.go`).
-- **A guest** (somebody who came in with a share link) can see the screen and,
-  if the grant says so, use the mouse and keyboard, and then do what the person
-  signed in at the PC can do. ProxyLink's own clipboard and file functions,
-  Windows' secure screen (sign-in, lock) and Ctrl+Alt+Del are not open to a
-  guest. Where Windows is set to show its permission prompts on the normal
-  desktop, a guest with the mouse and keyboard can answer them.
+- **A guest** (somebody who came in with a share link) can see the screen. If
+  the grant also names input, a guest can use the mouse and keyboard, also on
+  Windows' lock and sign-in screen and its permission prompts, and can send
+  Ctrl+Alt+Del. If the grant also names files and the clipboard, a guest can
+  copy files and text to and from the PC as the person signed in there. A
+  grant that names only one of the two for a guest is refused. ProxyLink
+  gives each of these only where the person who made the link allowed it. The
+  clipboard is never used on Windows' secure screen, by anybody.
 
 ## Two builds
 
@@ -106,8 +119,9 @@ The PC chooses by itself when a session starts (`cmd/streamer/choose.go`):
 - `input`, `inject`, `keyfield`, `keyprobe`, `inputkey`: input (only linked
   with `-tags input`) and the key log rules.
 - `winsvc`, `svcpipe`, `winproc`, `notice`, `crashlog`, `logcap`, `framelog`,
-  `xfer`, `screens`, `awake`, `doing`, `synth`, `tools/vtblcheck/winabi`: the
+  `xfer`, `clipdata`, `diskbus`, `screens`, `awake`, `doing`, `synth`, `tools/vtblcheck/winabi`: the
   service, its pipe, process and desktop handling, the notice, logs, files,
+  what is pasted, whether a disk is on USB,
   the choice of screen, waking the display, what a thread is doing (for the
   watchdog), a synthetic source for tests, and COM vtable definitions.
 
@@ -119,13 +133,13 @@ host) and this command, from a clean clone of the release commit:
 ```
 git clone https://github.com/proxylinkadmin/proxylink-stream.git
 cd proxylink-stream
-git checkout v0.1.3
+git checkout v0.1.4
 go version     # go version go1.22.2 linux/amd64
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags input -o streamer-input.exe ./cmd/streamer
 sha256sum streamer-input.exe
 ```
 
-No `-ldflags` are needed: the release version (`0.1.3` for tag `v0.1.3`) is
+No `-ldflags` are needed: the release version (`0.1.4` for tag `v0.1.4`) is
 written in `pcenrol/pcenrol.go` in the tagged commit. `-trimpath` keeps local
 paths out of the binary, and nothing in the build records the time of the
 build, so with the same Go version, the same commit and these flags the output

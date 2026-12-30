@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/proxylinkadmin/proxylink-stream/diskbus"
 )
 
 // WinFS is the helper's FS on Windows. It runs INSIDE the helper, which the
@@ -115,26 +117,27 @@ func (WinFS) Known(word string) (string, error) {
 	if id == nil {
 		return "", ErrNotFound
 	}
-	p, err := windows.KnownFolderPath(id, 0) // for THIS process's token: the user's
+	flag := uint32(0)
+	if word == KnownDocuments {
+		flag = windows.KF_FLAG_DONT_VERIFY // PowerShell's folders are protected below it, also while it is missing
+	}
+	p, err := windows.KnownFolderPath(id, flag) // for THIS process's token: the user's
 	return p, werr(err)
 }
 
-// Startup: the user's and the common Startup folders, RESOLVED (the
-// comparison is between resolved paths, never typed strings).
+// Startup: the user's and the common Startup folders, as Windows names them and RESOLVED
+// (the comparison is between resolved paths, never typed strings). DONT_VERIFY: with
+// flag 0 Windows gives an error for a folder that is not on the disk, and one that is
+// missing from this list could be made by a rename. whereIs says where such a
+// folder would be.
 func (fs WinFS) Startup() []string {
 	var out []string
 	for _, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_Startup, windows.FOLDERID_CommonStartup} {
-		p, err := windows.KnownFolderPath(id, 0)
-		if err != nil {
+		p, err := windows.KnownFolderPath(id, windows.KF_FLAG_DONT_VERIFY)
+		if err != nil || p == "" {
 			continue
 		}
-		if d, err := fs.OpenDir(p); err == nil {
-			if f, err := d.FinalPath(); err == nil {
-				p = f
-			}
-			d.Close()
-		}
-		out = append(out, p)
+		out = append(out, fs.asNamedAndReal(p)...)
 	}
 	return out
 }
@@ -327,7 +330,7 @@ func (WinFS) redirectedBase(path string) string {
 	best := ""
 	for _, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_Downloads, windows.FOLDERID_Desktop,
 		windows.FOLDERID_Documents, windows.FOLDERID_Startup, windows.FOLDERID_CommonStartup} {
-		p, err := windows.KnownFolderPath(id, 0)
+		p, err := windows.KnownFolderPath(id, windows.KF_FLAG_DONT_VERIFY) // as Known and Startup name them
 		if err != nil {
 			continue
 		}
@@ -443,25 +446,43 @@ func (d *winDir) FinalPath() (string, error) {
 }
 
 func (d *winDir) Remote() bool {
-	if strings.HasPrefix(d.path, `\\`) {
-		return true
-	}
-	root, _ := windows.UTF16PtrFromString(d.path[:2] + `\`)
-	return windows.GetDriveType(root) == windows.DRIVE_REMOTE
+	return d.driveType() == windows.DRIVE_REMOTE
 }
 
-// FileSystem: the volume's name, or a word our rule refuses when the volume
-// cannot hold an alternate data stream (no Mark of the Web).
+func (d *winDir) Removable() bool {
+	return d.driveType() == windows.DRIVE_REMOVABLE
+}
+
+// USB: asked of the volume this handle is on, not of a drive letter: a disk can be mounted in a
+// folder of another one. A drive that is no disk of Windows' (a cloud service's) has no volume
+// GUID or no such answer, and that is a no.
+func (d *winDir) USB() bool {
+	bus, err := diskbus.Of(d.h)
+	return err == nil && bus == diskbus.USB
+}
+
+func (d *winDir) driveType() uint32 {
+	if strings.HasPrefix(d.path, `\\`) {
+		return windows.DRIVE_REMOTE
+	}
+	root, _ := windows.UTF16PtrFromString(d.path[:2] + `\`)
+	return windows.GetDriveType(root)
+}
+
+// FileSystem: the volume's name. A volume that cannot hold an alternate data stream (no Mark
+// of the Web) is "no-streams", whatever it calls itself, but for the three that never
+// can: those are told apart by their names (markOn).
 func (d *winDir) FileSystem() string {
 	var flags uint32
 	name := make([]uint16, 64)
 	if err := windows.GetVolumeInformationByHandle(d.h, nil, 0, nil, nil, &flags, &name[0], uint32(len(name))); err != nil {
 		return "unknown"
 	}
-	if flags&fileNamedStreams == 0 {
+	fs := windows.UTF16ToString(name)
+	if flags&fileNamedStreams == 0 && fs != "FAT" && fs != "FAT32" && fs != "exFAT" {
 		return "no-streams"
 	}
-	return windows.UTF16ToString(name)
+	return fs
 }
 
 // Free: the free space of the folder's volume, asked BY THE HANDLE
@@ -666,6 +687,16 @@ func (d *winDir) List(max int) (es []Entry, more int, err error) {
 
 // SyncedUnknown: the last List could not see cloud tags.
 func (d *winDir) SyncedUnknown() bool { return d.blind }
+
+// Erase: relative, the entry itself (a link is opened as the link), by its own handle.
+func (d *winDir) Erase(name string) error {
+	h, err := ntOpen(d.h, name, windows.DELETE|windows.FILE_READ_ATTRIBUTES, shareAll, windows.FILE_OPEN, windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_NO_RECALL, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	return deleteByHandle(h)
+}
 
 func (d *winDir) Unfilled() bool { return d.away }
 
@@ -886,6 +917,9 @@ func (w *winPart) WriteAt(b []byte, off int64) (int, error) {
 	var n uint32
 	ov := overlappedAt(off)
 	err := windows.WriteFile(w.h, b, &n, ov)
+	if errors.Is(err, windows.ERROR_DISK_FULL) {
+		return int(n), ErrDiskFull
+	}
 	return int(n), werr(err)
 }
 
@@ -947,7 +981,8 @@ func (w *winPart) Rename(to string, replace bool) error {
 	}
 	var iosb windows.IO_STATUS_BLOCK
 	err = windows.NtSetInformationFile(w.h, &iosb, &buf[0], uint32(len(buf)), fileRenameInformationEx)
-	if errors.Is(err, windows.STATUS_INVALID_INFO_CLASS) || errors.Is(err, windows.STATUS_NOT_SUPPORTED) {
+	if errors.Is(err, windows.STATUS_INVALID_INFO_CLASS) || errors.Is(err, windows.STATUS_NOT_SUPPORTED) ||
+		errors.Is(err, windows.STATUS_INVALID_PARAMETER) { // what exFAT and FAT32 say of the newer class
 		buf[0], buf[1], buf[2], buf[3] = 0, 0, 0, 0
 		if replace {
 			buf[0] = 1

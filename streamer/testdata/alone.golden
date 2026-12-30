@@ -125,7 +125,7 @@ key 26 false false
 key 2a false true
 key 2a false false
 == the notice
-show "ProxyLink: technician Maria (Example MSP) connected. They can see this screen, use the mouse and keyboard, put text on this PC's clipboard, read text from this PC's clipboard and copy files to and from this PC as the signed-in user." "ProxyLink: συνδέθηκε τεχνικός: Maria (Example MSP). Μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο, να βάζει κείμενο στο πρόχειρο αυτού του υπολογιστή, να διαβάζει κείμενο από το πρόχειρο αυτού του υπολογιστή και να αντιγράφει αρχεία προς και από αυτόν τον υπολογιστή ως ο συνδεδεμένος χρήστης." "ProxyLink · MA"
+show "ProxyLink: technician Maria (Example MSP) connected. They can see this screen, use the mouse and keyboard, put text, pictures and files on this PC's clipboard, read text from this PC's clipboard and copy files to and from this PC as the signed-in user." "ProxyLink: συνδέθηκε τεχνικός: Maria (Example MSP). Μπορεί να βλέπει αυτή την οθόνη, να χειρίζεται το ποντίκι και το πληκτρολόγιο, να βάζει κείμενο, εικόνες και αρχεία στο πρόχειρο αυτού του υπολογιστή, να διαβάζει κείμενο από το πρόχειρο αυτού του υπολογιστή και να αντιγράφει αρχεία προς και από αυτόν τον υπολογιστή ως ο συνδεδεμένος χρήστης." "ProxyLink · MA"
 nudge
 end
 show "ProxyLink: technician Maria (Example MSP) connected. They can see this screen." "ProxyLink: συνδέθηκε τεχνικός: Maria (Example MSP). Μπορεί να βλέπει αυτή την οθόνη." "ProxyLink · MA"

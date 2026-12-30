@@ -107,6 +107,7 @@ type guy struct {
 }
 
 const member, guest = RightInput | RightClipToPC | RightClipFromPC, RightInput | RightGuest
+const guestFiles, guestWatch = member | RightGuest, byte(RightGuest)
 
 func newRoom(t *testing.T, rights ...byte) *room {
 	r := &room{t: t, win: &winSim{input: "Default", down: map[Key]bool{}, mouse: map[byte]bool{}}, now: time.Unix(1_800_000_000, 0)}
@@ -497,8 +498,16 @@ func TestSeatsTheSecureScreenAsksEachForTheirOwnClick(t *testing.T) {
 	r.want("A types", a.tap("KeyA"), Applied)
 	r.want("B did not click", b.tap("KeyB"), SecureDesktop)
 	r.want("B's word", b.app.HoldWord(r.now), HoldClick)
-	r.want("the guest's click", g.button(true, 5), SecureDesktop)
-	r.want("the guest's word", g.app.HoldWord(r.now), "")
+	r.want("the guest's word", g.app.HoldWord(r.now), HoldClick)
+	r.want("the guest's click while a member works", g.button(true, 5), Busy)
+	g.button(false, 5)
+	r.pass(MemberStill)
+	r.want("the guest types before their click", g.tap("KeyG"), SecureDesktop)
+	r.want("the guest's click", g.button(true, 5), Applied)
+	g.button(false, 5)
+	r.want("the guest types", g.tap("KeyG"), Applied)
+	r.want("B still did not click", b.tap("KeyB"), SecureDesktop)
+	r.pass(PointerOwn)
 
 	c := r.come(member) // comes in during the prompt, and the first person has gone
 	a.app.Leave()
@@ -564,18 +573,191 @@ func TestSeatsWhoLeavesTakesOnlyTheirOwnKeysAlong(t *testing.T) {
 
 // A guest's limits at the applier.
 func TestSeatsWhatAGuestMayNotDo(t *testing.T) {
-	r := newRoom(t, guest|RightClipToPC|RightClipFromPC)
+	put, get := Event{Kind: KindClipPut, Units: []uint16{0x61}}, Event{Kind: KindClipGet}
+	r := newRoom(t, guest)
 	g := r.all[0] // also alone
-	for _, e := range []Event{{Kind: KindSAS}, {Kind: KindClipPut, Units: []uint16{0x61}}, {Kind: KindClipGet}, {Kind: KindOutput, Output: 2}} {
-		r.want(string(e.Kind), g.send(e), NoRight)
+	for _, e := range []Event{put, get} {
+		r.want("without the words: "+string(e.Kind), g.send(e), NoRight)
 	}
 	r.want("a key", g.tap("KeyG"), Applied)
+	r = newRoom(t, guestFiles)
+	g = r.all[0]
+	r.want("put", g.send(put), Pending)
+	r.want("get", g.send(get), Pending)
+}
+
+// Whoever was given the mouse and keyboard signs in, answers a prompt and
+// presses Ctrl+Alt+Del like a member, after the same wait and the same click.
+func TestAGuestWithControlTypesOnTheSecureDesktop(t *testing.T) {
+	r := newRoom(t, guest)
+	g := r.all[0]
+	r.win.input = "Winlogon"
+	r.want("the first key finds the change", g.tap("KeyG"), SecureDesktop)
+	r.want("a click in the settle", g.button(true, 5), SecureDesktop)
+	g.button(false, 5)
+	r.pass(2 * time.Second)
+	r.want("its word", g.app.HoldWord(r.now), HoldClick)
+	r.want("a key before the click", g.tap("KeyG"), SecureDesktop)
 	r.want("a click", g.button(true, 5), Applied)
 	g.button(false, 5)
+	r.want("a key", g.tap("KeyG"), Applied)
+	r.want("a text", g.send(Event{Kind: KindText, Units: []uint16{'p'}}), Applied)
+	r.want("what the PC saw", r.win.typed(), "[press][let go]gp")
+	r.want("it is counted", g.app.SecureApplied > 0, true)
+	r.win.input = "Screen-saver"
+	r.pass(2 * time.Second)
+	r.want("a desktop that is not named", g.button(true, 5), SecureDesktop)
+	r.quiet()
+}
+
+func TestAGuestSendsCtrlAltDel(t *testing.T) {
+	r := newRoom(t, guest)
+	r.want("alone", r.all[0].send(Event{Kind: KindSAS}), Pending)
+	r = newRoom(t, member, guest)
+	m, g := r.all[0], r.all[1]
+	m.tap("KeyM")
+	r.want("while a member works", g.send(Event{Kind: KindSAS}), Busy)
+	r.pass(6 * time.Second) // the guest's own cap too
+	r.want("then", g.send(Event{Kind: KindSAS}), Pending)
+	r.want("once in five seconds, for all", m.send(Event{Kind: KindSAS}), Busy)
+}
+
+// "Lock the PC" is a member's with input, whoever else is in, and no guest's, on whatever desktop.
+func TestAGuestNeverLocksThePC(t *testing.T) {
+	lock := Event{Kind: KindLock}
+	for _, rights := range [][]byte{{guest}, {guestFiles}, {member, guest}, {member, guestFiles}, {guest, guest}} {
+		r := newRoom(t, rights...)
+		g := r.all[len(rights)-1]
+		for _, d := range []string{"Default", "Winlogon"} {
+			r.win.input = d
+			r.pass(6 * time.Second)
+			r.want(fmt.Sprint(rights, " on ", d), g.send(lock), NoRight)
+		}
+	}
+	r := newRoom(t, member, guest, 0)
+	r.all[1].tap("KeyG")
+	r.want("a member, while a guest types", r.all[0].send(lock), Pending)
+	r.want("again at once", r.all[0].send(lock), RateCapped)
+	r.want("one who only watches", r.all[2].send(lock), NoRight)
+	r.pass(6 * time.Second)
+	r.want("six seconds later", r.all[0].send(lock), Pending)
 	r.win.input = "Winlogon"
-	r.pass(3 * time.Second)
-	r.want("a click on the secure screen", g.button(true, 5), SecureDesktop)
-	r.want("a key", g.down("KeyG"), SecureDesktop)
+	r.pass(6 * time.Second)
+	r.want("on the lock screen", r.all[0].send(lock), SecureDesktop)
+}
+
+// Guests among themselves choose the screen; while a member is in, also one who only watches, it is the members' choice.
+func TestAGuestChoosesTheScreenWhileNoMemberIsIn(t *testing.T) {
+	other := Event{Kind: KindOutput, Output: 2}
+	r := newRoom(t, guest)
+	r.want("alone", r.all[0].send(other), Pending)
+	r = newRoom(t, guest, guest)
+	r.want("beside another guest", r.all[1].send(other), Pending)
+	for _, m := range []byte{member, 0} {
+		r = newRoom(t, m, guest)
+		r.want("beside a member", r.all[1].send(other), NoRight)
+		r.all[0].app.Leave()
+		r.pass(4 * time.Second)
+		r.want("the member is gone", r.all[1].send(other), Pending)
+	}
+	r = newRoom(t, guest, member)
+	r.want("a member who came later", r.all[0].send(other), NoRight)
+	r.want("the member", r.all[1].send(other), Pending)
+}
+
+func TestAWatchingGuestTypesNowhere(t *testing.T) {
+	r := newRoom(t, guestWatch)
+	g := r.all[0]
+	for _, d := range []string{"Default", "Winlogon"} {
+		r.win.input = d
+		r.pass(3 * time.Second)
+		for _, e := range []Event{key("KeyG", true), {Kind: KindText, Units: []uint16{'p'}}, {Kind: KindSAS}, {Kind: KindLock}, {Kind: KindOutput, Output: 2}, {Kind: KindClipGet}, {Kind: KindClipPut, Units: []uint16{'p'}}} {
+			r.want(d+": "+string(e.Kind), g.send(e), NoRight)
+		}
+		r.want(d+": a click", g.button(true, 5), NoRight)
+	}
+	r.want("nothing arrived", r.win.typed(), "")
+}
+
+// Never the clipboard on the secure desktop, nor in the hold after it.
+func TestAGuestsClipboardNeverOnTheSecureDesktopOrInTheHold(t *testing.T) {
+	r := newRoom(t, guestFiles)
+	g := r.all[0]
+	no := func(what string) {
+		t.Helper()
+		r.pass(2 * time.Second) // the cap of puts
+		r.want(what+": put", g.send(Event{Kind: KindClipPut, Units: []uint16{'p'}}), SecureDesktop)
+		r.want(what+": get", g.send(Event{Kind: KindClipGet}), SecureDesktop)
+	}
+	r.win.input = "Winlogon"
+	no("before the click")
+	r.want("the click", g.button(true, 5), Applied)
+	g.button(false, 5)
+	no("after it")
+	r.win.input = "Default"
+	no("back, before the click")
+	r.want("the click", g.button(true, 5), Applied)
+	g.button(false, 5)
+	r.pass(2 * time.Second)
+	r.want("then", g.send(Event{Kind: KindClipPut, Units: []uint16{'p'}}), Pending)
+}
+
+func TestAGuestsPasteWaitsForAMember(t *testing.T) {
+	put := Event{Kind: KindClipPut, Units: []uint16{'a'}}
+	r := newRoom(t, member, guestFiles)
+	m, g := r.all[0], r.all[1]
+	m.tap("KeyM")
+	r.want("while the member works", g.send(put), Busy)
+	r.pass(MemberStill + time.Second)
+	r.want("then", g.send(put), Pending)
+	r = newRoom(t, guestFiles, guestFiles)
+	r.all[0].tap("KeyG")
+	r.want("another guest is no member", r.all[1].send(put), Pending)
+}
+
+// What a guest's proof of a copy goes by: anything somebody else does, the mouse's moves too, and who comes or goes.
+func TestAnythingSomebodyElseDoesIsSeen(t *testing.T) {
+	r := newRoom(t, member, guestFiles)
+	m, g := r.all[0], r.all[1]
+	n := g.app.OthersActs()
+	moved := func(what string, yes bool) {
+		t.Helper()
+		if (g.app.OthersActs() != n) != yes {
+			t.Fatalf("%s: seen %v", what, !yes)
+		}
+		n = g.app.OthersActs()
+	}
+	g.tap("KeyG")
+	g.button(true, 5)
+	g.button(false, 5)
+	moved("their own", false)
+	m.down("KeyM")
+	moved("a key", true)
+	m.up("KeyM")
+	moved("a key-up", false)
+	m.move(9)
+	moved("a move of the mouse", true)
+	m.button(true, 9)
+	moved("a click", true)
+	m.button(false, 9)
+	n = g.app.OthersActs()
+	m.wheel()
+	moved("the wheel", true)
+	m.send(Event{Kind: KindText, Units: []uint16{'x'}})
+	moved("a text", true)
+	x := r.come(guest)
+	moved("somebody comes", true)
+	x.app.Leave()
+	r.all = r.all[:2]
+	moved("somebody goes", true)
+	r.want("a letter that waited", g.app.HoldsCtrl(), false)
+	r.pass(MemberStill)
+	g.down("ControlLeft")
+	r.want("Ctrl", g.app.HoldsCtrl(), true)
+	n = g.app.OthersActs()
+	m.down("KeyM") // the guest's Ctrl is let go for it
+	moved("a key that frees a guest's Ctrl", true)
+	r.want("and it is no longer held", g.app.HoldsCtrl(), false)
 }
 
 // 16.

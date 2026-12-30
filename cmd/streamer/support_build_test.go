@@ -67,15 +67,19 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 	managedOnly := []string{" main.install\n", " main.installProduct\n", " main.uninstall\n", " main.options\n", " main.agent\n", " main.enrol\n",
 		m + "winsvc.Install\n", m + "winsvc.InstallInPlace\n", m + "winsvc.Uninstall\n", m + "winsvc.(*handler).Execute\n",
 		m + "devkey.PrepareRoot\n", m + "devkey.Store.DeviceKey\n", m + "pcenrol.Line\n",
-		m + "inject.ClipPut\n",      // the put without marks (inject/clipmarked_windows.go)
-		m + "xfer.(*actor).erase\n"} // the delete for good
+		m + "inject.ClipPut\n",       // the put without marks (inject/clipmarked_windows.go)
+		m + "inject.Lock\n",          // a person who was helped is never locked out of their own PC
+		m + "xfer.(*actor).erase\n",  // the delete for good
+		m + "xfer.WinFS.RunPlaces\n", // whose Startup is where
+		// files, a picture and a long text on the clipboard (inject/clipfiles_windows.go)
+		m + "inject.FileClip.Files\n", m + "inject.FileClip.Picture\n", m + "inject.FileClip.Text\n"}
 	inBoth := []string{m + "xfer.(*Worker).act\n", m + "xfer.(*Client).act\n", // the worker's relay
 		// files: the helper and the service, a rename, a delete, the shell's Recycle Bin. The support program
 		// uses them only when config.json AND the grant say so (package supportsvc's tests).
-		m + "xfer.ServeHelper\n", m + "xfer.(*Service).Serve\n",
+		m + "xfer.ServeHelperClip\n", m + "xfer.(*Service).Serve\n",
 		m + "xfer.ServeAction\n", m + "xfer.RecycleCaller\n", m + "xfer.WinFS.Recycle\n", m + "winproc.StartOwn\n", m + "winsvc.(*platform).StartFilesActor\n",
 		// the clipboard: the same, only when config.json AND the grant say so
-		m + "svcpipe.ServeHelper\n", m + "inject.ClipGet\n", m + "winsvc.(*platform).StartHelper\n",
+		m + "svcpipe.ServeUser\n", m + "inject.ClipGet\n", m + "winsvc.(*platform).StartHelper\n",
 		m + "plss.Verify\n", m + "svcpipe.(*Server).noticeSupport\n",
 		// No black picture for the screen, managed or support: the display is woken, GDI is asked.
 		// awake.hold is in them only because cmd/streamer gives it to screen.Open; what screen and capture

@@ -92,7 +92,7 @@ const (
 	// read by a helper with the console user's own token (package xfer). Every
 	// transfer still needs its own signature from the authorise step.
 	Files Rights = 16
-	// Guest takes away and never gives: whoever carries it came in with a share
+	// Guest never gives: whoever carries it came in with a share
 	// link (package plsg, the word `guest`). It is not known to the binary grant.
 	Guest Rights = 32
 	known        = View | Input | ClipToPC | ClipFromPC | Files

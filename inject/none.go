@@ -29,6 +29,7 @@ func New() (input.Injector, error) { return nil, ErrNotInThisBuild }
 func PolicyWord() string           { return "not_in_this_build" }
 func SASAllowed(string) bool       { return false }
 func CtrlAltDel() error            { return ErrNotInThisBuild }
+func Lock() error                  { return ErrNotInThisBuild }
 func ClipPut([]uint16) error       { return ErrNotInThisBuild }
 func ClipPutMarked([]uint16) error { return ErrNotInThisBuild }
 func ClipGet() ([]uint16, error)   { return nil, ErrNotInThisBuild }

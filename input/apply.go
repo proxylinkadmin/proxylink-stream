@@ -44,7 +44,8 @@ const (
 	RightInput      = 2
 	RightClipToPC   = 4
 	RightClipFromPC = 8
-	RightGuest      = 32 // the word `guest`: takes away, never gives (seats.go, rule 17)
+	RightFiles      = 16
+	RightGuest      = 32 // the word `guest`: never gives (seats.go, rule 17)
 )
 
 // HoldLimit: a key held this long with no repeat is released by the PC
@@ -190,9 +191,10 @@ func (a *Applier) AllowSecureDesktops(names ...string) {
 }
 
 // InputAllowedOn: whether input (keys, text, pointer) may reach desktop d
-// at all (the settle time aside).
+// at all (the settle time aside). The same for a guest who has input: whoever
+// gave them the mouse and keyboard lets them sign in and answer a prompt too.
 func (a *Applier) InputAllowedOn(d string) bool {
-	return d == "Default" || (d != "" && a.secure[d] && !a.guest())
+	return d == "Default" || (d != "" && a.secure[d])
 }
 
 // holds: the hold applies (a build that types on a secure desktop). Without
@@ -365,13 +367,20 @@ func (a *Applier) count(res Result, ev Event) {
 	}
 }
 
+// mayPasteFiles: the clipboard's right, that of files, and no guest.
+func mayPasteFiles(rights byte) bool {
+	return rights&(RightClipToPC|RightFiles|RightGuest) == RightClipToPC|RightFiles
+}
+
 func (a *Applier) right(kind byte) bool {
-	if a.guest() && !guestMay(kind) {
-		return false
+	if a.guest() && (!guestMay(kind) || kind == KindOutput && a.memberIn()) {
+		return false // another screen is another picture for everybody: the members' choice while one is in
 	}
 	switch kind {
 	case KindClipPut:
 		return a.rights&RightClipToPC != 0
+	case KindClipFiles:
+		return mayPasteFiles(a.rights)
 	case KindClipGet:
 		return a.rights&RightClipFromPC != 0
 	}
@@ -493,7 +502,11 @@ func (a *Applier) do(ev Event, now, came time.Time) Result {
 	// looking at the picture of the sign-in box or the prompt: a paste meant
 	// for it (a password) must not land on the user's clipboard, and the
 	// user's clipboard is not read for somebody who has not seen the desktop.
-	if (a.onDesk || a.WaitsForClick()) && (ev.Kind == KindClipPut || ev.Kind == KindClipGet) {
+	if (a.onDesk || a.WaitsForClick()) && (ev.Kind == KindClipPut || ev.Kind == KindClipFiles || ev.Kind == KindClipGet) {
+		return SecureDesktop
+	}
+	// Lock: there is nothing to lock on a secure desktop (it is the lock screen, or Windows takes no lock there).
+	if a.onDesk && ev.Kind == KindLock {
 		return SecureDesktop
 	}
 	// Ctrl+Alt+Del is allowed there: the lock screen that asks for it is
@@ -508,7 +521,7 @@ func (a *Applier) do(ev Event, now, came time.Time) Result {
 		return SecureDesktop // it changed between the look and the attach
 	}
 	switch ev.Kind {
-	case KindSAS, KindClipPut, KindClipGet:
+	case KindSAS, KindLock, KindClipPut, KindClipFiles, KindClipGet:
 		a.asked(ev.Kind, now)
 		return Pending // the service's or the user helper's work, off this goroutine
 	case KindKey:

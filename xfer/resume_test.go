@@ -281,23 +281,23 @@ func TestWhereAFileMayGo(t *testing.T) {
 		{KnownDownloads + `\nope`, "a.txt", 10, NotFound, nil},
 		{KnownDownloads + `\ro`, "x.bin", 10, Denied, nil},
 		{KnownDownloads, "exists.txt", 10, Exists, nil},
-		// Never by an absolute path, even one that is Downloads
-		{dl, "a.txt", 10, UploadPlace, nil},
-		{`C:\Users\anna\AppData\Local\Programs\x`, "version.bin", 10, UploadPlace, nil},
-		{fs0StartF, "all.txt", 10, UploadPlace, nil},
+		// The strict table: never by an absolute path, even one that is Downloads
+		{dl, "a.txt", 10, strict(UploadPlace, OK), nil},
+		{`C:\Users\anna\AppData\Local\Programs\x`, "version.bin", 10, strict(UploadPlace, NotFound), nil},
+		{fs0StartF, "all.txt", 10, strict(UploadPlace, StartupFolder), nil},
 		// the upload places, on the RESOLVED path
-		{KnownDownloads + `\apps`, "winget.exe", 10, UploadPlace, nil},
+		{KnownDownloads + `\apps`, "winget.exe", 10, strict(UploadPlace, OK), nil},
 		{KnownDocuments + `\WindowsPowerShell`, "profile.ps1", 10, UploadPlace, nil},
 		{KnownDocuments + `\powershell\Modules`, "x.psm1", 10, UploadPlace, nil},
 		{KnownDocuments + `\WINDOW~1`, "profile.ps1", 10, UploadPlace, nil},
 		{KnownDocuments + `\ps7`, "profile.ps1", 10, UploadPlace, nil},
-		// Explorer-read files, by name
-		{KnownDesktop, "evil.lnk", 10, ExplorerFile, nil},
-		{KnownDesktop, "Share.URL", 10, ExplorerFile, nil},
-		{KnownDesktop, "desktop.ini", 10, ExplorerFile, nil},
-		{KnownDesktop, "x.library-ms", 10, ExplorerFile, nil},
-		{KnownDesktop, "x.searchConnector-ms", 10, ExplorerFile, nil},
-		{KnownDesktop, "y.scf", 10, ExplorerFile, nil},
+		// Explorer-read files, by name: the strict table only
+		{KnownDesktop, "evil.lnk", 10, strict(ExplorerFile, OK), nil},
+		{KnownDesktop, "Share.URL", 10, strict(ExplorerFile, OK), nil},
+		{KnownDesktop, "desktop.ini", 10, strict(ExplorerFile, OK), nil},
+		{KnownDesktop, "x.library-ms", 10, strict(ExplorerFile, OK), nil},
+		{KnownDesktop, "x.searchConnector-ms", 10, strict(ExplorerFile, OK), nil},
+		{KnownDesktop, "y.scf", 10, strict(ExplorerFile, OK), nil},
 		// a known folder the user's Folder Redirection put on a share: allowed
 		{KnownDocuments, "redirected.txt", 10, OK, func(fs *MemFS) {
 			fs.Mkdir(`\\fileserver\home\anna\Documents`)
@@ -329,14 +329,6 @@ func TestWhereAFileMayGo(t *testing.T) {
 			}
 		}
 	}
-	// ExplorerFilesAllowed lifts the Explorer-file rule only
-	ExplorerFilesAllowed = true
-	defer func() { ExplorerFilesAllowed = false }()
-	h := &helperState{fs: setup()}
-	if got := h.openUp(KnownDesktop, "evil.lnk", 10, 0, false); got != OK {
-		t.Fatalf("with the switch on: %v", got)
-	}
-	h.closeUp(true)
 }
 
 const fs0StartF = `C:\Users\anna\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup`

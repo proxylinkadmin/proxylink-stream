@@ -72,6 +72,8 @@ type Hello struct {
 	Outputs int `json:"outputs,omitempty"`
 	// Seats: how many people this PC takes on one picture (TypeSeat). Absent: one, as before.
 	Seats int `json:"seats,omitempty"`
+	// Lock: 1 when this PC locks itself when asked (package input, KindLock). Absent: it cannot.
+	Lock int `json:"lock,omitempty"`
 }
 
 // InputState is the PC's word about input, sent when it changes.

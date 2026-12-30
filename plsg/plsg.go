@@ -25,8 +25,9 @@
 //	           always present; THIS build takes all four, the clipboard and files only beside input
 //	           (both are for the person who has the mouse and keyboard, and both need the input key
 //	           the PLSG2 tail carries: the clipboard's tags, the files listing's MAC)
-//	           `guest` stands last and only in two lists: "screen,guest" and
-//	           "screen,input,guest" (somebody who came in with a share link)
+//	           `guest` stands last and only in three lists: "screen,guest", "screen,input,guest" and
+//	           "screen,input,files,clipboard,guest" (somebody who came in with a share link): a guest
+//	           has files and the clipboard both or neither
 //	valid      seconds from the moment the PC issued its nonce, by the PC's monotonic clock
 //	           (1..MaxValid); past it the grant is expired
 //	nonce      the 32 bytes this PC sent for this start or renew (single use: the caller forgets it)
@@ -65,8 +66,8 @@ const (
 	MaxValid = 900
 	// NoticeMax: StreamNotice::MAX (characters).
 	NoticeMax = 40
-	// GuestWord: the last word of a guest's rights. It is no right of its own:
-	// it takes away (grant.Guest).
+	// GuestWord: the last word of a guest's rights. It is no right of its own
+	// (grant.Guest).
 	GuestWord = "guest"
 )
 
@@ -307,10 +308,10 @@ func parseRights(s string) ([]string, error) {
 	if s == "" {
 		return nil, ErrShape
 	}
-	// The two lists of a guest, whole: beside files or the clipboard, in another
-	// place, twice or alone the word is refused below as one nobody knows.
+	// The three lists of a guest, whole: beside only one of files and the clipboard, in
+	// another place, twice or alone the word is refused below as one nobody knows.
 	switch s {
-	case "screen," + GuestWord, "screen,input," + GuestWord:
+	case "screen," + GuestWord, "screen,input," + GuestWord, "screen,input,files,clipboard," + GuestWord:
 		return strings.Split(s, ","), nil
 	}
 	words := strings.Split(s, ",")

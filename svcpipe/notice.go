@@ -23,7 +23,11 @@ func NoticeText(name string, r grant.Rights, lang string) string {
 		items = append(items, item{"use the mouse and keyboard", "να χειρίζεται το ποντίκι και το πληκτρολόγιο"})
 	}
 	if r.Has(grant.ClipToPC) {
-		items = append(items, item{"put text on this PC's clipboard", "να βάζει κείμενο στο πρόχειρο αυτού του υπολογιστή"})
+		what := item{"text", "κείμενο"}
+		if mayPaste(r) {
+			what = item{"text, pictures and files", "κείμενο, εικόνες και αρχεία"}
+		}
+		items = append(items, item{"put " + what.en + " on this PC's clipboard", "να βάζει " + what.el + " στο πρόχειρο αυτού του υπολογιστή"})
 	}
 	if r.Has(grant.ClipFromPC) {
 		items = append(items, item{"read text from this PC's clipboard", "να διαβάζει κείμενο από το πρόχειρο αυτού του υπολογιστή"})
@@ -210,17 +214,17 @@ func canEN(r grant.Rights) string {
 	if what := copies(r, "text", "files", " and "); what != "" {
 		can = append(can, "copy "+what+" to and from this PC")
 	}
+	if mayPaste(r) { // only to the PC
+		can = append(can, "put pictures on its clipboard")
+	}
 	if len(can) > 2 {
 		return list(can, ", and ")
 	}
 	return list(can, " and ")
 }
 
-// copies: text, files or both; nothing for a guest, whatever their grant says.
+// copies: text, files or both.
 func copies(r grant.Rights, text, files, and string) string {
-	if r.Has(grant.Guest) {
-		return ""
-	}
 	var w []string
 	if r&(grant.ClipToPC|grant.ClipFromPC) != 0 {
 		w = append(w, text)
@@ -269,9 +273,9 @@ func peopleEL(all []Person) string {
 }
 
 func canEL(r grant.Rights, many bool) string {
-	see, use, copy := "να βλέπει", "να χειρίζεται", "να αντιγράφει"
+	see, use, copy, put := "να βλέπει", "να χειρίζεται", "να αντιγράφει", "να βάζει"
 	if many {
-		see, use, copy = "να βλέπουν", "να χειρίζονται", "να αντιγράφουν"
+		see, use, copy, put = "να βλέπουν", "να χειρίζονται", "να αντιγράφουν", "να βάζουν"
 	}
 	can := []string{see + " αυτή την οθόνη"}
 	if r.Has(grant.Input) {
@@ -279,6 +283,9 @@ func canEL(r grant.Rights, many bool) string {
 	}
 	if what := copies(r, "κείμενο", "αρχεία", " και "); what != "" {
 		can = append(can, copy+" "+what+" προς και από αυτόν τον υπολογιστή")
+	}
+	if mayPaste(r) {
+		can = append(can, put+" εικόνες στο πρόχειρό του")
 	}
 	return list(can, " και ")
 }

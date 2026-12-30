@@ -72,7 +72,8 @@ func TestInputCallsLiveOnlyInInjectBehindTheTag(t *testing.T) {
 		}
 		inInject := filepath.Base(filepath.Dir(f)) == "inject"
 		head, _, _ := strings.Cut(src, "\npackage ")
-		tagged := strings.Contains(head, "\n//go:build windows && input\n") || strings.Contains(head, "\n//go:build windows && input && support\n")
+		tagged := strings.Contains(head, "\n//go:build windows && input\n") || strings.Contains(head, "\n//go:build windows && input && support\n") ||
+			strings.Contains(head, "\n//go:build windows && input && !support\n")
 		doc := filepath.Base(f) == "doc.go" // the package comment names what the package does
 		if !inInject || !(tagged || doc) {
 			t.Errorf("%s names %v: only package inject's files built with -tags input may", f, named)
@@ -94,13 +95,13 @@ func TestTheViewOnlyBuildHasNoInputFiles(t *testing.T) {
 		sort.Strings(f)
 		return f
 	}
-	if got := strings.Join(files(), ","); got != "doc.go,none.go" {
+	if got := strings.Join(files(), ","); got != "clipfiles_none.go,doc.go,none.go" {
 		t.Fatalf("view-only build compiles %s", got)
 	}
-	if got := strings.Join(files("input"), ","); got != "clip_windows.go,doc.go,inject_windows.go,sas_windows.go" {
+	if got := strings.Join(files("input"), ","); got != "clip_windows.go,clipfiles_windows.go,clipmarks_windows.go,doc.go,inject_windows.go,lock_windows.go,sas_windows.go" {
 		t.Fatalf("input build compiles %s", got)
 	}
-	if got := strings.Join(files("support", "input"), ","); got != "clip_windows.go,clipmarked_windows.go,doc.go,inject_windows.go,sas_windows.go" {
+	if got := strings.Join(files("support", "input"), ","); got != "clip_windows.go,clipfiles_none.go,clipmarked_windows.go,clipmarks_windows.go,doc.go,inject_windows.go,lock_windows.go,sas_windows.go" {
 		t.Fatalf("support build compiles %s", got)
 	}
 }
@@ -147,7 +148,7 @@ func TestTheSupportPutMarksItsText(t *testing.T) {
 		return string(b)
 	}
 	marked, plain := read("clipmarked_windows.go"), read("clip_windows.go")
-	if !strings.Contains(marked, `[]string{"ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"}`) {
+	if !strings.Contains(read("clipmarks_windows.go"), `[]string{"ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"}`) {
 		t.Error("the support put does not carry the three marks")
 	}
 	// Everything is allocated first, the text last; then open, empty (and look at what it said), set; and empty
@@ -167,5 +168,26 @@ func TestTheSupportPutMarksItsText(t *testing.T) {
 	main := read("../cmd/streamer/support.go")
 	if !strings.Contains(main, "inject.ClipPutMarked, func()") || strings.Contains(main, "inject.ClipPut,") {
 		t.Error("the support program's helper does not use the marked put")
+	}
+}
+
+// The same for the files, the picture and the long text on a managed PC: emptying the clipboard does not empty the history
+// either. One way to the clipboard, and the marks come before the content.
+func TestAPasteKeepsOutOfTheClipboardHistory(t *testing.T) {
+	b, err := os.ReadFile("clipfiles_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	at := 0
+	for _, step := range []string{"func putBlocks(", "range clipMarks", "named(name, make([]byte, 4))", "append(marks, pieces...)", "range pieces", ":= open()", "procSetClipboardData.Call("} {
+		i := strings.Index(src[at:], step)
+		if i < 0 {
+			t.Fatalf("no %q, or not in its place", step)
+		}
+		at += i + len(step)
+	}
+	if strings.Count(src, "procSetClipboardData.Call(") != 1 || strings.Count(src, "return putBlocks(") != 3 {
+		t.Error("something goes on the clipboard another way")
 	}
 }

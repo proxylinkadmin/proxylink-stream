@@ -2103,5 +2103,279 @@
    "kind": 3,
    "rename": "action_kind"
   }
+ ],
+ "clip": [
+  {
+   "folder": "known:clipboard\\1",
+   "name": "one.txt",
+   "size": 3,
+   "what": "files",
+   "upload": "",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\999999999",
+   "name": "Τιμολόγιο Δεκεμβρίου.pdf",
+   "size": 0,
+   "what": "files",
+   "upload": "",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7",
+   "name": "x.dll",
+   "size": 1,
+   "what": "files",
+   "upload": "name_loaded_by_other_programs",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7",
+   "name": "x.lnk",
+   "size": 1,
+   "what": "files",
+   "upload": "name_explorer_reads_this_file",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7",
+   "name": "a‮b.txt",
+   "size": 1,
+   "what": "files",
+   "upload": "name_invisible_or_direction_mark",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7",
+   "name": "picture.png",
+   "size": 5,
+   "what": "files",
+   "upload": "",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7",
+   "name": "a.txt.proxylink-part",
+   "size": 5,
+   "what": "files",
+   "upload": "name_is_a_part_file",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7\\picture",
+   "name": "picture.png",
+   "size": 1,
+   "what": "picture",
+   "upload": "",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7\\picture",
+   "name": "picture.png",
+   "size": 33554432,
+   "what": "picture",
+   "upload": "",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7\\picture",
+   "name": "picture.png",
+   "size": 33554433,
+   "what": "picture",
+   "upload": "clipboard_item_size",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7\\picture",
+   "name": "picture.png",
+   "size": 0,
+   "what": "picture",
+   "upload": "clipboard_item_size",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7\\picture",
+   "name": "Picture.png",
+   "size": 1,
+   "what": "picture",
+   "upload": "clipboard_item_has_one_name",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7\\picture",
+   "name": "text.txt",
+   "size": 1,
+   "what": "picture",
+   "upload": "clipboard_item_has_one_name",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7\\text",
+   "name": "text.txt",
+   "size": 3000000,
+   "what": "text",
+   "upload": "",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7\\text",
+   "name": "text.txt",
+   "size": 3000001,
+   "what": "text",
+   "upload": "clipboard_item_size",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard\\7\\text",
+   "name": "passwords.txt",
+   "size": 1,
+   "what": "text",
+   "upload": "clipboard_item_has_one_name",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:clipboard",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\0",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\07",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\-1",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\+1",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\1000000000",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\1a",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\١",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\1\\",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\1\\Picture",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\1\\other",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\1\\text\\more",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboard\\..\\1",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:clipboards\\1",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "Known:clipboard\\1",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:downloads\\clipboard\\1",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "a folder in Downloads"
+  },
+  {
+   "folder": "known:clipboard/1",
+   "name": "one.txt",
+   "size": 3,
+   "what": "",
+   "upload": "folder_not_a_local_path",
+   "word": "another folder"
+  }
  ]
 }

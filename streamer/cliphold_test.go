@@ -26,6 +26,8 @@ type holdSvc struct {
 	puts [][]uint16
 	// onGet: what happens at the PC while the helper reads
 	onGet func()
+	// onFiles: the same while a paste of files is put there
+	onFiles func()
 }
 
 func (h *holdSvc) ClipGet() ([]uint16, input.Result) {
@@ -35,6 +37,12 @@ func (h *holdSvc) ClipGet() ([]uint16, input.Result) {
 	return h.clipSvc.ClipGet()
 }
 
+func (h *holdSvc) ClipFiles(what byte, paste, count uint32) input.Result {
+	if h.onFiles != nil {
+		h.onFiles()
+	}
+	return h.ClipPut([]uint16{uint16(what), uint16(paste), uint16(count)})
+}
 func (h *holdSvc) ClipPut(u []uint16) input.Result {
 	h.pmu.Lock()
 	h.puts = append(h.puts, append([]uint16(nil), u...))
@@ -53,11 +61,15 @@ type holdRig struct {
 // types on Winlogon, its input desktop moved by the test.
 func newHoldRig(t *testing.T, change ...func(*Config)) *holdRig {
 	t.Helper()
+	return newHoldRigFor(t, grant.View|grant.Input|grant.ClipToPC|grant.ClipFromPC, change...)
+}
+
+func newHoldRigFor(t *testing.T, rights grant.Rights, change ...func(*Config)) *holdRig {
+	t.Helper()
 	svc := &holdSvc{clipSvc: clipSvc{units: []uint16{'p', 'w'}}}
 	r := &holdRig{proofRig: &proofRig{loopRig: newLoopRig(t), svc: &svc.clipSvc}, si: &switchInj{desk: "Default"}, svc: svc}
 	r.x.a.cfg.NewInjector = func() (input.Injector, error) { return r.si, nil }
 	r.x.a.cfg.SecureDesktops = []string{"Winlogon"}
-	rights := grant.View | grant.Input | grant.ClipToPC | grant.ClipFromPC
 	r.gate = input.NewGate(r.x.start.Session, input.IngestKey(r.x.key), byte(rights))
 	r.x.gs.rights = rights
 	r.x.a.cfg.Service = svc
@@ -239,6 +251,40 @@ func TestAPromptDuringAGetKeepsTheText(t *testing.T) {
 			defer r.tmu.Unlock()
 			if sent := len(r.texts) != 0; sent != (c.want == input.Applied) {
 				t.Errorf("%d texts left the PC", len(r.texts))
+			}
+		})
+	}
+}
+
+// A lock or a prompt that comes while the PC puts a paste on the clipboard, which may take 20 s: the answer is not "applied",
+// so the page presses no Ctrl+V, also when the prompt is gone again by then.
+func TestAPromptWhileAPasteIsPutIsNotApplied(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		desk []string
+		want input.Result
+	}{{"nothing came", nil, input.Applied}, {"a prompt", []string{"Winlogon"}, input.SecureDesktop}, {"a prompt, gone again", []string{"Winlogon", "Default"}, input.SecureDesktop}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var r *holdRig
+			ready := make(chan struct{})
+			r = newHoldRigFor(t, grant.View|grant.Input|grant.ClipToPC|grant.Files, func(cfg *Config) {
+				cfg.Service.(*holdSvc).onFiles = func() {
+					<-ready // r is set
+					for i, d := range c.desk {
+						if i > 0 {
+							time.Sleep(1300 * time.Millisecond) // the loop looks once a second
+						}
+						r.si.set(d)
+					}
+				}
+			})
+			close(ready)
+			if res := r.result(t, r.send(t, input.Event{Kind: input.KindClipFiles, What: input.PasteFiles, Paste: 1, Count: 1})); res != c.want {
+				t.Errorf("%s, want %s", res, c.want)
+			}
+			if r.svc.putCount() != 1 {
+				t.Error("the test needs it asked")
 			}
 		})
 	}

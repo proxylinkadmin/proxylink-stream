@@ -31,9 +31,11 @@ func (*clipSvc) SessionEnd(bool) {}
 func (*clipSvc) Renew([grant.NonceLen]byte, [grant.BoxLen]byte, []byte) input.Result {
 	return input.Applied
 }
-func (*clipSvc) SAS() input.Result             { return input.NotInThisBuild }
-func (*clipSvc) SASPolicy() string             { return "unknown" }
-func (*clipSvc) ClipPut([]uint16) input.Result { return input.Applied }
+func (*clipSvc) SAS() input.Result                           { return input.NotInThisBuild }
+func (*clipSvc) SASPolicy() string                           { return "unknown" }
+func (*clipSvc) Lock() input.Result                          { return input.NotInThisBuild }
+func (*clipSvc) ClipPut([]uint16) input.Result               { return input.Applied }
+func (*clipSvc) ClipFiles(byte, uint32, uint32) input.Result { return input.Applied }
 func (c *clipSvc) ClipGet() ([]uint16, input.Result) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

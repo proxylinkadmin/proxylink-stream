@@ -162,7 +162,7 @@ func main() {
 		os.Exit(1)
 	case "clipboard":
 		// the USER's process: requests on stdin, answers on stdout, nothing else
-		_ = svcpipe.ServeHelper(os.Stdin, os.Stdout, inject.ClipPut, inject.ClipGet)
+		_ = svcpipe.ServeUser(os.Stdin, os.Stdout, inject.ClipPut, inject.ClipGet, inject.Lock)
 		os.Exit(0)
 	case "files":
 		// The USER's process (the console user's own token): the files
@@ -172,7 +172,7 @@ func main() {
 		if fs == nil {
 			os.Exit(2)
 		}
-		_ = xfer.ServeHelper(os.Stdin, os.Stdout, fs)
+		_ = xfer.ServeHelperClip(os.Stdin, os.Stdout, fs, inject.Clip()) // nil: this build puts no files on the clipboard
 		os.Exit(0)
 	case "files-action":
 		// Files: ONE rename or delete, as the USER, asked by the SERVICE
@@ -949,10 +949,12 @@ func (noService) SessionEnd(bool) {}
 func (noService) Renew([grant.NonceLen]byte, [grant.BoxLen]byte, []byte) input.Result {
 	return input.NotInThisBuild
 }
-func (noService) SAS() input.Result                 { return input.NotInThisBuild }
-func (noService) SASPolicy() string                 { return "unknown" }
-func (noService) ClipPut([]uint16) input.Result     { return input.NotInThisBuild }
-func (noService) ClipGet() ([]uint16, input.Result) { return nil, input.NotInThisBuild }
+func (noService) SAS() input.Result                           { return input.NotInThisBuild }
+func (noService) SASPolicy() string                           { return "unknown" }
+func (noService) Lock() input.Result                          { return input.NotInThisBuild }
+func (noService) ClipPut([]uint16) input.Result               { return input.NotInThisBuild }
+func (noService) ClipFiles(byte, uint32, uint32) input.Result { return input.NotInThisBuild }
+func (noService) ClipGet() ([]uint16, input.Result)           { return nil, input.NotInThisBuild }
 
 // installProduct: `streamer.exe install` as the PRODUCT's install job runs it (StreamInstallPs,
 // "THE BINARY'S CONTRACT"): -server A:P -device <tunnel id> -grant-pub HEX -relay-pub HEX

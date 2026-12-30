@@ -41,6 +41,7 @@ import (
 	"github.com/proxylinkadmin/proxylink-stream/devkey"
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 	"github.com/proxylinkadmin/proxylink-stream/winproc"
+	"github.com/proxylinkadmin/proxylink-stream/xfer"
 )
 
 const Name = "ProxyLinkStream"
@@ -140,6 +141,7 @@ func Uninstall(store string) ([]Check, error) {
 	for i := 0; i < 60 && len(ourProcesses(InstallDir)) > 0; i++ {
 		time.Sleep(250 * time.Millisecond)
 	}
+	pasted := UninstallPastes()
 	var reboot []string
 	dirs := []string{InstallDir, store}
 	// The store of earlier versions, only when provably ours (not a
@@ -166,7 +168,7 @@ func Uninstall(store string) ([]Check, error) {
 			_ = os.Remove(filepath.Dir(devkey.LegacyDir))
 		}
 	}
-	return readBack(m, store, reboot, legacy), nil
+	return append(readBack(m, store, reboot, legacy), pasted...), nil
 }
 
 // legacyState: "" when the legacy store may be removed (absent counts: the
@@ -247,10 +249,7 @@ func readBack(m *mgr.Mgr, store string, reboot []string, legacy string) []Check 
 		cs = append(cs, c)
 	}
 	var procs []string
-	for _, p := range streamerProcesses() {
-		if p.pid == uint32(os.Getpid()) {
-			continue
-		}
+	for _, p := range ourProcesses(InstallDir) {
 		procs = append(procs, fmt.Sprintf("pid %d %s", p.pid, p.path))
 	}
 	pc := Check{What: "streamer.exe processes (this one excluded)", State: "absent"}
@@ -260,16 +259,11 @@ func readBack(m *mgr.Mgr, store string, reboot []string, legacy string) []Check 
 	return append(cs, pc)
 }
 
-type proc struct {
-	pid  uint32
-	path string // "" when it cannot be read
-}
-
 // streamerProcesses: every process whose image is named streamer.exe.
 func streamerProcesses() []proc {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return []proc{{pid: 0, path: "the process list could not be read: " + err.Error()}}
+		return []proc{{pid: noList, path: "the process list could not be read: " + err.Error()}}
 	}
 	defer windows.CloseHandle(snap)
 	var e windows.ProcessEntry32
@@ -284,19 +278,9 @@ func streamerProcesses() []proc {
 	return out
 }
 
-// ourProcesses: the streamer.exe processes running from dir (the service and
-// its worker), or whose path cannot be read.
+// ourProcesses: the streamer.exe processes that count as running from dir (the service and its worker), without this one.
 func ourProcesses(dir string) []proc {
-	var out []proc
-	for _, p := range streamerProcesses() {
-		if p.pid == uint32(os.Getpid()) {
-			continue
-		}
-		if p.path == "" || InsideDir(p.path, dir) {
-			out = append(out, p)
-		}
-	}
-	return out
+	return runningFrom(dir, streamerProcesses(), uint32(os.Getpid()))
 }
 
 func imagePath(pid uint32) string {
@@ -356,18 +340,23 @@ type handler struct {
 	sc    ServiceConfig
 }
 
-func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.Status) (bool, uint32) {
+func (h *handler) Execute(args []string, r <-chan svc.ChangeRequest, st chan<- svc.Status) (bool, uint32) {
 	st <- svc.Status{State: svc.StartPending}
 	// AcceptSessionChange: Windows says at once that the console changed; the tick finds it too.
 	st <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange}
 	h.logf("service: running; one worker in the console session at a time")
+	if len(args) > 0 {
+		go comeBack(args[0], h.logf) // beside the loop: nothing waits for the service manager
+	}
 
 	h.sc.health = &HealthBoard{}
 	l := newServiceLoop(h, h.sc.health, h.logf)
 	if h.quick {
 		l.sess.Free = 1 << 30
 	}
-	defer l.end()
+	h.sc.sweep = newSweeper(h.logf)
+	l.pastes = h.sc.sweep
+	defer l.stop()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
@@ -380,8 +369,8 @@ func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.
 			case svc.Interrogate:
 				st <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
-				st <- svc.Status{State: svc.StopPending}
-				l.end()
+				st <- svc.Status{State: svc.StopPending, WaitHint: uint32((xfer.FinishWait + 5*time.Second) / time.Millisecond)}
+				l.stop()
 				h.logf("service: stopped")
 				return false, 0
 			}
@@ -530,4 +519,48 @@ func InstallInPlace(src string, args []string) (string, error) {
 	}
 	defer s.Close()
 	return want, s.Start()
+}
+
+// comeBack: the service sets its own recovery at each start, so a PC that was installed before this has it after its
+// update (recover.go).
+func comeBack(name string, logf func(string, ...any)) {
+	m, err := mgr.Connect()
+	if err == nil {
+		defer m.Disconnect()
+		var s *mgr.Service
+		if s, err = m.OpenService(name); err == nil {
+			defer s.Close()
+			err = setRecovery(winService{s})
+		}
+	}
+	if err != nil {
+		logf("service: Windows will not start it again after a crash: %v", err)
+	}
+}
+
+type winService struct{ *mgr.Service }
+
+func (s winService) Restarts() (after []time.Duration, reset uint32, onStops bool, err error) {
+	as, err := s.RecoveryActions()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	for _, a := range as {
+		if a.Type != mgr.ServiceRestart {
+			return nil, 0, false, nil // something else: set again
+		}
+		after = append(after, a.Delay)
+	}
+	if reset, err = s.ResetPeriod(); err == nil {
+		onStops, err = s.RecoveryActionsOnNonCrashFailures()
+	}
+	return after, reset, onStops, err
+}
+
+func (s winService) SetRestarts(after []time.Duration, reset uint32) error {
+	var as []mgr.RecoveryAction
+	for _, d := range after {
+		as = append(as, mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: d})
+	}
+	return s.SetRecoveryActions(as, reset)
 }

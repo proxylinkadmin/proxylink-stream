@@ -45,7 +45,11 @@ type PCService interface {
 	Renew(nonce [grant.NonceLen]byte, box [grant.BoxLen]byte, wire []byte) input.Result
 	SAS() input.Result
 	SASPolicy() string
+	// Lock: the signed-in user's own process locks the PC (LockWorkStation).
+	Lock() input.Result
 	ClipPut(units []uint16) input.Result
+	// ClipFiles: a paste that was uploaded whole goes on the clipboard (input.KindClipFiles).
+	ClipFiles(what byte, paste, count uint32) input.Result
 	ClipGet() ([]uint16, input.Result)
 }
 
@@ -121,6 +125,8 @@ type op struct {
 	// applied that key-down. A get with a copy key that did not change never
 	// reaches the helper: nothing of the PC's clipboard is read or sent.
 	changed bool
+	// acts: input.Applier.OthersActs when it was asked. A guest's only (inSeat.guestGet).
+	acts uint64
 	// line.silences when the request was taken: another number when its turn comes = not run.
 	silences uint64
 }
@@ -133,6 +139,7 @@ type opDone struct {
 	units   []uint16
 	copyKey uint64
 	flags   byte
+	acts    uint64 // op's
 }
 
 // copyMark: the technician's last C or X key-down this session applied, the
@@ -144,6 +151,8 @@ type copyMark struct {
 	at   time.Time
 	// foreign: input.Applier.Foreign when it went in. Another number later: somebody else has copied since.
 	foreign uint64
+	// acts: input.Applier.OthersActs when it went in (a guest's).
+	acts uint64
 }
 
 // copyProofAge: a get naming a copy key proves a copy only this long after that
@@ -278,6 +287,7 @@ type inSeat struct {
 	fields  keyprobe.Tracker
 	mark    copyMark
 	clipSeq func() uint32
+	base    clipBase // a guest's
 	// cutTo: a wait inside the injector ended because of this person's release with this number. The rest of
 	// their shortcut that stands before it is refused too: without its Ctrl the A of a Ctrl+A is a letter.
 	cutTo uint64
@@ -357,7 +367,7 @@ func (s *inSeat) drain() {
 
 // unasked: a request that passed the applier will not be carried out.
 func (s *inSeat) unasked(kind byte) {
-	if kind == input.KindClipPut {
+	if kind == input.KindClipPut || kind == input.KindClipFiles {
 		s.app.PasteDone(false, time.Now())
 	}
 }
@@ -365,7 +375,7 @@ func (s *inSeat) unasked(kind byte) {
 // work carries out the requests to the service, one at a time and away from the loop.
 func (s *inSeat) work(poke func()) {
 	for o := range s.ops {
-		d := opDone{kind: o.ev.Kind, seq: o.seq, res: input.NotInThisBuild}
+		d := opDone{kind: o.ev.Kind, seq: o.seq, res: input.NotInThisBuild, acts: o.acts}
 		if s.ctx.Err() != nil || s.x.line.silences(time.Now()) != o.silences {
 			// It waited behind a slow one, and meanwhile the session ended (a revoke too) or the
 			// server went silent, whether or not that silence is over by now: not run.
@@ -374,13 +384,18 @@ func (s *inSeat) work(poke func()) {
 			switch o.ev.Kind {
 			case input.KindSAS:
 				d.res = svc.SAS()
+			case input.KindLock:
+				d.res = svc.Lock()
 			case input.KindClipPut:
 				d.res = svc.ClipPut(o.ev.Units)
+			case input.KindClipFiles:
+				d.res = svc.ClipFiles(o.ev.What, o.ev.Paste, o.ev.Count)
 			case input.KindClipGet:
 				d.copyKey = o.ev.CopyKey
-				if o.ev.CopyKey != 0 && !o.changed {
+				if (o.ev.CopyKey != 0 || s.app.Guest()) && !o.changed {
 					// Nothing proves the technician's copy key copied: the old
-					// clipboard is not read, and the answer carries no text.
+					// clipboard is not read, and the answer carries no text. A
+					// guest needs the proof for every get (guestGet).
 					d.res, d.units = input.Applied, []uint16{}
 					break
 				}
@@ -400,8 +415,12 @@ func (s *inSeat) work(poke func()) {
 }
 
 func (s *inSeat) done(d opDone) {
-	if d.kind == input.KindClipPut {
+	if d.kind == input.KindClipPut || d.kind == input.KindClipFiles {
 		s.app.PasteDone(d.res == input.Applied, time.Now())
+	}
+	if d.kind == input.KindClipGet && s.app.Guest() && d.acts != s.app.OthersActs() && len(d.units) > 0 {
+		clear(d.units) // somebody did something, or came, while it was read: it may be theirs
+		d.units, d.n, d.flags = []uint16{}, 0, 0
 	}
 	if d.res == input.Applied && d.units != nil {
 		text := input.AppendClipText(s.key, s.session, d.seq, d.copyKey, d.flags, d.units)
@@ -768,6 +787,7 @@ func (l *inLoop) add(one *seat, app *input.Applier) *inSeat {
 	}
 	if l.inj != nil && rights&grant.ClipFromPC != 0 {
 		s.clipSeq = l.cfg.ClipSeq
+		s.newBase(time.Now(), 0)
 	}
 	l.seats = append(l.seats, s)
 	go s.work(l.x.poke)
@@ -890,6 +910,9 @@ func (l *inLoop) leave(s *inSeat) {
 		}
 	}
 	s.app.Leave()
+	for _, o := range l.seats {
+		o.newBase(time.Now(), copyProofAge) // what the one who left copied is not a guest's to read
+	}
 	for r, n := range s.app.Counts {
 		l.left.counts[r] += n
 	}
@@ -952,6 +975,9 @@ func (l *inLoop) tend(s *inSeat) (here bool) {
 				if s.app.DesktopName() != "Default" || s.app.Holding(now) {
 					d.res, d.units, d.n = input.SecureDesktop, nil, 0
 				}
+			}
+			if d.kind == input.KindClipFiles && d.res == input.Applied && (s.app.Holding(time.Now()) || l.inj != nil && l.inj.Desktop() != "Default") {
+				d.res = input.SecureDesktop // the screen changed while it was put there (up to 20 s): no Ctrl+V is to follow
 			}
 			s.done(d)
 		default:
@@ -1155,7 +1181,10 @@ func (l *inLoop) after(s *inSeat, ev input.Event, pre keyfield.Field) keyfield.F
 // applied: the applier has judged this message; what follows from that.
 func (l *inLoop) applied(s *inSeat, ch byte, seq uint64, res input.Result, ev input.Event, now time.Time, silences uint64, pre keyfield.Field, isCopy bool, before uint32) {
 	if isCopy && res == input.Applied && ch == input.ChanIn {
-		s.mark = copyMark{seq: seq, clip: before, at: now, foreign: s.app.Foreign()}
+		s.mark = copyMark{seq: seq, clip: before, at: now, foreign: s.app.Foreign(), acts: s.app.OthersActs()}
+		if s.app.Guest() && !s.app.HoldsCtrl() { // a letter C is no copy, whatever their page says of it
+			s.mark = copyMark{}
+		}
 	}
 	if res == input.Applied && (ev.Kind == input.KindMove || ev.Kind == input.KindButton || ev.Kind == input.KindWheel) {
 		l.x.lookAt(int(ev.X), int(ev.Y))
@@ -1182,6 +1211,9 @@ func (l *inLoop) applied(s *inSeat, ch byte, seq uint64, res input.Result, ev in
 		if ev.Kind == input.KindClipGet && ev.CopyKey != 0 {
 			// read now: the helper reads after this
 			o.changed = copyChanged(s.clipSeq, s.mark, ev.CopyKey, time.Now()) && s.mark.foreign == s.app.Foreign()
+		}
+		if ev.Kind == input.KindClipGet && s.app.Guest() {
+			o.changed, o.acts = s.guestGet(ev.CopyKey, o.changed, time.Now()), s.app.OthersActs()
 		}
 		select {
 		case s.ops <- o:
@@ -1299,6 +1331,7 @@ func (l *inLoop) everyState() {
 func (l *inLoop) tickState(now time.Time) {
 	for _, s := range l.seats {
 		s.notes()
+		s.takeBase(now)
 	}
 	l.checkPic(now)
 	for _, s := range l.seats {

@@ -19,12 +19,12 @@ type nameFixture struct {
 	} `json:"folders"`
 }
 
-// The ONE fixture of the name and folder rules: this Go copy,
-// and the browser page's and the server's copies on the other side, must all
-// answer it.
+// The fixture of this program's name and folder rules (tables_test.go). Of the
+// strict one, names.json: this Go copy, and the browser page's and the
+// server's copies on the other side, must all answer it.
 func loadNameFixture(t *testing.T) nameFixture {
 	t.Helper()
-	b, err := os.ReadFile("testdata/names.json")
+	b, err := os.ReadFile(namesFile())
 	if err != nil {
 		t.Fatal(err)
 	}

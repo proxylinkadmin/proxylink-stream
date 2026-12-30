@@ -319,22 +319,18 @@ func TestSupportFileRulesFixture(t *testing.T) {
 	if err := json.Unmarshal(b, &fx); err != nil || len(fx.Rules) < 20 {
 		t.Fatalf("%v, %d rules", err, len(fx.Rules))
 	}
-	defer func(v bool) { ExplorerFilesAllowed = v }(ExplorerFilesAllowed)
-	for _, allowed := range []bool{false, true} { // the customer's switch is an upload's
-		ExplorerFilesAllowed = allowed
-		for _, c := range fx.Rules {
-			if c.Direction != "download" || CheckName(c.Name) != "" {
-				t.Fatalf("not a rule of this fixture: %+v", c)
-			}
-			fs := newRig(t).fs
-			fs.Put(dl+`\`+c.Name, []byte("x"))
-			if r := (&helperState{fs: fs}).openDown(KnownDownloads, c.Name, 1); r.String() != c.Word {
-				t.Errorf("the helper, %q: %v, want %s", c.Name, r, c.Word)
-			}
-			tr := Transfer{Device: device, Session: [16]byte{1}, Link: 1, ID: 1, Dir: Down, Folder: KnownDownloads, Name: c.Name, Size: 1, Cap: MaxCap}
-			if r := sameAnswer(tr, device, 1, [16]byte{1}); r.String() != c.Word {
-				t.Errorf("the service, %q: %v, want %s", c.Name, r, c.Word)
-			}
+	for _, c := range fx.Rules {
+		if c.Direction != "download" || CheckName(c.Name) != "" {
+			t.Fatalf("not a rule of this fixture: %+v", c)
+		}
+		fs := newRig(t).fs
+		fs.Put(dl+`\`+c.Name, []byte("x"))
+		if r := (&helperState{fs: fs}).openDown(KnownDownloads, c.Name, 1); r.String() != c.Word {
+			t.Errorf("the helper, %q: %v, want %s", c.Name, r, c.Word)
+		}
+		tr := Transfer{Device: device, Session: [16]byte{1}, Link: 1, ID: 1, Dir: Down, Folder: KnownDownloads, Name: c.Name, Size: 1, Cap: MaxCap}
+		if r := sameAnswer(tr, device, 1, [16]byte{1}); r.String() != c.Word {
+			t.Errorf("the service, %q: %v, want %s", c.Name, r, c.Word)
 		}
 	}
 }

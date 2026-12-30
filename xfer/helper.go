@@ -59,8 +59,16 @@ type Dir interface {
 	// FinalPath: GetFinalPathNameByHandle's answer, normalised to "X:\..." for
 	// a local volume and "\\host\share\..." for a network one.
 	FinalPath() (string, error)
-	Remote() bool       // a network or mapped drive
-	FileSystem() string // "NTFS", "ReFS", "FAT32", "exFAT" ...
+	Remote() bool // a network or mapped drive
+	// Removable: Windows calls the drive a removable disk (a USB stick, a memory card). A
+	// USB hard disk is a fixed one to Windows, and so is a cloud service's drive.
+	Removable() bool
+	// USB: Windows says that the disk under this folder's volume is connected by USB. False
+	// when it does not say.
+	USB() bool
+	// FileSystem: "NTFS", "ReFS", "FAT", "FAT32", "exFAT" ...; "no-streams": a volume of any
+	// other name that keeps no streams; "unknown": Windows does not say.
+	FileSystem() string
 	Free() (free, total uint64, err error)
 	// Exists: an entry of that name, opened relative to the handle (an 8.3
 	// name of another file answers yes; a link is not followed).
@@ -84,6 +92,9 @@ type Dir interface {
 	// opened relative to the handle.
 	RemovePart(name string) error
 	List(max int) (entries []Entry, more int, err error)
+	// Erase (a paste's folder only, cliphelp.go): a file, a link itself, or an EMPTY folder, relative to the
+	// handle, never followed. A folder with something in it is refused by the file system.
+	Erase(name string) error
 	// ReadItem: what the entry's OWN handle says of it (never followed, opened for
 	// its attributes only, which no other program's sharing refuses). The folder's
 	// record of a file can be old.
@@ -221,6 +232,7 @@ var (
 	ErrGone     = errors.New("the file was removed") // e.g. by the security software
 	ErrInUse    = errors.New("another program has it open")
 	ErrNotEmpty = errors.New("the folder is not empty")
+	ErrDiskFull = errors.New("the disk is full")
 	// ErrAnotherName: the name given is another file's 8.3 alias.
 	ErrFolderLeft  = errors.New("a folder was made and could not be removed")
 	ErrAnotherName = errors.New("exists under another name")
@@ -254,8 +266,11 @@ func mapErr(err error) Result {
 
 // ServeHelper is the helper process's loop: one request, one answer, until
 // its stdin ends. It holds at most one open upload and one open download.
-func ServeHelper(r io.Reader, w io.Writer, fs FS) error {
-	h := &helperState{fs: fs}
+func ServeHelper(r io.Reader, w io.Writer, fs FS) error { return ServeHelperClip(r, w, fs, nil) }
+
+// ServeHelperClip: clip (cliphelp.go) is the user's clipboard, nil where this program has no paste of files.
+func ServeHelperClip(r io.Reader, w io.Writer, fs FS, clip Clip) error {
+	h := &helperState{fs: fs, clip: clip}
 	defer h.closeAll()
 	for {
 		typ, p, err := readPipe(r, MaxPipe)
@@ -280,16 +295,21 @@ type helperState struct {
 	upFile PartFile
 	name   string
 	size   uint64
+	// unmarked: it goes to a disk that cannot keep the internet mark (takesUnmarked)
+	unmarked bool
 	// the open download
 	downDir  Dir
 	downFile ReadFile
 	asks     driveAsks
-	people   lastProfiles // the support program's (rules_support.go)
+	people   lastProfiles // each program's own (rules_support.go, rules_managed.go)
+	clip     Clip
+	paste    pasteState // cliphelp.go
 }
 
 func (h *helperState) closeAll() {
 	h.closeUp(false)
 	h.closeDown()
+	h.letGo()
 }
 
 func (h *helperState) closeUp(del bool) {
@@ -336,6 +356,12 @@ func (h *helperState) do(typ byte, p []byte) (Result, []byte) {
 			return NotActive, nil
 		}
 		if _, err := h.upFile.WriteAt(r.b, int64(off)); err != nil {
+			if !supportRules { // that program's own ends delete it (ends_support.go)
+				h.closeUp(true) // nobody asks for it again: no part stays, and the next copy may start
+			}
+			if errors.Is(err, ErrDiskFull) { // of a write only: an action has no such word
+				return DiskFull, nil
+			}
 			return mapErr(err), nil
 		}
 		return OK, nil
@@ -404,6 +430,9 @@ func (h *helperState) do(typ byte, p []byte) (Result, []byte) {
 		}
 		defer d.Close()
 		return mapErr(d.RemovePart(name + PartSuffix)), nil
+	}
+	if res, body, is := h.doClip(typ, r); is {
+		return res, body
 	}
 	return h.doMore(typ, r)
 }
@@ -513,7 +542,7 @@ func (h *helperState) resolveBelow(folder, base string) (Dir, Result) {
 	if res != OK {
 		return nil, res
 	}
-	for _, c := range strings.Split(folder[len(base)+1:], `\`) {
+	for _, c := range strings.Split(strings.TrimPrefix(folder[len(base):], `\`), `\`) {
 		next, info, err := d.OpenChild(c)
 		d.Close()
 		if err != nil {
@@ -578,22 +607,33 @@ func (h *helperState) openUpIn(folder, name string, size, off uint64, replace bo
 	if res != OK {
 		return res
 	}
+	return h.openIn(d, name, size, off, replace, UnderKnown(folder), h.uploadPlace, 0)
+}
+
+// openIn: the part of name in d, which is ours to close. place judges the resolved folder. what: 0 for an ordinary
+// upload, or what a paste brings (cliphelp.go).
+func (h *helperState) openIn(d Dir, name string, size, off uint64, replace, known bool, place func(string) Result, what byte) Result {
 	// An upload lands only inside Downloads, Desktop or Documents of
 	// THIS user, judged on the RESOLVED path (a junction or an 8.3 name in
 	// the typed words leads nowhere else), never in Documents' PowerShell
 	// folders (profiles and modules run code)
-	if fp, err := d.FinalPath(); err != nil || h.uploadPlace(fp) != OK {
+	if fp, err := d.FinalPath(); err != nil || place(fp) != OK {
 		d.Close()
 		if err != nil {
 			return HelperFailed
 		}
-		return h.uploadPlace(fp)
+		return place(fp)
 	}
-	// A volume that cannot hold the mark is refused, never
-	// written unmarked (FAT32, exFAT: a USB stick).
-	if fs := d.FileSystem(); fs != "NTFS" && fs != "ReFS" {
+	// A volume that cannot hold the mark is refused, but for a managed
+	// PC's stick, memory card or USB disk (takesUnmarked)
+	unmarked, r := markOn(d)
+	if r != OK {
 		d.Close()
-		return NoMotW
+		return r
+	}
+	if fs := d.FileSystem(); (fs == "FAT" || fs == "FAT32") && size > fatFileMax {
+		d.Close()
+		return TooBig // now, and not after 4 GiB were copied
 	}
 	// Never a file Explorer cannot open or delete (the resolved path)
 	if fp, _ := d.FinalPath(); tooLong(joinFinal(fp, name+PartSuffix), MaxFilePathUnits) {
@@ -605,11 +645,7 @@ func (h *helperState) openUpIn(folder, name string, size, off uint64, replace bo
 		d.Close()
 		return mapErr(err)
 	}
-	keep := total / 20
-	if keep < 2<<30 {
-		keep = 2 << 30
-	}
-	if need := size - off; free < need || free-need < keep {
+	if need := size - off; free < need || free-need < spareRoom(d, total) {
 		d.Close()
 		return DiskFull
 	}
@@ -644,11 +680,11 @@ func (h *helperState) openUpIn(folder, name string, size, off uint64, replace bo
 		}
 		return r
 	}
-	if fp, err := f.FinalPath(); err != nil || h.badFinal(fp, UnderKnown(folder)) || h.uploadPlace(parentOf(fp)) != OK {
+	if fp, err := f.FinalPath(); err != nil || h.badFinal(fp, known) || place(parentOf(fp)) != OK {
 		if err != nil {
 			return undo(HelperFailed)
 		}
-		if h.badFinal(fp, UnderKnown(folder)) {
+		if h.badFinal(fp, known) {
 			return undo(StartupFolder)
 		}
 		return undo(UploadPlace)
@@ -657,17 +693,40 @@ func (h *helperState) openUpIn(folder, name string, size, off uint64, replace bo
 	}
 	// The mark BEFORE any data: there is never a moment where the
 	// file exists unmarked; the stream survives the rename.
-	if err := f.WriteStream("Zone.Identifier", []byte(MotW)); err != nil {
-		return undo(NoMotW)
+	if !unmarked {
+		if err := f.WriteStream("Zone.Identifier", []byte(MotW)); err != nil {
+			return undo(NoMotW)
+		}
 	}
-	if supportRules { // after the internet mark: a marked file's streams cannot be opened
+	if supportRules || what != 0 { // after the internet mark: a marked file's streams cannot be opened
 		if err := f.MarkDelete(); err != nil {
 			return undo(mapErr(err))
 		}
 	}
-	h.upDir, h.upFile, h.name, h.size = d, f, name, size
+	h.upDir, h.upFile, h.name, h.size, h.unmarked, h.paste.what = d, f, name, size, unmarked, what
 	return OK
 }
+
+// fatFileMax: the largest file FAT and FAT32 can hold. exFAT has no such end.
+const fatFileMax = 1<<32 - 1
+
+// markOn: whether a file made in d can say that it came from the internet. By the file
+// system's NAME: only the three that are known to keep no streams may go without
+// (takesUnmarked); on NTFS and ReFS a mark that cannot be written is a refusal.
+func markOn(d Dir) (unmarked bool, r Result) {
+	switch d.FileSystem() {
+	case "NTFS", "ReFS":
+		return false, OK
+	case "FAT", "FAT32", "exFAT":
+		if takesUnmarked(d) {
+			return true, OK
+		}
+	}
+	return false, NoMotW
+}
+
+// spare: what a copy leaves free on a disk that Windows itself may need.
+func spare(total uint64) uint64 { return max(total/20, 2<<30) }
 
 // joinFinal: a name in the folder whose final path is fp.
 func joinFinal(fp, name string) string { return strings.TrimRight(fp, `\`) + `\` + name }
@@ -701,7 +760,7 @@ func (h *helperState) mkdir(folder, name, base string) Result {
 	if CheckFolderName(name) != "" {
 		return ExplorerFile
 	}
-	if CheckUploadFolder(folder) != "" || CheckUploadFolder(folder+`\`+name) != "" {
+	if CheckUploadFolder(folder) != "" || CheckUploadFolder(below(folder, name)) != "" {
 		return UploadPlace
 	}
 	d, res := h.resolveBelow(folder, base)
@@ -716,8 +775,8 @@ func (h *helperState) mkdir(folder, name, base string) Result {
 	if r := h.uploadPlace(fp); r != OK {
 		return r
 	}
-	if fs := d.FileSystem(); fs != "NTFS" && fs != "ReFS" {
-		return NoMotW // the files inside could not carry the mark (target-wide)
+	if _, r := markOn(d); r != OK {
+		return r // the files inside could not carry the mark (target-wide)
 	}
 	want := joinFinal(fp, name)
 	if tooLong(want, MaxFolderPathUnits) {
@@ -744,8 +803,8 @@ func (h *helperState) mkdir(folder, name, base string) Result {
 	if err == nil {
 		bad = OK
 		switch {
-		case h.judge(m, folder+`\`+name) != OK:
-			bad = h.judge(m, folder+`\`+name)
+		case h.judge(m, below(folder, name)) != OK:
+			bad = h.judge(m, below(folder, name))
 		case h.uploadPlace(mp) != OK:
 			bad = h.uploadPlace(mp)
 		case tooLong(mp, MaxFolderPathUnits):
@@ -784,7 +843,7 @@ func (h *helperState) existing(d Dir, folder, name string) Result {
 	if !sameName(info.RealName, name) {
 		return ExistsUnderAnotherName
 	}
-	if r := h.judge(c, folder+`\`+name); r != OK {
+	if r := h.judge(c, below(folder, name)); r != OK {
 		return r
 	}
 	cp, err := c.FinalPath()
@@ -800,10 +859,6 @@ func (h *helperState) existing(d Dir, folder, name string) Result {
 	return Exists // a plain folder of that name: used, merged into
 }
 
-// uploadPlace: OK when the resolved folder fp is one of this user's
-// three known folders or below one, and not below Documents\WindowsPowerShell
-// or Documents\PowerShell (compared on the resolved Documents, and on the
-// resolved PowerShell folders where they exist: one may be a junction).
 func parentOf(fp string) string {
 	if i := strings.LastIndexByte(fp, '\\'); i > 0 {
 		return fp[:i]
@@ -811,33 +866,31 @@ func parentOf(fp string) string {
 	return fp
 }
 
+// uploadPlace: OK when something may be changed in the resolved folder fp: never in
+// a Recycle Bin's own folder (inBin), never below Documents\WindowsPowerShell or Documents\PowerShell (compared on the resolved
+// Documents, and on the resolved PowerShell folders where they exist: one may be a
+// junction). In the support program only inside this user's three known folders, and never
+// in AppData (elsewhere).
 func (h *helperState) uploadPlace(fp string) Result {
+	if h.inBin(fp) {
+		return UploadPlace
+	}
 	inside := false
-	var docs string
+	docs := ""
 	for _, w := range []string{KnownDownloads, KnownDesktop, KnownDocuments} {
 		root := h.resolvedKnown(w)
-		if root == "" {
-			continue
-		}
-		if under(fp, root) {
+		if root != "" && under(fp, root) {
 			inside = true
 		}
 		if w == KnownDocuments {
 			docs = root
 		}
 	}
-	if !inside {
-		return UploadPlace
+	if r := h.elsewhere(fp, inside); r != OK {
+		return r
 	}
-	// Never the profile's AppData, through whatever known folder it is reached
-	// (Documents redirected to the profile's root makes known:documents\AppData
-	// a path inside a known folder; its Local\Microsoft\WindowsApps is on the
-	// PATH and programs load from Local\Programs). Compared on the resolved
-	// AppData folders and on <profile>\AppData.
-	for _, root := range h.appData() {
-		if under(fp, root) {
-			return UploadPlace
-		}
+	if docs == "" { // it cannot be opened now: by its name then
+		docs, _ = h.fs.Known(KnownDocuments)
 	}
 	if docs != "" {
 		for _, p := range h.powerShell(docs) {
@@ -847,6 +900,44 @@ func (h *helperState) uploadPlace(fp string) Result {
 		}
 	}
 	return OK
+}
+
+// inBin: the resolved path p is a Recycle Bin's own folder, or in it. What lies there is an
+// item and its note, made by Windows: a changed one restores wrongly or not at all, and
+// "in this user's bin" would prove nothing of a delete (act.go, rule 14). The bin is in the
+// root of a volume, so also where one is mounted in a folder, and in the root of a
+// redirected folder: on a share every folder of that name counts. A copy of an old disk may
+// hold one like any other folder.
+func (h *helperState) inBin(p string) bool {
+	parts := strings.Split(p, `\`)
+	for i, c := range parts {
+		if i > 0 && strings.EqualFold(c, binFolder) && (strings.HasPrefix(p, `\\`) || h.volumeRoot(strings.Join(parts[:i], `\`))) {
+			return true
+		}
+	}
+	return false
+}
+
+// volumeRoot: the local folder p ("C:" is the root of C) is where a volume begins, or nobody
+// can tell.
+func (h *helperState) volumeRoot(p string) bool {
+	if len(p) == 2 {
+		return true
+	}
+	volume := func(p string) (uint32, bool) {
+		if len(p) == 2 {
+			p += `\`
+		}
+		d, err := h.fs.OpenDir(p)
+		if err != nil {
+			return 0, false
+		}
+		defer d.Close()
+		return d.Volume(), true
+	}
+	v, ok := volume(p)
+	up, okUp := volume(parentOf(p))
+	return !ok || !okUp || v != up
 }
 
 // powerShell: PowerShell's own folders below the resolved Documents, as named
@@ -934,19 +1025,20 @@ func (h *helperState) badFinal(fp string, known bool) bool {
 // to the directory): gone or another file = removed, probably by the
 // security software when the file was closed.
 //
-// In the support program the part carries its delete mark until everything but the
+// In the support program, and for a paste, the part carries its delete mark until everything but the
 // rename is done, and the internet mark can only be looked at after that. Nothing may
 // set the delete mark once the file has its name.
 func (h *helperState) finish(want []byte, replace bool) Result {
 	d, f, name := h.upDir, h.upFile, h.name
 	h.upFile, h.upDir = nil, nil
 	defer d.Close()
+	marked := supportRules || h.paste.what != 0
 	fail := func(r Result) Result {
 		f.Delete()
 		f.Close()
 		return r
 	}
-	if !supportRules && !f.HasStream("Zone.Identifier") { // the mark must still be there (a resumed part too)
+	if !marked && !h.unmarked && !f.HasStream("Zone.Identifier") { // the mark must still be there (a resumed part too)
 		return fail(NoMotW)
 	}
 	hs := sha256.New()
@@ -978,7 +1070,11 @@ func (h *helperState) finish(want []byte, replace bool) Result {
 			return fail(ExistsUnderAnotherName)
 		}
 	}
-	if supportRules {
+	if w := h.paste.what; w == ClipPicture || w == ClipText {
+		h.hold(f)
+		return OK
+	}
+	if marked {
 		if err := f.ClearDelete(); err != nil {
 			return fail(mapErr(err))
 		}
@@ -1084,26 +1180,33 @@ const listReadMost = time.Second
 // that is open or was written through another hard link, and what a page sends
 // back is compared with the handle. Only where the handle is still the listed item
 // (its id); a cloud file whose data is not on the disk is left alone. It stops
-// after most and says how many it read. Exported for tests, which measure it.
-func ReadAgain(d Dir, es []Entry, most time.Duration) (read int) {
+// after most and says how many it read, and whether that was all of them: false when one
+// file's size is still only the folder's word. Exported for tests, which measure it.
+func ReadAgain(d Dir, es []Entry, most time.Duration) (read int, all bool) {
 	fs := d.FileSystem()
 	began := time.Now()
+	all = true
 	for i := range es {
 		e := &es[i]
-		if e.Dir || e.Link || e.Cloud || e.ID == "" {
+		if e.Dir || e.Link || e.Cloud {
+			continue
+		}
+		if e.ID == "" {
+			all = false
 			continue
 		}
 		if time.Since(began) >= most {
-			break
+			return read, false
 		}
 		read++
 		n, err := d.ReadItem(e.Name)
 		if err != nil || n.Folder || n.Link || decimal(ItemFileID(fs, n.High, n.Low)) != e.ID {
+			all = false
 			continue
 		}
 		e.Size, e.Written, e.Modified = int64(n.Size), decimal(n.Written), fromWinTime(n.Written)
 	}
-	return read
+	return read, all
 }
 
 // fromWinTime: Windows' time (100 ns since 1601) as the list shows it.

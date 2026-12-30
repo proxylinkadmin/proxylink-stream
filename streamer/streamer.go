@@ -1349,6 +1349,9 @@ func (x *sess) run() (err error) {
 	if cfg.NewInjector != nil && listed(r.view) {
 		h.Outputs = 1 // this PC lists its screens and shows another one when asked
 	}
+	if cfg.SeatService != nil && cfg.NewInjector != nil {
+		h.Lock = 1 // a managed PC with input: its service has the user's helper lock it
+	}
 	x.hello = h
 	if cfg.SeatService != nil {
 		h.Seats = pcctl.MaxSeats

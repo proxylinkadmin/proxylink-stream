@@ -34,11 +34,17 @@ const noUser = "no_user"
 // nobody: Server.files when no seat has Files.
 const nobody = -1
 
-func isClip(typ byte, p []byte) bool {
+func isClip(typ byte, p []byte) bool { return clipKind(typ, p) != 0 }
+
+// clipKind: which request of the clipboard's this is, whoever asks; 0: none.
+func clipKind(typ byte, p []byte) byte {
 	if typ == TSeat && len(p) >= 3 {
 		typ = p[2]
 	}
-	return typ == TClipPut || typ == TClipGet
+	if typ == TClipPut || typ == TClipGet || typ == TClipFiles {
+		return typ
+	}
+	return 0
 }
 
 // ---- the worker's side ----
@@ -68,10 +74,15 @@ func (s *SeatClient) Renew(n [grant.NonceLen]byte, box [grant.BoxLen]byte, wire 
 	r, _ := s.ask(TRenew, renewBody(n, box, wire))
 	return r
 }
-func (s *SeatClient) SAS() input.Result { r, _ := s.ask(TSAS, nil); return r }
-func (s *SeatClient) SASPolicy() string { return s.c.SASPolicy() }
+func (s *SeatClient) SAS() input.Result  { r, _ := s.ask(TSAS, nil); return r }
+func (s *SeatClient) Lock() input.Result { r, _ := s.ask(TLock, nil); return r }
+func (s *SeatClient) SASPolicy() string  { return s.c.SASPolicy() }
 func (s *SeatClient) ClipPut(u []uint16) input.Result {
 	r, _ := s.ask(TClipPut, unitsBytes(u))
+	return r
+}
+func (s *SeatClient) ClipFiles(what byte, paste, count uint32) input.Result {
+	r, _ := s.ask(TClipFiles, clipFilesBody(what, paste, count))
 	return r
 }
 func (s *SeatClient) ClipGet() ([]uint16, input.Result) { return asUnits(s.ask(TClipGet, nil)) }
@@ -154,7 +165,7 @@ func (s *Server) seatHandle(p []byte) (input.Result, []byte) {
 			return input.BadBody, nil
 		}
 		return s.noticeProduct(n, nonce, box, dev, wire)
-	case TFiles, TRenew, TEnd, TSAS, TClipPut, TClipGet:
+	case TFiles, TRenew, TEnd, TSAS, TLock, TClipPut, TClipFiles, TClipGet:
 		if who == nil {
 			return input.NoRight, nil
 		}
@@ -215,7 +226,7 @@ func (s *Server) endOne(who *record, revoke bool) {
 		s.endSession(revoke)
 		return
 	}
-	had := who.rights != 0
+	had, session := who.rights != 0, who.session
 	hadFiles := had && s.filesSeat() == who
 	who.rights, who.expiry, who.starts = 0, time.Time{}, 0
 	for i, r := range s.more {
@@ -245,6 +256,7 @@ func (s *Server) endOne(who *record, revoke bool) {
 		s.OnSessionEnd(revoke)
 	}
 	if had {
+		s.personEnd(session)
 		s.redraw()
 	}
 }
@@ -268,7 +280,7 @@ func (s *Server) giveFiles(who *record, p []byte) input.Result {
 		return input.Applied
 	}
 	defer s.mu.Unlock()
-	if !who.rights.FilesUsable() || who.guest() {
+	if !who.rights.FilesUsable() {
 		return input.NoRight
 	}
 	if has != nil && has != who && has.rights.FilesUsable() {

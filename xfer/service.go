@@ -73,6 +73,8 @@ type Service struct {
 	// nil: an action is helper_failed.
 	StartActor func(user string) (io.ReadCloser, io.WriteCloser, func(), error)
 	Logf       func(string, ...any)
+	// OnDown (optional): a download has opened: a file of this PC begins to leave it. Never its name.
+	OnDown func()
 	// Person, EndWait: the support program only (rules_support.go, ends_support.go).
 	// Person: the SID all files are bound to, for as long as this Service lives; with
 	// no Person or no User nobody gets files. EndWait: the most the end of a session may
@@ -117,7 +119,13 @@ type Service struct {
 	// for a slow request and end the helper instead (lockHelper)
 	hsemOnce sync.Once
 	hsem     chan struct{}
-	ends     ends // the support program's deleting ends (ends_support.go)
+	pastes   pastes // clipsvc.go
+	// Sweep: the service's one (clipsweep.go); nil in the support program, which has no pastes, and in tests.
+	Sweep *Sweeper
+	// PasteKeep: how long the folder of a paste stays when a newer one is on the clipboard, or when its session
+	// ended (0 = DefaultPasteKeep).
+	PasteKeep time.Duration
+	ends      ends // the support program's deleting ends (ends_support.go)
 
 	Counts struct {
 		Refused, Started, Done, HelperStarts, HelperKilled, Lists, Removed, EndDeleted uint64
@@ -141,7 +149,7 @@ const (
 	DefaultSlowWait = 60 * time.Second
 	// FinishRate: the slowest disk the final hash of an upload is allowed for,
 	// in bytes a second: a commit's answer gets SlowWait plus its size at this
-	// rate (1 GiB: about 2 minutes more).
+	// rate (1 GiB: about 2 minutes more, 50 GiB: 107).
 	FinishRate = 8 << 20
 	// MaxSlowRestarts: helpers a session may start again after one was ended
 	// only for being slow (beside the two starts every session has).
@@ -186,7 +194,7 @@ func (s *Service) slowWait() time.Duration {
 // answerWait: how long the helper may take to answer op.
 func (s *Service) answerWait(op byte) time.Duration {
 	switch op {
-	case HOpen, HOpenDown, HList, HRead, HClean, HFinish:
+	case HOpen, HOpenDown, HList, HRead, HClean, HFinish, HClipOpen:
 		return s.slowWait()
 	case HMkdir: // an action's clock
 		return min(s.slowWait(), ActionRunMax)
@@ -512,7 +520,7 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 		}
 	}()
 	// used even when refused: one try per signature
-	if r := deliver(&s.spent, t, sameAnswer(t, s.Device, v.Link, v.Session), v.usable, func() Result {
+	if r := deliver(&s.spent, t, sameAnswer(t, s.Device, v.Link, v.Session), v.usable, func() Result { return pasteAllowed(t, v.Rights) }, func() Result {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if *slot != nil || t.Dir != Down && s.upTaken {
@@ -584,6 +592,10 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 		req = binary.BigEndian.AppendUint64(req, t.Offset)
 		req = append(req, b2b(t.Replace))
 		req = appendStr(req, base)
+		if what, n, clip := ClipFolder(t.Folder); clip {
+			s.Sweep.hold(t.Session)
+			op, req = HClipOpen, pasteOpen(t, n, what)
+		}
 	} else {
 		op = HOpenDown
 		req = appendStr(appendStr(nil, t.Folder), t.Name)
@@ -592,6 +604,10 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 	res, _ := s.helperDo(op, req, 0, look)
 	opened(res)
 	if res != OK {
+		if isPaste(t) && s.pastesOf(t.Session) == nil {
+			s.Sweep.release(t.Session)
+			s.Sweep.Soon() // its folder may be there
+		}
 		return s.refuse(s.wordOf(v, res))
 	}
 	a := &active{t: t, next: t.Offset, resumed: t.Offset > 0}
@@ -601,11 +617,27 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 	s.mu.Lock()
 	if s.session != v.Session {
 		s.mu.Unlock()
+		if isPaste(t) && s.pastesOf(t.Session) == nil {
+			s.Sweep.release(t.Session)
+			s.Sweep.Soon()
+		}
 		return s.refuse(SessionEnded)
 	}
 	*slot = a
 	s.Counts.Started++
+	user = s.user
 	s.mu.Unlock()
+	if s.pasteBegan(t, user) {
+		s.mu.Lock()
+		over := s.session != v.Session
+		s.mu.Unlock()
+		if over { // it ended just now, before there was a record to end
+			s.EndPastes(v.Session)
+		}
+	}
+	if t.Dir == Down && s.OnDown != nil {
+		s.OnDown()
+	}
 	return OK, nil
 }
 
@@ -711,6 +743,7 @@ func (s *Service) commit(v SessionView, p []byte) (Result, []byte) {
 		return s.refuse(res)
 	}
 	s.finished(a)
+	s.pasteCame(a.t)
 	s.mu.Lock()
 	s.Counts.Done++
 	s.mu.Unlock()
@@ -799,8 +832,8 @@ func (s *Service) abort(p []byte) (Result, []byte) {
 	if a == nil {
 		return NotActive, nil
 	}
-	if mode == AbortKeep && a.t.Dir == Up && (a.next == 0 || supportRules) {
-		mode = AbortDelete // nothing written: nothing to resume; and in the support program never
+	if mode == AbortKeep && a.t.Dir == Up && (a.next == 0 || supportRules || isPaste(a.t)) {
+		mode = AbortDelete // nothing written: nothing to resume; and in the support program and of a paste never
 	}
 	s.drop(a)
 	if mode == AbortKeep && a.t.Dir == Up {
@@ -1114,6 +1147,7 @@ func (s *Service) ensureHelper() (*fhelper, Result) {
 	s.mu.Lock()
 	s.help = h
 	s.mu.Unlock()
+	s.Sweep.Soon()
 	return h, OK
 }
 

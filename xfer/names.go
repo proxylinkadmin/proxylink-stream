@@ -36,7 +36,7 @@ import (
 //
 // A folder is either a known folder word (KnownDownloads ...), optionally
 // followed by folders below it ("known:downloads\a\b"), or an absolute
-// local path "X:\a\b" (uploads: known folders only, CheckUploadFolder): a drive letter, ":" ONLY at index 1, backslashes only,
+// local path "X:\a\b" (what is changed in the support program: known folders only, CheckUploadFolder): a drive letter, ":" ONLY at index 1, backslashes only,
 // every component a valid name. Refused: UNC (\\host\share), device paths
 // (\\?\, \\.\), drive-relative "C:foo", forward slashes, "." and ".."
 // components, a trailing backslash except on the root, over MaxFolderBytes.
@@ -76,8 +76,8 @@ const (
 	RefFolder    = "folder_not_a_local_path"
 	RefFolderLen = "folder_too_long"
 	RefNetwork   = "folder_network_path"
-	// An upload goes only into Downloads, Desktop or Documents (and
-	// folders below them), never into Documents\WindowsPowerShell or
+	// The support program: an upload goes only into Downloads, Desktop or
+	// Documents (and folders below them). Both programs: never into Documents\WindowsPowerShell or
 	// Documents\PowerShell (profiles and modules run code).
 	RefUploadPlace      = "upload_only_to_downloads_desktop_documents"
 	RefUploadPowerShell = "upload_powershell_folder"
@@ -85,36 +85,6 @@ const (
 	// display (it can make the PC authenticate to another host).
 	RefExplorerFile = "name_explorer_reads_this_file"
 )
-
-// ExplorerFilesAllowed is a product switch: off
-// (the default, the stricter answer) = an upload named
-// *.url, *.lnk, *.scf, *.library-ms, *.searchConnector-ms or desktop.ini is
-// refused by NAME at every gate (the authorise stand-in, the worker, the
-// service, the helper). Explorer reads these when the folder is shown, and an
-// icon or target of \\host\x makes the PC authenticate to that host; the
-// Desktop is always shown.
-var ExplorerFilesAllowed = false
-
-// They include the four theme and web-shortcut names.
-var explorerExts = []string{".URL", ".LNK", ".SCF", ".LIBRARY-MS", ".SEARCHCONNECTOR-MS",
-	".THEME", ".THEMEPACK", ".DESKTOPTHEMEPACK", ".WEBSITE"}
-
-// loadedExts: "a file another program loads by
-// name without the user choosing it". An installer the user starts in
-// Downloads loads a DLL beside it; an .exe reads its .config, .manifest and
-// .local; a DirectShow filter (.ax), a codec (.acm), an input method (.ime),
-// a telephony provider (.tsp) and a resource library (.rll) are LoadLibrary
-// targets too. Refused for an UPLOAD whatever the customer's Explorer switch says.
-// While Classic Files (UltraVNC writes anywhere, any name) sits beside this,
-// the rule protects against a mistake and a compromised page, edge or ingest,
-// not against the technician; it is the boundary on a PC with no UltraVNC.
-var loadedExts = []string{".DLL", ".OCX", ".CPL", ".DRV", ".SYS", ".MUI", ".AX", ".ACM", ".IME", ".TSP", ".RLL", ".LOCAL", ".MANIFEST", ".CONFIG"}
-
-// short3: the refused THREE-letter extensions. Windows gives "x.dllx" the
-// 8.3 alias X~1.DLL, which a "*.dll" enumeration finds, so an extension that
-// BEGINS with one of these is refused like the extension itself.
-var short3Explorer = []string{"URL", "LNK", "SCF"}
-var short3Loaded = []string{"DLL", "OCX", "CPL", "DRV", "SYS", "MUI", "ACM", "IME", "TSP", "RLL"}
 
 // RefLoadedFile: the name is of that class.
 const RefLoadedFile = "name_loaded_by_other_programs"
@@ -136,8 +106,8 @@ const (
 )
 
 // CheckFolderName: the name of a folder the PC is
-// asked to MAKE. CheckUploadName (so a folder named desktop.ini, x.lnk or
-// setup.exe.local, DotLocal DLL redirection beside setup.exe, is refused like
+// asked to MAKE. CheckUploadName (so in the support program a folder named desktop.ini,
+// x.lnk or setup.exe.local, DotLocal DLL redirection beside setup.exe, is refused like
 // the file it looks like), plus the ".{GUID}" shell-object rule. The
 // PowerShell folder names below Documents are refused by CheckUploadFolder on
 // the joined path (the words) and by the helper on the RESOLVED parent.
@@ -189,54 +159,14 @@ func sameName(a, b string) bool { return strings.ToUpper(a) == strings.ToUpper(b
 // (grant.Rights.FilesUsable: files AND input unless grant.FilesWithoutInput).
 func FilesAllowed(r grant.Rights) bool { return r.FilesUsable() }
 
-// CheckUploadName: CheckName, plus the Explorer-file rule and the
-// loaded-by-name class for an UPLOAD. Case per character, as isPartName.
+// CheckUploadName: CheckName, plus the kinds of file this program refuses for an
+// UPLOAD (refusedKind): none on a managed PC (rules_managed.go), Explorer's and the
+// loaded-by-name ones in the support program (rules_support.go).
 func CheckUploadName(n string) string {
 	if r := CheckName(n); r != "" {
 		return r
 	}
-	u := strings.ToUpper(n)
-	if !ExplorerFilesAllowed && explorerFile(u) {
-		return RefExplorerFile
-	}
-	ext := extOf(u)
-	for _, e := range loadedExts {
-		if strings.HasSuffix(u, e) {
-			return RefLoadedFile
-		}
-	}
-	for _, e := range short3Loaded {
-		if strings.HasPrefix(ext, e) {
-			return RefLoadedFile
-		}
-	}
-	return ""
-}
-
-// extOf: after the LAST dot, without it; "" when there is none.
-func extOf(u string) string {
-	if i := strings.LastIndexByte(u, '.'); i >= 0 {
-		return u[i+1:]
-	}
-	return ""
-}
-
-// explorerFile: u (upper-cased) names a file Explorer reads when it shows the folder.
-func explorerFile(u string) bool {
-	if u == "DESKTOP.INI" {
-		return true
-	}
-	for _, e := range explorerExts {
-		if strings.HasSuffix(u, e) {
-			return true
-		}
-	}
-	for _, e := range short3Explorer {
-		if strings.HasPrefix(extOf(u), e) {
-			return true
-		}
-	}
-	return false
+	return refusedKind(n)
 }
 
 // isPartName: the name ends in our part suffix. Case is compared as the
@@ -255,15 +185,16 @@ func knownRoot(f string) (word, sub string, ok bool) {
 
 // CheckUploadFolder: where an UPLOAD may go, judged on the words
 // (the authorise step's copy; the helper judges the RESOLVED path again):
-// a known folder word, optionally with folders below it, never an absolute
-// path, never Documents\WindowsPowerShell or Documents\PowerShell.
+// a known folder word, optionally with folders below it, never
+// Documents\WindowsPowerShell or Documents\PowerShell. An absolute path too on a
+// managed PC, never in the support program (elsewhereWord).
 func CheckUploadFolder(f string) string {
 	if r := CheckFolder(f); r != "" {
 		return r
 	}
 	word, sub, ok := knownRoot(f)
 	if !ok {
-		return RefUploadPlace
+		return elsewhereWord
 	}
 	if word == KnownDocuments && sub != "" {
 		first, _, _ := strings.Cut(sub, `\`)
@@ -279,6 +210,10 @@ func CheckUploadFolder(f string) string {
 func powerShellDir(n string) bool {
 	return strings.EqualFold(n, "WindowsPowerShell") || strings.EqualFold(n, "PowerShell")
 }
+
+// below: the folder or file name in f. A drive's root ("D:\") already ends in the
+// backslash that parts them.
+func below(f, name string) string { return strings.TrimSuffix(f, `\`) + `\` + name }
 
 func IsKnownFolder(f string) bool {
 	return f == KnownDownloads || f == KnownDesktop || f == KnownDocuments
@@ -397,6 +332,9 @@ func isDriveLetter(b byte) bool { return b >= 'A' && b <= 'Z' || b >= 'a' && b <
 // never the folder's last part (it can be a person's name). The full path,
 // which holds a Windows user name, lives on the transfer row only.
 func FolderWord(f string) string {
+	if _, _, ok := ClipFolder(f); ok {
+		return "the clipboard"
+	}
 	w, sub, ok := knownRoot(f)
 	if !ok {
 		return "another folder"

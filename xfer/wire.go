@@ -169,6 +169,16 @@ func readPipe(r io.Reader, max int) (byte, []byte, error) {
 //	'L' folder(2+)                                          list -> volume(4) and the listing
 //	'K' folder(2+) name(2+)                                 delete one old part
 //
+//	'Q' session(16) paste(4) what(1) name(2+) size(8)       open a paste's upload (cliphelp.go; so are these five)
+//	'N' first(4) count(2) { name(2+) size(8) } x count      the files of the paste that 'B' puts, in pieces
+//	'B' session(16) paste(4) what(1) count(4) mark(16)      put it on the user's clipboard
+//	'E' mark(16)                                            empty the clipboard, if it still holds that
+//	'Y' session(16) paste(4)                                delete the folder of one paste (0: of the session)
+//	'S' keep(4, ms) count(2) { session(16) } count(2) { mark(16) }
+//	                                                        what is nobody's: the clipboard, when it holds a mark of ours
+//	                                                        that is not named, and the folders of sessions that are not
+//	                                                        named, once they are older than keep (clipsweep.go)
+//
 // service -> the one-shot process of a rename or a delete (act.go), id(4) | ...:
 //
 //	'Z' direction(1) flags(1) kind(1) size(8) written(8) id(8) listed(4) new(2+) folder(2+) name(2+)
@@ -198,6 +208,13 @@ const (
 	HClean    = 'K'
 	HMkdir    = 'M'
 	HAct      = 'Z'
+
+	HClipOpen  = 'Q'
+	HClipNames = 'N'
+	HClipPut   = 'B'
+	HClipEmpty = 'E'
+	HClipClean = 'Y'
+	HClipSweep = 'S'
 
 	AbortDelete byte = 1
 	AbortKeep   byte = 2

@@ -30,7 +30,7 @@ type FileConn interface {
 // at a time, an answer with the id it sent, within Wait (a write, an abort, a
 // download's end; 0 = 15 s) or SlowWait (a transfer's open, a listing, a read,
 // a clean; 0 = the service's DefaultSlowWait + 15 s); a commit gets SlowWait
-// plus the final hash of the largest transfer at FinishRate. Each is longer
+// plus the final hash of ITS file at FinishRate. Each is longer
 // than the service's own wait for the helper, so the service's answer (its
 // helper_failed included) is the one the worker reads.
 //
@@ -75,7 +75,7 @@ func NewClient(r io.Reader, w io.Writer) *Client {
 	return c
 }
 
-func (c *Client) waitFor(typ byte) time.Duration {
+func (c *Client) waitFor(typ byte, p []byte) time.Duration {
 	fast := c.Wait
 	if fast <= 0 {
 		fast = 15 * time.Second // the service's own helper waits are 2 x 5 s
@@ -88,7 +88,11 @@ func (c *Client) waitFor(typ byte) time.Duration {
 	case TTransfer, TList, TRead, TClean, TMkdir:
 		return max(slow, fast)
 	case TCommit:
-		return max(slow, fast) + time.Duration(MaxCap/FinishRate)*time.Second
+		size := uint64(MaxCap)
+		if len(p) == CommitLen {
+			size = min(size, binary.BigEndian.Uint64(p[24:])) // Commit.Size
+		}
+		return max(slow, fast) + time.Duration(size/FinishRate)*time.Second
 	}
 	return fast
 }
@@ -147,7 +151,7 @@ func (c *Client) Ask(typ byte, p []byte) (Result, []byte) {
 	if c.write(typ, id, p) != nil {
 		return Busy, nil
 	}
-	t := time.NewTimer(c.waitFor(typ))
+	t := time.NewTimer(c.waitFor(typ, p))
 	defer t.Stop()
 	for {
 		select {
@@ -542,6 +546,7 @@ func (w *Worker) transfer(ctx context.Context, p []byte, came time.Time) {
 	// the id first, then what can change with time (gate.go)
 	if r := deliver(w.Spent, t, sameAnswer(t, w.Device, w.Link, w.Session),
 		w.ok,
+		func() Result { return pasteAllowed(t, w.Rights) },
 		func() Result { return w.slotFree(t.Dir) },
 		func() Result { return w.mayStart(t.Dir) },
 		func() Result { return heldTooLong(t.Dir, came) }); r != OK {

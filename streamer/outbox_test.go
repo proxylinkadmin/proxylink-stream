@@ -81,12 +81,14 @@ type slowSvc struct {
 	puts, sas    atomic.Int32
 }
 
+func (s *slowSvc) ClipFiles(byte, uint32, uint32) input.Result { return s.ClipPut(nil) }
 func (s *slowSvc) ClipPut([]uint16) input.Result {
 	s.puts.Add(1)
 	s.once.Do(func() { close(s.entered); <-s.let })
 	return input.Applied
 }
-func (s *slowSvc) SAS() input.Result { s.sas.Add(1); return input.Applied }
+func (s *slowSvc) Lock() input.Result { return input.Applied }
+func (s *slowSvc) SAS() input.Result  { s.sas.Add(1); return input.Applied }
 
 // A put, a get and a Ctrl+Alt+Del wait behind a slow put when the server goes silent.
 // None of them runs, nothing of the clipboard is sent, each is answered "stopped"; the slow one, which ran, is

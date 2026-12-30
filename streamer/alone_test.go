@@ -6,7 +6,7 @@ package streamer_test
 // One person alone must not notice that a PC has seats (seats.go). This file was written and
 // recorded before there was any code of the seats: testdata/alone.golden is what the program said then to
 // the server, did to Windows and showed in the notice for the script below. The one difference allowed is the
-// word "seats":5 in the hello.
+// words "seats":5 and "lock":1 in the hello.
 //
 // Everything that is not the script is fixed: the random numbers (so nonces, keys, the SSRC), the service's
 // clock, the UDP port. The worker's own clock runs, because the script needs 30 s with a key held and 6 s of
@@ -229,6 +229,7 @@ func (r *aloneRig) read() {
 			r.l.mu.Unlock()
 		case pcctl.TypeHello:
 			p = bytes.Replace(p, []byte(`,"seats":5`), nil, 1)
+			p = bytes.Replace(p, []byte(`,"lock":1`), nil, 1)
 		case pcctl.TypeInputState:
 			var st pcctl.InputState
 			if json.Unmarshal(p, &st) != nil {

@@ -20,6 +20,10 @@ const (
 	// a file as coming from the internet. Version 3 carries no upload,
 	// so version 3 refuses it always; an upload with flags is version 4.
 	FlagNoMarkAccepted byte = 1 << 1
+	// FlagWhole (Delete of a folder to the bin only): with everything in it. A signed yes of
+	// the person, who was told how many items are in it (whole.go). Never with FlagPermanent,
+	// and never for the support program, whatever is signed (rules_support.go).
+	FlagWhole byte = 1 << 2
 
 	// KnownDrives: the folder word that lists the local drives. A LIST word
 	// only: CheckFolder and IsKnownFolder refuse it, so it is no place for a
@@ -50,7 +54,8 @@ func (t Transfer) ActionRule() string {
 	switch {
 	case t.Size != 0 || t.Cap != 0 || t.Offset != 0 || t.ResumeOf != 0 || t.Replace || t.Base != 0:
 		return RefMoves
-	case t.Flags&^FlagPermanent != 0, t.Flags != 0 && t.Dir != Delete:
+	case t.Flags != 0 && t.Dir != Delete,
+		t.Flags != 0 && t.Flags != FlagPermanent && (t.Flags != FlagWhole || t.Kind != KindFolder):
 		return RefFlags
 	}
 	switch t.Kind {
@@ -110,7 +115,7 @@ func CheckItem(folder, name string, kind byte) string {
 	case KindFile:
 		return ""
 	case KindFolder:
-		return CheckUploadFolder(folder + `\` + name)
+		return CheckUploadFolder(below(folder, name))
 	}
 	return RefKind
 }
@@ -131,7 +136,7 @@ func CheckRename(folder, name, newName string, kind byte) string {
 	if r := CheckFolderName(newName); r != "" {
 		return r
 	}
-	return CheckUploadFolder(folder + `\` + newName)
+	return CheckUploadFolder(below(folder, newName))
 }
 
 // CheckListFolder: what the LIST verb may name: a folder, or KnownDrives.

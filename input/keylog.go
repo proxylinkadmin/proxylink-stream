@@ -43,6 +43,9 @@ type Line struct {
 	Steps  []int16  `json:"steps,omitempty"` // wheel: vertical, horizontal (1/120 notch)
 	Dir    string   `json:"dir,omitempty"`   // clipboard: to_pc | from_pc
 	Length int      `json:"length,omitempty"`
+	// clipboard, to_pc: files | picture | text, and how many. Never a name, a size or what is in it.
+	What  string `json:"what,omitempty"`
+	Count uint32 `json:"count,omitempty"`
 	// A short insert: Windows inserted Inserted of Of events of this
 	// message (two per typed character), and nothing was sent twice.
 	Inserted *int   `json:"inserted,omitempty"`
@@ -63,6 +66,19 @@ func LayoutWord(lang uint16) string {
 		return fmt.Sprintf("%s %04X", n, lang)
 	}
 	return fmt.Sprintf("%04X", lang)
+}
+
+// PasteWord: what a KindClipFiles is of, for a log line.
+func PasteWord(what byte) string {
+	switch what {
+	case PasteFiles:
+		return "files"
+	case PastePicture:
+		return "picture"
+	case PasteText:
+		return "text"
+	}
+	return ""
 }
 
 type pend struct {
@@ -213,8 +229,12 @@ func (k *KeyLog) line(seq uint64, p pend, res string, lang uint16, n int, now ti
 		}
 	case KindSAS:
 		l.Kind = "ctrl_alt_del"
+	case KindLock:
+		l.Kind = "lock"
 	case KindClipPut:
 		l.Kind, l.Dir, l.Length = "clipboard", "to_pc", len(ev.Units)
+	case KindClipFiles:
+		l.Kind, l.Dir, l.What, l.Count = "clipboard", "to_pc", PasteWord(ev.What), ev.Count
 	case KindClipGet:
 		l.Kind, l.Dir, l.Length = "clipboard", "from_pc", n
 	default:

@@ -82,6 +82,51 @@ func (r *loopRun) run(d time.Duration) uint32 {
 	return 0
 }
 
+type fakeSweeper struct {
+	looks    []uint32
+	finished int
+	clean    bool
+	worker   func() int // how many workers run
+	running  int        // when it was finished
+}
+
+func (s *fakeSweeper) Look(_ time.Time, console uint32) { s.looks = append(s.looks, console) }
+func (s *fakeSweeper) Finish(most time.Duration) bool {
+	s.finished, s.running = s.finished+1, s.worker()
+	return s.clean && most > 0 && most <= 10*time.Second // Uninstall waits 10 s for the stop
+}
+
+// What a paste left is looked for from the start on, whoever is at the console, also while no worker may start; and once
+// more, for all of it, when the service ends, after its worker.
+func TestTheServiceLooksForWhatAPasteLeft(t *testing.T) {
+	for _, clean := range []bool{true, false} {
+		r := newLoopRun(1)
+		r.h.refuse = func(uint32) error { return errDenied }
+		s := &fakeSweeper{clean: clean, worker: func() int { return len(r.h.running()) }}
+		r.pastes = s
+		for _, sid := range []uint32{1, NoSession, 2} {
+			r.h.console = sid
+			r.step(r.now)
+		}
+		if fmt.Sprint(s.looks) != "[1 2]" {
+			t.Errorf("looked at %v", s.looks)
+		}
+		r.h.refuse = nil
+		r.run(time.Minute)
+		if len(r.h.running()) != 1 {
+			t.Fatal("the test needs a worker")
+		}
+		r.stop()
+		r.stop() // Execute's defer
+		if s.finished != 1 || s.running != 0 {
+			t.Errorf("finished %d times, with %d workers", s.finished, s.running)
+		}
+		if said := strings.Contains(strings.Join(r.log, "\n"), "may still be on this PC"); said == clean {
+			t.Errorf("clean %v: %q", clean, r.log)
+		}
+	}
+}
+
 var errDenied = errors.New("AssignProcessToJobObject: Access is denied.")
 
 // A test PC: the first user's worker, then another user at the console.

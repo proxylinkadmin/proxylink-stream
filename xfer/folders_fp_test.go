@@ -42,9 +42,9 @@ func TestFF5FolderNameRule(t *testing.T) {
 		"{645FF040-5081-101B-9F08-00AA002F954E}":               "", // no dot: no extension, Explorer shows a folder
 		"x.{645FF040-5081-101B-9F08-00AA002F954G}":             "",
 		"x.{645FF040-5081-101B-9F08-00AA002F954E}.txt":         "",
-		"setup.exe.local": RefLoadedFile, // DotLocal redirection beside setup.exe
-		"desktop.ini":     RefExplorerFile,
-		"x.lnk":           RefExplorerFile,
+		"setup.exe.local": strict(RefLoadedFile, ""), // DotLocal redirection beside setup.exe
+		"desktop.ini":     strict(RefExplorerFile, ""),
+		"x.lnk":           strict(RefExplorerFile, ""),
 		"a.":              RefTrailing,
 		"CON":             RefReserved,
 	} {
@@ -68,7 +68,7 @@ func TestMakeFolderTransferRules(t *testing.T) {
 	bad[1].Replace = true
 	bad[2].Name = "x.{645FF040-5081-101B-9F08-00AA002F954E}"
 	bad[3].Folder, bad[3].Name = KnownDocuments, "PowerShell"
-	bad[4].Folder = `C:\Users\anna`
+	bad[4].Folder = strict(`C:\Users\anna`, `\\host\share`)
 	bad[5].Folder = KnownDownloads + `\` + strings.Repeat("a", MaxFolderBytes-len(KnownDownloads)-2)
 	bad[6].Base = uint16(len(KnownDownloads) + 1)
 	bad[7].Dir = 4

@@ -104,11 +104,13 @@ func show(fs *token.FileSet, n ast.Node) string {
 // which the upload rule refuses. They name no program and start nothing; the
 // list is exact (file and literal), so a new mention anywhere still fails.
 var refusedFolderWords = map[string]bool{
-	"xfer/names.go|WindowsPowerShell":        true,
-	"xfer/names.go|PowerShell":               true,
-	"xfer/names.go|upload_powershell_folder": true,
-	"xfer/helper.go|WindowsPowerShell":       true,
-	"xfer/helper.go|PowerShell":              true,
+	"xfer/names.go|WindowsPowerShell":         true,
+	"xfer/names.go|PowerShell":                true,
+	"xfer/names.go|upload_powershell_folder":  true,
+	"xfer/helper.go|WindowsPowerShell":        true,
+	"xfer/helper.go|PowerShell":               true,
+	"xfer/rules_managed.go|WindowsPowerShell": true, // the same, of every person, and PowerShell's program folders
+	"xfer/rules_managed.go|PowerShell":        true,
 }
 
 func TestOnlyOurExeWithFixedVerbsIsEverStarted(t *testing.T) {
@@ -221,8 +223,18 @@ func TestEveryStartIsOurExeWithAFixedVerb(t *testing.T) {
 			spawnBody = show(fs, fd.Body)
 		}
 	}
-	if !strings.Contains(spawnBody, "exe, err := os.Executable()") || !strings.Contains(spawnBody, "Exe: exe") || strings.Count(spawnBody, "exe =") != 0 {
-		t.Fatalf("winsvc.spawn does not start os.Executable(): %s", spawnBody)
+	if !strings.Contains(spawnBody, "exe, err := os.Executable()") || !strings.Contains(spawnBody, "Exe: exe") || strings.Count(spawnBody, "exe =") != 1 ||
+		!strings.Contains(spawnBody, "if spawnInstalled {\n\t\texe = filepath.Join(InstallDir, ExeName)\n\t}") {
+		t.Fatalf("winsvc.spawn starts something else than os.Executable() or the installed copy of it: %s", spawnBody)
+	}
+	// the installed copy only for an uninstall, which runs from a folder users may not read, and only where it is ours
+	src, err := os.ReadFile(filepath.Join(root, "winsvc/platform_windows.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(src); strings.Count(s, "spawnInstalled = ") != 2 || !strings.Contains(s, "\tspawnInstalled = installedOurs()\n\tdefer func() { spawnInstalled = false }()\n") ||
+		!strings.Contains(s, "devkey.Ours(InstallDir) == nil") {
+		t.Error("the installed copy is started for something else, or without a look at whose folder it is in")
 	}
 	// every start in winsvc: a literal verb, the worker's args, or spawnHelper's, whose callers all name one
 	files := winsvcFiles(t)

@@ -95,6 +95,8 @@ func (g *Gate) check(ch byte, msg []byte, now time.Time) (Result, Event, Checked
 	switch ev.Kind {
 	case KindClipPut:
 		ok = g.rights&RightClipToPC != 0
+	case KindClipFiles:
+		ok = mayPasteFiles(g.rights)
 	case KindClipGet:
 		ok = g.rights&RightClipFromPC != 0
 	}

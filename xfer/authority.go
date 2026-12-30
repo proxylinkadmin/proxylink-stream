@@ -166,8 +166,8 @@ func (a *AuthorityStandIn) RequestIn(sid [16]byte, user string, dir byte, folder
 	if base != "" && (dir == Down || !baseOf(base, folder)) {
 		return "", 0, "fields"
 	}
-	if dir == MakeFolder && CheckUploadFolder(folder+`\`+name) != "" {
-		return "", 0, CheckUploadFolder(folder + `\` + name)
+	if dir == MakeFolder && CheckUploadFolder(below(folder, name)) != "" {
+		return "", 0, CheckUploadFolder(below(folder, name))
 	}
 	t, id, why := a.request(sid, user, dir, folder, name, size, replace)
 	if why == "" && base != "" {
@@ -183,6 +183,8 @@ func (a *AuthorityStandIn) request(sid [16]byte, user string, dir byte, folder, 
 	defer a.mu.Unlock()
 	a.expireLocked()
 	s := a.sessions[sid]
+	_, _, clip := ClipFolder(folder)
+	clip = clip && dir == Up
 	switch {
 	case s == nil || !s.Open || s.User != user:
 		return "", 0, "no_session"
@@ -192,6 +194,9 @@ func (a *AuthorityStandIn) request(sid [16]byte, user string, dir byte, folder, 
 		return "", 0, "fields"
 	case dir == MakeFolder && (size != 0 || replace || CheckFolderName(name) != ""):
 		return "", 0, "fields"
+	case clip && (replace || !s.Rights.Has(grant.ClipToPC) || CheckClipUpload(folder, name, size) != ""):
+		return "", 0, "fields"
+	case clip:
 	case dir == Up && CheckUploadFolder(folder) != "":
 		return "", 0, CheckUploadFolder(folder)
 	case CheckFolder(folder) != "":

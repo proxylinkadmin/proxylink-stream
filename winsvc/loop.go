@@ -6,6 +6,8 @@ package winsvc
 import (
 	"fmt"
 	"time"
+
+	"github.com/proxylinkadmin/proxylink-stream/xfer"
 )
 
 // exitQuickEnds: the service-specific exit code of a service that gave up (it then shows as stopped):
@@ -44,8 +46,15 @@ type serviceLoop struct {
 	board   *HealthBoard   // device signals: what the worker's pipe may read of pol
 	w       loopWorker
 	started time.Time
-	leaving time.Time // when w was told to leave; zero: it was not
-	last    uint32    // the console session at the last look
+	leaving time.Time    // when w was told to leave; zero: it was not
+	last    uint32       // the console session at the last look
+	pastes  pasteSweeper // nil: none
+}
+
+// pasteSweeper is xfer.Sweeper: nothing of a paste stays on the PC.
+type pasteSweeper interface {
+	Look(now time.Time, console uint32)
+	Finish(most time.Duration) bool
 }
 
 func newServiceLoop(h loopHost, board *HealthBoard, logf func(string, ...any)) *serviceLoop {
@@ -56,6 +65,9 @@ func newServiceLoop(h loopHost, board *HealthBoard, logf func(string, ...any)) *
 func (l *serviceLoop) step(now time.Time) (code uint32) {
 	sid := l.h.Console()
 	l.sess.Seen(now, sid)
+	if l.pastes != nil && sid != NoSession {
+		l.pastes.Look(now, sid)
+	}
 	if sid != l.last {
 		l.last = sid
 		l.pol.SessionChanged(now)
@@ -106,6 +118,15 @@ func (l *serviceLoop) step(now time.Time) (code uint32) {
 	l.logf("service: worker pid %d in session %d", w.Pid(), sid)
 	l.w, l.started = w, now
 	return 0
+}
+
+// stop: the service ends, however it came to that: the worker, and then what was pasted in its sessions.
+func (l *serviceLoop) stop() {
+	l.end()
+	if l.pastes != nil && !l.pastes.Finish(xfer.FinishWait) {
+		l.logf("service: something pasted may still be on this PC; it is looked for again when the service starts")
+	}
+	l.pastes = nil
 }
 
 // end: the worker and everything in its job.

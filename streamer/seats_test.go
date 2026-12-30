@@ -438,7 +438,7 @@ func TestSeatsOneMoreComesIn(t *testing.T) {
 		t.Fatalf("the PC said %q to who joins", b.now().order)
 	}
 	h, g := *b.hello, *a.hello
-	if h.Codec != g.Codec || h.SSRC != g.SSRC || h.W != 320 || h.H != 180 || h.Gen != 1 || h.Notice != "shown" || h.Outputs != 1 || h.Seats != 0 {
+	if h.Codec != g.Codec || h.SSRC != g.SSRC || h.W != 320 || h.H != 180 || h.Gen != 1 || h.Notice != "shown" || h.Outputs != 1 || h.Seats != 0 || h.Lock != 1 || g.Lock != 1 {
 		t.Fatalf("hello %+v beside %+v", h, g)
 	}
 	if !r.noted("change ") || !r.noted("Person1") {
@@ -844,20 +844,17 @@ func TestSeatsAGuestsLimits(t *testing.T) {
 	r.until("the first one's files closed", func() bool { return strings.Contains(strings.Join(r.l.note, "\n"), "files 0 false applied") })
 	g := r.comes(1, "screen,input,guest")
 	g.types(scB)
-	for _, e := range []input.Event{{Kind: input.KindSAS}, {Kind: input.KindClipPut, Units: []uint16{'x'}}, {Kind: input.KindClipGet}, {Kind: input.KindOutput, Output: 2}} {
+	for _, e := range []input.Event{{Kind: input.KindClipPut, Units: []uint16{'x'}}, {Kind: input.KindClipGet}, {Kind: input.KindOutput, Output: 2}} {
 		g.must(input.NoRight, e)
 	}
 	g.tag(pcctl.SeatFiles, []byte{1})
 	g.types(scB)
-	r.inj.setDesk("Winlogon")
-	g.has("the prompt", func() bool { return g.st.Desktop == "Winlogon" })
-	time.Sleep(1200 * time.Millisecond)
-	g.must(input.SecureDesktop, g.at(input.KindButton, true))
-	g.must(input.SecureDesktop, key(scB, true))
-	if g.st.Hold != "" || r.noted("files 1") {
-		t.Fatalf("hold %q\n%s", g.st.Hold, r.l.text())
+	g.must(input.Applied, input.Event{Kind: input.KindSAS})
+	g.must(input.NoRight, input.Event{Kind: input.KindLock})
+	if r.noted("files 1") {
+		t.Fatalf("files\n%s", r.l.text())
 	}
-	if did := strings.Join(r.did(), "\n"); strings.Contains(did, "ctrl+alt+del") || strings.Contains(did, "clipboard") {
+	if did := strings.Join(r.did(), "\n"); strings.Contains(did, "clipboard") || !strings.Contains(did, "ctrl+alt+del") {
 		t.Fatalf("\n%s", did)
 	}
 	if r.src.view.Shown != 1 {

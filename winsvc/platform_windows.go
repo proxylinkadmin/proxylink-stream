@@ -18,7 +18,9 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
+	"github.com/proxylinkadmin/proxylink-stream/devkey"
 	"github.com/proxylinkadmin/proxylink-stream/inject"
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 	"github.com/proxylinkadmin/proxylink-stream/winproc"
@@ -36,6 +38,8 @@ type ServiceConfig struct {
 	// health (device signals): the service loop's HealthBoard, set by Execute; the pipe answers
 	// the worker's health question from it.
 	health *HealthBoard
+	// sweep: what is left of a paste, over every worker; set by Execute.
+	sweep *xfer.Sweeper
 }
 
 // pipePair, createMu, the suspended start and the job: one copy, in winproc
@@ -56,6 +60,9 @@ func spawn(tok windows.Token, job windows.Handle, args []string, stdin, stdout w
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
+	}
+	if spawnInstalled {
+		exe = filepath.Join(InstallDir, ExeName)
 	}
 	dir := filepath.Dir(exe) // the install folder (admins only), never the user's profile
 	if spawnDir != "" {
@@ -457,6 +464,102 @@ func FilesStarters(sid uint32) (helper func() (io.ReadCloser, io.WriteCloser, fu
 	return p.StartFilesHelper, p.StartFilesActor, p.FilesUser
 }
 
+// newSweeper: each look starts the files helper as a worker's files gate does.
+func newSweeper(logf func(string, ...any)) *xfer.Sweeper {
+	at := func(sid uint32) *platform { return &platform{sid: sid, logf: logf} }
+	return &xfer.Sweeper{Logf: logf, Signed: signedSessions, User: func(sid uint32) (string, error) { return at(sid).FilesUser() },
+		Start: func(sid uint32) (io.ReadCloser, io.WriteCloser, func(), error) { return at(sid).StartFilesHelper() }}
+}
+
+// signedSessions: the Windows sessions of this PC, also the disconnected ones. Whether somebody is signed in to one is
+// FilesUser's to say.
+func signedSessions() (sids []uint32) {
+	var first *windows.WTS_SESSION_INFO
+	var n uint32
+	if windows.WTSEnumerateSessions(0, 0, 1, &first, &n) != nil {
+		return nil
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(first)))
+	for _, s := range unsafe.Slice(first, n) {
+		if s.SessionID != 0 { // the services' own
+			sids = append(sids, s.SessionID)
+		}
+	}
+	return sids
+}
+
+// spawnInstalled: spawn starts the installed streamer.exe and not this copy of it. Only for UninstallPastes. The install
+// folder is closed to everybody but administrators, so it is a program of ours like this one.
+var spawnInstalled bool
+
+const (
+	leftWait = 5 * time.Second  // for a program that still has a pasted file open
+	leftMost = 20 * time.Second // for all profiles: the uninstall job has a limit of its own
+)
+
+// UninstallPastes: the service is gone, and nothing of ours comes back: what was pasted goes now, for EVERY user of this PC.
+// First as each user who is signed in, which alone reaches their clipboard; then as SYSTEM through every profile
+// (xfer.EraseLeft), for those who are away and where a helper could not start. Before the install folder is deleted, and from the installed exe: the
+// product runs the uninstall from a copy that only administrators may read. On a Windows 11 with UAC on a helper started
+// from such a copy too, but no rule of Windows' that we know promises it, and the installed one every user may run.
+func UninstallPastes() []Check {
+	if dir, err := windows.GetSystemDirectory(); err == nil {
+		spawnDir = dir // the uninstaller's own folder may be closed to the user
+	}
+	spawnInstalled = installedOurs()
+	defer func() { spawnInstalled = false }()
+	s := newSweeper(func(string, ...any) {})
+	s.Know(windows.WTSGetActiveConsoleSessionId())
+	clips := s.FinishEach(xfer.FinishWait)
+
+	profiles, listErr := profileFolders()
+	return pastesChecks(eraseAll(profiles, leftWait, leftMost, func(p string) xfer.Left { return xfer.EraseLeft(xfer.WinFS{}, p) }), listErr, clips)
+}
+
+// installedOurs: the installed program is there, in a folder that only administrators can have made or changed.
+func installedOurs() bool {
+	st, err := os.Lstat(filepath.Join(InstallDir, ExeName))
+	return err == nil && st.Mode().IsRegular() && devkey.Ours(InstallDir) == nil
+}
+
+// profileFolders: where Windows keeps whose profile is where. Only an administrator may change the list.
+func profileFolders() (dirs []string, err error) {
+	const key = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList`
+	list, err := registry.OpenKey(registry.LOCAL_MACHINE, key, registry.QUERY_VALUE|registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return nil, err
+	}
+	defer list.Close()
+	sids, err := list.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil, err
+	}
+	for _, sid := range sids {
+		k, e := registry.OpenKey(list, sid, registry.QUERY_VALUE)
+		if errors.Is(e, registry.ErrNotExist) {
+			continue // removed since
+		}
+		if e != nil {
+			err = e
+			continue
+		}
+		p, _, e := k.GetStringValue("ProfileImagePath")
+		k.Close()
+		if errors.Is(e, registry.ErrNotExist) {
+			continue // no folder yet
+		}
+		if e == nil {
+			p, e = registry.ExpandString(p)
+		}
+		if e != nil {
+			err = e
+			continue
+		}
+		dirs = append(dirs, strings.TrimRight(p, `\`))
+	}
+	return dirs, err
+}
+
 // FilesUser (the files gate's Service.User): the SID of the user signed in
 // at this worker's session now. The session's files are bound to the user its
 // first files helper ran as; another user at the same session (a sign-out and
@@ -555,6 +658,9 @@ func (p *workerPipes) serve(sc ServiceConfig, sid uint32, w *os.File, logf func(
 			return xfer.SessionView{Session: sess, Link: link, Rights: rights, Live: live}, ok
 		}}
 	srv.OnSessionEnd = files.End // End(revoke): a revoke deletes the open part
+	files.OnDown = srv.FileLeaves
+	files.Sweep = sc.sweep
+	wirePaste(srv, files)
 	fr := os.NewFile(uintptr(p.filesR), "worker-files-out")
 	fw := os.NewFile(uintptr(p.filesW), "worker-files-in")
 	go func() {

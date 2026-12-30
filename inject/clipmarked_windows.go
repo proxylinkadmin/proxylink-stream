@@ -14,12 +14,8 @@ import (
 	"github.com/proxylinkadmin/proxylink-stream/input"
 )
 
-// The support program's put. The PC is a stranger's, and what a technician pastes may be a password: Windows
-// is told not to keep the text in the clipboard's history (Win+V) and not to send it to the person's other
-// devices. The first format alone says both, to Windows and to programs that watch the clipboard; the other
-// two say each by its own name, as a DWORD of 0.
-// https://learn.microsoft.com/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats
-var clipMarks = []string{"ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"}
+// The support program's put. The PC is a stranger's, and what a technician pastes may be a password: with
+// clipMarks Windows keeps none of it.
 
 var procRegisterClipboardFormat = user32.NewProc("RegisterClipboardFormatW")
 

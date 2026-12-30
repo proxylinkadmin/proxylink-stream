@@ -26,7 +26,8 @@ import (
 // to hold.
 type MemFS struct {
 	mu       sync.Mutex
-	Volumes  map[byte]*Volume // 'C' ...
+	Volumes  map[byte]*Volume   // 'C' ...
+	Mounted  map[string]*Volume // a lower-case folder where a volume without a letter begins
 	Aliases  map[string]string
 	KnownF   map[string]string
 	StartF   []string
@@ -45,6 +46,7 @@ type MemFS struct {
 	// mutation switch for the tests only (OpenRead without the by-handle check).
 	OpenDirs, Renames   int
 	NoFinalCheckForTest bool
+	NoStreamsForTest    bool // a stream cannot be written, whatever the file system
 	// WriteDelay (tests only): when set, each part write waits this
 	// long first (a busy disk; the upload's ack waits for the write).
 	WriteDelay func() time.Duration
@@ -63,11 +65,13 @@ type MemFS struct {
 	MadeFinalForTest func(string) string
 	// Act: what the renames, the deletes and the drives need (memact.go).
 	Act MemAct
-	// People (the support program, rules_support.go): whose profile is where, by SID;
+	// People (Profiles in rules_support.go, RunPlaces in rules_managed.go): whose profile is where, by SID;
 	// nil: MemSID alone, in C:\Users\anna. PeopleErr: the list cannot be read.
 	People    map[string]string
 	PeopleErr error
 	nextID    uint64
+	// DirMod: a folder's own time in a list (lower-case path).
+	DirMod map[string]time.Time
 
 	files map[string]*memFile // key: lower(final path)
 	dirs  map[string]string   // lower(final path) -> as created
@@ -78,6 +82,10 @@ type Volume struct {
 	Free   uint64
 	Total  uint64
 	Remote bool
+	// Removable: a stick. Full: a write fails, as when another program filled the disk.
+	Removable, Full bool
+	// USB: a disk connected by USB, whatever Removable says.
+	USB bool
 	// Serial: the volume's serial number (0: one made of its letter). NoSerial: it has none.
 	Serial   uint32
 	NoSerial bool
@@ -275,6 +283,11 @@ func (m *MemFS) OpenDir(p string) (Dir, error) {
 		return nil, ErrNotFound
 	}
 	v := m.Volumes[strings.ToUpper(f[:1])[0]]
+	for p, mv := range m.Mounted {
+		if under(f, p) {
+			v = mv
+		}
+	}
 	if v == nil {
 		return nil, ErrNotFound
 	}
@@ -317,6 +330,8 @@ func (d *memDir) Unfilled() bool {
 func (d *memDir) Volume() uint32     { return d.vol.serial(strings.ToLower(d.path)) }
 func (d *memDir) Remote() bool       { return d.vol.Remote }
 func (d *memDir) FileSystem() string { return d.vol.FS }
+func (d *memDir) Removable() bool    { return d.vol.Removable }
+func (d *memDir) USB() bool          { return d.vol.USB }
 func (d *memDir) Free() (uint64, uint64, error) {
 	return d.vol.Free, d.vol.Total, nil
 }
@@ -452,6 +467,45 @@ func (d *memDir) RemovePart(name string) error {
 	return nil
 }
 
+// Erase: as on Windows: an entry of this folder itself, a folder only while it is empty.
+func (d *memDir) Erase(name string) error {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	p, link := d.m.leaf(d.path, name, false)
+	k := strings.ToLower(p)
+	if link {
+		delete(d.m.Aliases, p)
+		return nil
+	}
+	if f := d.m.files[k]; f != nil {
+		if f.marked || d.m.Act.Used[k] {
+			return ErrInUse
+		}
+		delete(d.m.files, k)
+		return nil
+	}
+	if _, ok := d.m.dirs[k]; !ok {
+		return ErrNotFound
+	}
+	for _, in := range []map[string]bool{keys(d.m.files), keys(d.m.dirs)} {
+		for q := range in {
+			if strings.HasPrefix(q, k+`\`) {
+				return ErrNotEmpty
+			}
+		}
+	}
+	delete(d.m.dirs, k)
+	return nil
+}
+
+func keys[V any](m map[string]V) map[string]bool {
+	out := map[string]bool{}
+	for k := range m {
+		out[k] = true
+	}
+	return out
+}
+
 func (d *memDir) List(max int) ([]Entry, int, error) {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
@@ -479,7 +533,7 @@ func (d *memDir) List(max int) ([]Entry, int, error) {
 			_, alias := d.m.Aliases[p]
 			alias = alias && !d.m.ShortNames[k]
 			id := d.m.dirID(k)
-			es = append(es, Entry{Name: p[len(pre):], Dir: true, Link: link(k) || alias, Cloud: d.m.Recall[k], Synced: synced(k),
+			es = append(es, Entry{Name: p[len(pre):], Dir: true, Modified: d.m.DirMod[k], Link: link(k) || alias, Cloud: d.m.Recall[k], Synced: synced(k),
 				ID: decimal(ItemFileID(d.vol.FS, uint32(id>>32), uint32(id)))})
 			seen[k] = true
 		}
@@ -503,7 +557,7 @@ func (d *memDir) ReadItem(name string) (ItemInfo, error) {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	f := d.m.files[strings.ToLower(d.path+`\`+name)]
-	if f == nil {
+	if f == nil || d.m.Act.Unread[strings.ToLower(f.path)] {
 		return ItemInfo{}, ErrNotFound
 	}
 	return ItemInfo{High: uint32(f.id >> 32), Low: uint32(f.id), Size: uint64(len(f.data)), Written: winTime(f.mod)}, nil
@@ -613,6 +667,9 @@ func (h *memPart) WriteAt(b []byte, off int64) (int, error) {
 		delete(m.files, strings.ToLower(h.f.path))
 		return 0, ErrGone
 	}
+	if h.d.vol.Full {
+		return 0, ErrDiskFull
+	}
 	if !h.wrote && h.f.streams["Zone.Identifier"] == nil {
 		m.WroteUnmarked++
 	}
@@ -648,7 +705,7 @@ func (h *memPart) WriteStream(stream string, data []byte) error {
 	if h.marked {
 		return ErrDenied
 	}
-	if h.d.vol.FS != "NTFS" && h.d.vol.FS != "ReFS" {
+	if h.d.vol.FS != "NTFS" && h.d.vol.FS != "ReFS" || h.d.m.NoStreamsForTest {
 		return ErrDenied
 	}
 	h.f.streams[stream] = append([]byte{}, data...)

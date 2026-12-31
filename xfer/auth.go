@@ -47,10 +47,11 @@ const (
 	Rename byte = 4
 	Delete byte = 5
 
-	// MaxCap is this build's ceiling (1 GiB per transfer to start; perhaps
-	// 4 GiB after more measurements, as a new release). A signature naming
-	// more is refused whatever it says.
-	MaxCap = 1 << 30
+	// MaxCap is this build's ceiling for one file (1 GiB up to
+	// 0.1.3). The server's own number is the same, and it signs more than
+	// 1 GiB only for a release on its list. A signature naming more is refused
+	// whatever it says.
+	MaxCap = 50 << 30
 
 	labelTransfer = "proxylink-stream-transfer-v1\x00"
 	labelCommit   = "proxylink-stream-commit-v1\x00"
@@ -100,7 +101,7 @@ type Transfer struct {
 
 	// Version 3 only (Rename, Delete): the item as the person saw
 	// it in the list. All zero in every other direction.
-	Flags       byte   // FlagPermanent; any other bit is refused
+	Flags       byte   // FlagPermanent or FlagWhole; any other bit is refused
 	Kind        byte   // KindFile or KindFolder
 	ItemSize    uint64 // a file's size as listed; 0 for a folder
 	ItemWritten uint64 // a file's last write, raw Windows time (100 ns since 1601); 0 for a folder
@@ -240,7 +241,7 @@ func (t Transfer) Check(device string, link uint64, session [16]byte) error {
 		if t.Size != 0 || t.Cap != 0 || t.Offset != 0 || t.ResumeOf != 0 || t.Replace {
 			return ErrFields
 		}
-		if CheckUploadFolder(t.Folder) != "" || CheckFolderName(t.Name) != "" || CheckUploadFolder(t.Folder+`\`+t.Name) != "" {
+		if CheckUploadFolder(t.Folder) != "" || CheckFolderName(t.Name) != "" || CheckUploadFolder(below(t.Folder, t.Name)) != "" {
 			return ErrFields // the folder name rule; the joined path keeps the upload rules (PowerShell, length)
 		}
 		return nil
@@ -269,7 +270,7 @@ func baseOf(base, folder string) bool {
 	if base == "" || CheckUploadFolder(base) != "" || !strings.HasPrefix(folder, base) {
 		return false
 	}
-	return len(folder) == len(base) || folder[len(base)] == '\\'
+	return len(folder) == len(base) || folder[len(base)] == '\\' || strings.HasSuffix(base, `\`) // a drive's root
 }
 
 // Commit is the second signature.

@@ -16,7 +16,7 @@ import (
 
 // The clipboard helper of a Remote Support session: the managed PC's (platform.StartHelper), started and ended
 // as the files processes are (SupportFiles): never elevated, always the person who was signed in when the
-// service started, and known until it is really gone, because it runs from the folder the tool deletes.
+// service started, in the Windows session this worker shows, and known until it is really gone, because it runs from the folder the tool deletes.
 
 // Clipboard: this session may have the clipboard. Called once, before the first worker starts. An error:
 // Windows did not say who is signed in, and then no helper ever starts.
@@ -30,7 +30,7 @@ func (p *supportPlatform) StartHelper() (io.ReadCloser, io.WriteCloser, func(), 
 	if p.h.clip == nil {
 		return nil, nil, nil, errors.New("this support session has no clipboard")
 	}
-	out, in, end, err := p.h.clip.start((*platform).StartHelper)
+	out, in, end, err := p.h.clip.start(p.sid, (*platform).StartHelper, nil)
 	if errors.Is(err, xfer.ErrNoUser) || errors.Is(err, xfer.ErrOtherUser) { // somebody else is nobody of ours
 		err = svcpipe.ErrNoUser
 	}

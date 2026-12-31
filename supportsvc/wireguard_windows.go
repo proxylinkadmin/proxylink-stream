@@ -35,7 +35,8 @@ const (
 	sasKey     = `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
 	sasValue   = "SoftwareSASGeneration"
 	sasNoteKey = `SOFTWARE\ProxyLinkSupportSession`
-	sasNote    = "CtrlAltDelAllowedByUs"
+	sasNote    = "CtrlAltDelAllowedByUs" // 1: there was no setting
+	sasWas     = "CtrlAltDelWas"         // or the number that was there: 0 or 2
 
 	networksKey = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList`
 	adaptersKey = `SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}`
@@ -72,27 +73,38 @@ func noted(k *registry.Key, name string) (bool, error) {
 	return v == 1, err
 }
 
-// UndoCtrlAltDel: another value than the tool's was made by somebody else meanwhile, and stays.
+// UndoCtrlAltDel puts back what the note says: no setting, or the number that was there. The tool only ever adds
+// 1 (services) to it. Another value than that was made by somebody else meanwhile, and stays.
 func (leftovers) UndoCtrlAltDel() error {
 	k, err := openKey(sasNoteKey, registry.QUERY_VALUE|registry.WOW64_64KEY)
 	if k == nil || err != nil {
 		return err
 	}
 	ours, err := noted(k, sasNote)
+	was, _, wasErr := k.GetIntegerValue(sasWas)
 	k.Close()
 	if err != nil {
 		return err
 	}
-	if ours {
+	if wasErr != nil && !errors.Is(wasErr, registry.ErrNotExist) {
+		return wasErr
+	}
+	number := wasErr == nil && (was == 0 || was == 2)
+	if ours || number {
 		s, err := openKey(sasKey, registry.QUERY_VALUE|registry.SET_VALUE|registry.WOW64_64KEY)
 		if err != nil {
 			return err
 		}
 		if s != nil {
 			defer s.Close()
-			v, _, err := s.GetIntegerValue(sasValue)
+			v, kind, err := s.GetIntegerValue(sasValue)
 			switch {
-			case err == nil && v == 1:
+			case err == nil && kind != registry.DWORD:
+			case err == nil && number && v == was|1:
+				if err := s.SetDWordValue(sasValue, uint32(was)); err != nil {
+					return err
+				}
+			case err == nil && !number && v == 1:
 				if err := s.DeleteValue(sasValue); err != nil && !errors.Is(err, registry.ErrNotExist) {
 					return err
 				}

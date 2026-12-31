@@ -167,10 +167,19 @@ func (s *namedSource) Next(time.Duration) (*media.Frame, error) {
 func (s *namedSource) Close() error         { s.closed = true; return nil }
 func (*namedSource) CaptureDesktop() string { return "Winlogon" }
 
-type screensSource struct{ namedSource }
+type screensSource struct {
+	namedSource
+	wants []uint8
+}
 
-func (*screensSource) Screen() screens.View { return screens.View{} }
-func (*screensSource) Want(uint8, uint32)   {}
+func (*screensSource) Screen() screens.View      { return screens.View{Shown: 2} }
+func (s *screensSource) Want(id uint8, _ uint32) { s.wants = append(s.wants, id) }
+
+// bareScreens: screens, and no desktop's name.
+type bareScreens struct{ FrameSource }
+
+func (bareScreens) Screen() screens.View { return screens.View{Shown: 2} }
+func (bareScreens) Want(uint8, uint32)   {}
 
 type noFiles struct{}
 
@@ -298,14 +307,49 @@ func TestSupportInputLoopRefusesWithNoNotification(t *testing.T) {
 	<-r.done
 }
 
-// Whatever the caller set: no list of screens, and never beside Product. Files only with the pipe of the
+// The PC's screens pass through the pin with everything else the source can, and only that: another one is asked
+// for only while the session is in front of its person.
+func TestSupportScreensPassThePin(t *testing.T) {
+	var console atomic.Uint32
+	console.Store(1)
+	src := &screensSource{}
+	for name, c := range map[string]struct {
+		src         FrameSource
+		named, many bool
+	}{"both": {src, true, true}, "screens": {bareScreens{&namedSource{}}, false, true}, "a name": {&namedSource{}, true, false}, "neither": {struct{ FrameSource }{&namedSource{}}, false, false}} {
+		p := pinned(c.src, func() bool { return true })
+		d, named := p.(desktopNamer)
+		ss, many := p.(ScreenSource)
+		if named != c.named || many != c.many || named && d.CaptureDesktop() != "Winlogon" || many && ss.Screen().Shown != 2 {
+			t.Errorf("%s: named %v, screens %v", name, named, many)
+		}
+	}
+	c := supportConfig(console.Load)
+	c.NewSource = func() (FrameSource, error) { return src, nil }
+	a, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := a.cfg.NewSource()
+	ss := s.(ScreenSource)
+	ss.Want(2, 1)
+	console.Store(2) // another person has the screen
+	ss.Want(1, 2)
+	if len(src.wants) != 1 || src.wants[0] != 2 {
+		t.Errorf("the capture was asked for %v", src.wants)
+	}
+	if f, err := s.Next(0); f != nil || !errors.Is(err, ErrConsoleMoved) {
+		t.Errorf("a picture after it: %v", err)
+	}
+}
+
+// Whatever the caller set: never beside Product. Files only with the pipe of the
 // service. The clipboard's proof stays: the input loop uses it only in a session whose grant names the clipboard.
 func TestSupportTakesAwayWhatItNeverHas(t *testing.T) {
 	c := supportConfig(func() uint32 { return 1 })
 	c.ClipSeq = func() uint32 { return 7 }
 	c.OnSession = func(bool) error { return errors.New("a store") }
 	c.FilesDesktop = func() string { return "Default" }
-	c.NewSource = func() (FrameSource, error) { return &screensSource{}, nil }
 	c.NoticeOptional = true
 	a, err := New(c)
 	if err != nil {
@@ -313,10 +357,6 @@ func TestSupportTakesAwayWhatItNeverHas(t *testing.T) {
 	}
 	if a.cfg.Files != nil || a.cfg.ClipSeq == nil || a.cfg.OnSession != nil || a.cfg.FilesDesktop != nil || a.cfg.NoticeOptional {
 		t.Fatal("something of a managed PC is left")
-	}
-	src, _ := a.cfg.NewSource()
-	if _, is := src.(ScreenSource); is {
-		t.Fatal("a support session would list its screens")
 	}
 	c.Files = noFiles{}
 	if a, err := New(c); err != nil || a.cfg.Files == nil || a.cfg.FilesDesktop == nil {

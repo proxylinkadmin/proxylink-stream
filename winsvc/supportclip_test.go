@@ -37,7 +37,7 @@ func TestTheSupportClipboardHelperInSource(t *testing.T) {
 	inOrder("the person's token is looked at before the helper starts",
 		body("platform_windows.go", "func (p *platform) StartHelper()"), "userToken(p.sid)", "p.person(tok)", `p.spawnHelper(tok, job, []string{"clipboard"}`)
 	inOrder("a support session starts it as it starts files",
-		body("supportclip_windows.go", "func (p *supportPlatform) StartHelper()"), "p.h.clip == nil", "p.h.clip.start((*platform).StartHelper)")
+		body("supportclip_windows.go", "func (p *supportPlatform) StartHelper()"), "p.h.clip == nil", "p.h.clip.start(p.sid, (*platform).StartHelper, nil)")
 	inOrder("it ends with its worker, before the next one can start",
 		body("support_windows.go", "func (h *SupportHost) StartWorker("), "WaitForSingleObject(p.proc", "h.endClip()", "w.done <- code")
 	inOrder("the service waits until it is gone, and ends it first",

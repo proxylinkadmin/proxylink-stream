@@ -26,10 +26,12 @@ import (
 // to hold.
 type MemFS struct {
 	mu       sync.Mutex
-	Volumes  map[byte]*Volume // 'C' ...
+	Volumes  map[byte]*Volume   // 'C' ...
+	Mounted  map[string]*Volume // a lower-case folder where a volume without a letter begins
 	Aliases  map[string]string
 	KnownF   map[string]string
 	StartF   []string
+	OursF    []string // Ours (rules_support.go)
 	ReadOnly []string // folders (and below) the user may not write
 	// AVOnClose / AVOnWrite: a name (case-insensitive substring) the
 	// "security software" deletes when the file is closed / on its first
@@ -45,6 +47,7 @@ type MemFS struct {
 	// mutation switch for the tests only (OpenRead without the by-handle check).
 	OpenDirs, Renames   int
 	NoFinalCheckForTest bool
+	NoStreamsForTest    bool // a stream cannot be written, whatever the file system
 	// WriteDelay (tests only): when set, each part write waits this
 	// long first (a busy disk; the upload's ack waits for the write).
 	WriteDelay func() time.Duration
@@ -63,7 +66,7 @@ type MemFS struct {
 	MadeFinalForTest func(string) string
 	// Act: what the renames, the deletes and the drives need (memact.go).
 	Act MemAct
-	// People (the support program, rules_support.go): whose profile is where, by SID;
+	// People (RunPlaces in rules_wide.go): whose profile is where, by SID;
 	// nil: MemSID alone, in C:\Users\anna. PeopleErr: the list cannot be read.
 	People    map[string]string
 	PeopleErr error
@@ -78,6 +81,10 @@ type Volume struct {
 	Free   uint64
 	Total  uint64
 	Remote bool
+	// Removable: a stick. Full: a write fails, as when another program filled the disk.
+	Removable, Full bool
+	// USB: a disk connected by USB, whatever Removable says.
+	USB bool
 	// Serial: the volume's serial number (0: one made of its letter). NoSerial: it has none.
 	Serial   uint32
 	NoSerial bool
@@ -258,6 +265,7 @@ func (m *MemFS) Known(word string) (string, error) {
 }
 
 func (m *MemFS) Startup() []string { return m.StartF }
+func (m *MemFS) Ours() []string    { return m.OursF }
 
 // OpenDir is the ONE call that takes a path: it resolves it as it is now.
 func (m *MemFS) OpenDir(p string) (Dir, error) {
@@ -275,6 +283,11 @@ func (m *MemFS) OpenDir(p string) (Dir, error) {
 		return nil, ErrNotFound
 	}
 	v := m.Volumes[strings.ToUpper(f[:1])[0]]
+	for p, mv := range m.Mounted {
+		if under(f, p) {
+			v = mv
+		}
+	}
 	if v == nil {
 		return nil, ErrNotFound
 	}
@@ -317,6 +330,8 @@ func (d *memDir) Unfilled() bool {
 func (d *memDir) Volume() uint32     { return d.vol.serial(strings.ToLower(d.path)) }
 func (d *memDir) Remote() bool       { return d.vol.Remote }
 func (d *memDir) FileSystem() string { return d.vol.FS }
+func (d *memDir) Removable() bool    { return d.vol.Removable }
+func (d *memDir) USB() bool          { return d.vol.USB }
 func (d *memDir) Free() (uint64, uint64, error) {
 	return d.vol.Free, d.vol.Total, nil
 }
@@ -503,7 +518,7 @@ func (d *memDir) ReadItem(name string) (ItemInfo, error) {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	f := d.m.files[strings.ToLower(d.path+`\`+name)]
-	if f == nil {
+	if f == nil || d.m.Act.Unread[strings.ToLower(f.path)] {
 		return ItemInfo{}, ErrNotFound
 	}
 	return ItemInfo{High: uint32(f.id >> 32), Low: uint32(f.id), Size: uint64(len(f.data)), Written: winTime(f.mod)}, nil
@@ -613,6 +628,9 @@ func (h *memPart) WriteAt(b []byte, off int64) (int, error) {
 		delete(m.files, strings.ToLower(h.f.path))
 		return 0, ErrGone
 	}
+	if h.d.vol.Full {
+		return 0, ErrDiskFull
+	}
 	if !h.wrote && h.f.streams["Zone.Identifier"] == nil {
 		m.WroteUnmarked++
 	}
@@ -648,7 +666,7 @@ func (h *memPart) WriteStream(stream string, data []byte) error {
 	if h.marked {
 		return ErrDenied
 	}
-	if h.d.vol.FS != "NTFS" && h.d.vol.FS != "ReFS" {
+	if h.d.vol.FS != "NTFS" && h.d.vol.FS != "ReFS" || h.d.m.NoStreamsForTest {
 		return ErrDenied
 	}
 	h.f.streams[stream] = append([]byte{}, data...)

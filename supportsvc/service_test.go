@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/proxylinkadmin/proxylink-stream/capture"
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 	"github.com/proxylinkadmin/proxylink-stream/xfer"
 )
@@ -21,10 +23,14 @@ func init() { Version = testVersion }
 
 // fakeHost is a Windows with a clock the test moves. Everything done to it is in did, in order.
 type fakeHost struct {
+	wide         bool // files_wide as Files was told
 	mu           sync.Mutex
 	did          []string
 	wall         time.Time
 	mono         time.Duration
+	slept        time.Duration // of mono
+	dozes        bool          // it sleeps right after it was asked
+	power        chan struct{} // what Windows says of sleep
 	config       string
 	guard        string // guard.json; "": there is none
 	guardFails   int    // so many reads of it fail first
@@ -32,9 +38,7 @@ type fakeHost struct {
 	noConfig     bool   // config.json is not there yet
 	parentErr    error  // Windows does not say
 	facts        Facts
-	factsErr     error             // Windows says when the process began, and not its path
-	services     map[string]string // the registered services and their state
-	svcErr       error             // Windows does not answer
+	factsErr     error // Windows says when the process began, and not its path
 	pubErr       error
 	startErr     error
 	files        Files // what Windows has for files, when the config asks
@@ -43,6 +47,12 @@ type fakeHost struct {
 	piped        []*xfer.Service // what each worker's second pipe is served with; nil: it has none
 	lock         string          // what Windows says of the pinned session's lock; "" = unlocked
 	console      uint32
+	signedIn     map[uint32]fakeSignIn // nil: Windows says nothing
+	noAccount    bool                  // Windows names no account
+	asked        int                   // how often SignIn was
+	signedOut    bool                  // the tool's note
+	goneUnknown  bool                  // Windows does not say whether a sign-in ended
+	bars         []string              // for whom a notice could be shown
 	parentDone   chan struct{}
 	parentClosed bool
 	pub          []byte
@@ -51,6 +61,8 @@ type fakeHost struct {
 	person, lost func()
 	sas          int          // Ctrl+Alt+Del that reached Windows
 	left         *fakeLeft    // what the tool left; nil: a test that does not look at it
+	letGoFails   int          // how many more LetGo calls fail
+	letGos       []string     // LetGo: how many workers were still running at each call
 	logged       bytes.Buffer // read it with log()
 }
 
@@ -71,6 +83,9 @@ type fakePlatform struct {
 	h *fakeHost
 }
 
+func (p fakePlatform) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) {
+	return nil, nil, nil, errors.New("no helper here")
+}
 func (p fakePlatform) CtrlAltDel() error { p.h.mu.Lock(); p.h.sas++; p.h.mu.Unlock(); return nil }
 
 type fakeWorker struct {
@@ -118,7 +133,7 @@ func (h *fakeHost) Leftovers() Leftovers {
 }
 
 func newHost() *fakeHost {
-	return &fakeHost{wall: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), config: goodConfig(), console: 1, parentDone: make(chan struct{}),
+	return &fakeHost{wall: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), config: goodConfig(), console: 1, parentDone: make(chan struct{}), power: make(chan struct{}, 1),
 		facts: Facts{Image: `C:\Users\Μαρία\ProxyLinkSupport.exe`, Created: 133790000000000000, Session: 1}}
 }
 
@@ -128,6 +143,17 @@ func (h *fakeHost) Now() (time.Time, time.Duration) {
 	defer h.mu.Unlock()
 	return h.wall, h.mono
 }
+func (h *fakeHost) Slept() time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	was := h.slept
+	if h.dozes {
+		h.dozes = false
+		h.wall, h.mono, h.slept = h.wall.Add(time.Minute), h.mono+time.Minute, h.slept+time.Minute
+	}
+	return was
+}
+func (h *fakeHost) Power() <-chan struct{} { return h.power }
 func (h *fakeHost) ReadGuard() ([]byte, error) {
 	if h.guard == "" {
 		return nil, os.ErrNotExist
@@ -159,11 +185,6 @@ func (h *fakeHost) OpenLog() func(string, ...any) {
 	h.do("log")
 	return func(f string, a ...any) { h.mu.Lock(); fmt.Fprintf(&h.logged, f+"\n", a...); h.mu.Unlock() }
 }
-func (h *fakeHost) Service(name string) (string, bool, error) {
-	h.do("product")
-	state, there := h.services[name]
-	return state, there, h.svcErr
-}
 func (h *fakeHost) WritePub(b []byte) error {
 	h.do("pub")
 	h.mu.Lock()
@@ -174,25 +195,87 @@ func (h *fakeHost) WritePub(b []byte) error {
 func (h *fakeHost) SessionLock(sid uint32) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if sid != 1 {
+	if sid != 1 && h.signedIn[sid].who|0x20 != 'm' {
 		return "another session was asked"
 	}
 	return h.lock
 }
+
+type fakeSignIn struct {
+	who    byte
+	active bool
+}
+
+// nobody: Windows' sign-in screen, as the who of a fakeSignIn.
+const nobody = 0
+
+func (h *fakeHost) SignIn(sid uint32) (who capture.SignIn, active bool, seat capture.Seat) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.asked++
+	s, ok := h.signedIn[sid]
+	switch who[0] = s.who; {
+	case !ok:
+		return who, false, capture.NotKnown
+	case s.who == nobody:
+		return who, s.active, capture.Nobody
+	}
+	return who, s.active, capture.Somebody
+}
+func (h *fakeHost) SignInGone(sid uint32, who capture.SignIn) (gone, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.signedIn[sid].who != who[0], !h.goneUnknown
+}
+
+// Account: a capital letter is the same person in a later sign-in.
+func (h *fakeHost) Account(sid uint32) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s, ok := h.signedIn[sid]; ok && s.who != nobody && !h.noAccount {
+		return "S-1-5-21-" + string(s.who|0x20), nil
+	}
+	return "", xfer.ErrNoUser
+}
+func (h *fakeHost) SignedOut(token [16]byte) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.signedOut && token[1] == 0x11
+}
 func (h *fakeHost) Console() uint32 { h.mu.Lock(); defer h.mu.Unlock(); return h.console }
-func (h *fakeHost) Platform(_ uint32, _ string, personEnd, noticeLost func(), _ func(string, ...any)) svcpipe.Platform {
+func (h *fakeHost) Platform(sid uint32, pin svcpipe.Pin, _ string, personEnd, noticeLost func(), _ func(string, ...any)) svcpipe.Platform {
 	h.mu.Lock()
 	h.person, h.lost = personEnd, noticeLost
+	h.bars = append(h.bars, fmt.Sprintf("session %d, pin %d", sid, pin))
 	h.mu.Unlock()
 	return fakePlatform{h: h}
 }
-func (h *fakeHost) Files(sid uint32, _ func(string, ...any)) (Files, error) {
+func (h *fakeHost) Files(sid uint32, wide bool, _ func(string, ...any)) (Files, error) {
 	h.do(fmt.Sprint("files ", sid))
+	h.wide = wide
 	return h.files, h.filesErr
 }
 func (h *fakeHost) Clipboard(sid uint32, _ func(string, ...any)) error {
 	h.do(fmt.Sprint("clipboard ", sid))
 	return h.clipErr
+}
+func (h *fakeHost) LetGo(sid uint32, _ func(string, ...any)) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	alive := 0
+	for _, w := range h.workers {
+		select {
+		case <-w.gone:
+		default:
+			alive++
+		}
+	}
+	h.letGos = append(h.letGos, fmt.Sprintf("session %d, %d workers running", sid, alive))
+	if h.letGoFails > 0 {
+		h.letGoFails--
+		return 0, errors.New("let-go did not end within 2s")
+	}
+	return 2, nil
 }
 func (h *fakeHost) StartWorker(sid uint32, srv *svcpipe.Server, files *xfer.Service, _ func(string, ...any)) (Worker, error) {
 	h.mu.Lock()
@@ -308,7 +391,7 @@ func (r *run) set(f func(h *fakeHost)) { r.h.mu.Lock(); f(r.h); r.h.mu.Unlock() 
 func TestFirstActsInOrder(t *testing.T) {
 	r := start(t, newHost())
 	w := r.worker()
-	if got := strings.Join(r.h.acts(), ", "); got != "config, parent 1234, log, product, pub, worker 1" {
+	if got := strings.Join(r.h.acts(), ", "); got != "config, parent 1234, log, pub, worker 1" {
 		t.Fatalf("order: %s", got)
 	}
 	if len(r.h.pubBin()) != 53 || !bytes.HasPrefix(r.h.pubBin(), []byte("PLSP\x01\x00\x11\x22\x33")) {
@@ -393,40 +476,6 @@ func TestNothingBeforeTheParentWasChecked(t *testing.T) {
 		}
 		if h.pubBin() != nil || h.started() != 0 {
 			t.Errorf("%s: something was written or started", name)
-		}
-	}
-}
-
-// Our managed product is its registered service, in any state, and nothing else. What our uninstall
-// leaves behind (the key, or a task) is not something the service can even ask for: see source_test.go.
-func TestBesideTheProduct(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		services map[string]string
-		err      error
-		log      string // "" = it goes on
-	}{
-		{"registered and running", map[string]string{"ProxyLinkStream": "running"}, nil, "ProxyLinkStream is registered (running)"},
-		{"registered and stopped", map[string]string{"ProxyLinkStream": "stopped"}, nil, "ProxyLinkStream is registered (stopped)"},
-		{"registered, starting", map[string]string{"ProxyLinkStream": "state 2"}, nil, "ProxyLinkStream is registered (state 2)"},
-		{"Windows does not answer", nil, errors.New("access denied"), "did not say whether the service ProxyLinkStream is registered: access denied"},
-		{"cleaned: our key and tasks are left, the service is not", nil, nil, ""},
-		{"never had it, and is this service itself", map[string]string{ServiceName: "running", "uvnc_service": "running"}, nil, ""},
-	} {
-		h := newHost()
-		h.services, h.svcErr = c.services, c.err
-		if c.log == "" {
-			r := start(t, h)
-			r.worker()
-			close(r.stop)
-			r.ends(ExitStopped)
-			continue
-		}
-		if code := runOnce(t, h); code != ExitRefused || h.pubBin() != nil || h.started() != 0 || !h.parentClosed {
-			t.Errorf("%s: %d, %v", c.name, code, h.acts())
-		}
-		if !strings.Contains(h.log(), c.log) {
-			t.Errorf("%s: the log does not say why: %s", c.name, h.log())
 		}
 	}
 }

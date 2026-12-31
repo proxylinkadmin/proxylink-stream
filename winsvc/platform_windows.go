@@ -52,6 +52,10 @@ type spawned struct {
 // created suspended and put in job before it runs, given ONLY the handles in
 // inherit (PROC_THREAD_ATTRIBUTE_HANDLE_LIST). stdin/stdout: 0 = none.
 func spawn(tok windows.Token, job windows.Handle, args []string, stdin, stdout windows.Handle, extra []windows.Handle, env *uint16, noWindow bool, logf func(string, ...any)) (*spawned, error) {
+	return spawnOn(`winsta0\default`, tok, job, args, stdin, stdout, extra, env, noWindow, logf)
+}
+
+func spawnOn(desktop string, tok windows.Token, job windows.Handle, args []string, stdin, stdout windows.Handle, extra []windows.Handle, env *uint16, noWindow bool, logf func(string, ...any)) (*spawned, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -62,7 +66,7 @@ func spawn(tok windows.Token, job windows.Handle, args []string, stdin, stdout w
 	}
 	sp, err := winproc.Start(winproc.Opts{Token: tok, Job: job, Exe: exe, Args: args,
 		Dir:     dir,
-		Desktop: `winsta0\default`, Stdin: stdin, Stdout: stdout, Extra: extra, Env: env, NoWindow: noWindow,
+		Desktop: desktop, Stdin: stdin, Stdout: stdout, Extra: extra, Env: env, NoWindow: noWindow,
 		LeaveOuterJob: true, Logf: logf})
 	if err != nil {
 		return nil, err
@@ -73,7 +77,19 @@ func spawn(tok windows.Token, job windows.Handle, args []string, stdin, stdout w
 // spawnHelper: a helper with its two pipe ends. It is ended through its job, so the handle of the process
 // itself is closed at once: the service would else keep one for every helper it ever started.
 func (p *platform) spawnHelper(tok windows.Token, job windows.Handle, args []string, stdin, stdout windows.Handle, env *uint16) error {
-	sp, err := spawn(tok, job, args, stdin, stdout, nil, env, true, p.logf)
+	var extra []windows.Handle
+	if p.more != nil {
+		f, err := p.more(tok)
+		if err != nil {
+			return err
+		}
+		if f != nil {
+			defer f.close()
+			tok, env, extra = f.tok, &f.env[0], []windows.Handle{windows.Handle(f.plain)}
+			args = append(args, "-plain", fmt.Sprint(uintptr(f.plain)))
+		}
+	}
+	sp, err := spawn(tok, job, args, stdin, stdout, extra, env, true, p.logf)
 	if err == nil && p.started != nil {
 		p.started(sp.proc, job)
 	} else if err == nil {
@@ -91,7 +107,8 @@ func (p *platform) person(t windows.Token) (windows.Token, error) {
 }
 
 // userToken: the console user's OWN token (WTSQueryUserToken; the service
-// holds SeTcbPrivilege as LocalSystem). Never the linked (elevated) token.
+// holds SeTcbPrivilege as LocalSystem). Never the linked (elevated) token: who
+// may have that one is said in fulltoken_windows.go.
 func userToken(sid uint32) (windows.Token, *uint16, error) {
 	var t windows.Token
 	if err := windows.WTSQueryUserToken(sid, &t); err != nil {
@@ -130,6 +147,7 @@ type platform struct {
 	// The files and the clipboard of a support session only (supportfiles_windows.go), nil on a managed PC. started gets
 	// the process handle spawnHelper would close, and closes it; job is the caller's.
 	asPerson func(windows.Token) (windows.Token, error)
+	more     func(plain windows.Token) (*fullStart, error) // the person's full rights (fulltoken_windows.go)
 	started  func(proc, job windows.Handle)
 }
 

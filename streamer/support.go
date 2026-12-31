@@ -17,6 +17,7 @@ import (
 	"github.com/proxylinkadmin/proxylink-stream/grant"
 	"github.com/proxylinkadmin/proxylink-stream/input"
 	"github.com/proxylinkadmin/proxylink-stream/media"
+	"github.com/proxylinkadmin/proxylink-stream/pcctl"
 	"github.com/proxylinkadmin/proxylink-stream/pcstatus"
 	"github.com/proxylinkadmin/proxylink-stream/plsg"
 	"github.com/proxylinkadmin/proxylink-stream/plss"
@@ -28,12 +29,13 @@ import (
 //
 //   - every grant is a PLSS2 text (package plss); a managed PC's grant is refused;
 //   - the screen, the mouse and the keyboard, and files only when the service gave this worker a files
-//     pipe (Config.Files) and the grant names them: New takes away the list of screens, whatever the caller
-//     set. The clipboard only when the grant names it: whether the person agreed to it is the service's to
-//     know, and it refuses such a grant before the window opens;
-//   - it is pinned to ONE Windows session: before every input and around every picture the active
-//     console session is asked for, and while it is another one nothing is applied and no picture goes
-//     out. The service ends this worker as well, on Windows' own notification; this check does not
+//     pipe (Config.Files) and the grant names them. The clipboard only when the grant names it: whether the
+//     person agreed to it is the service's to know, and it refuses such a grant before the window opens;
+//   - one of the PC's monitors at a time, the main one first, as a managed PC (screens.go, support_screens.go). Our
+//     server asks for another one only where it offered the choice;
+//   - it is pinned to ONE screen (svcpipe.Pin): a Windows session, and who is signed in there or that nobody is. Before
+//     every input and around every picture that is asked for, and while it is anything else nothing is applied and no picture goes
+//     out. The service ends this worker as well and starts the next one, for whoever has the screen then; this check does not
 //     wait for it;
 //   - the redial rule is the caller's (Redial), never backoff.go's;
 //   - the service hears how the connection stands and why the worker stopped (Link).
@@ -41,12 +43,19 @@ type Support struct {
 	ID      int64         // the support session's id
 	Session uint32        // the Windows session it is pinned to
 	Console func() uint32 // the active console session now
+	// Shown: is what this worker is pinned to in front of a person now? nil: it is when the session has the console.
+	Shown func() bool
+	// Whose, Person: whose screen that is, for the hello (pcctl.WhoseFirst ...).
+	Whose  string
+	Person int
 	// Redial: the wait after a dial that failed or a connection that ended.
 	Redial func() time.Duration
 	// Link: svcpipe's link word whenever it changed, until it is taken (an error: said again).
 	Link func(word byte) error
 	// OnLetGo: takes Agent.LetGo, which the service asks for before it ends this worker by force.
 	OnLetGo func(letGo func())
+	// OnOver: takes Agent.Over, which the service asks for when no tool is there to say the end.
+	OnOver func(over func(why string))
 }
 
 // SupportDialTimeout: a dial is given up after this. Our server drops the packets of a PC it was not
@@ -55,6 +64,18 @@ const SupportDialTimeout = 3 * time.Second
 
 // SupportDeviceID: the device id of a support session in the handshake.
 func SupportDeviceID(id int64) string { return "s" + strconv.FormatInt(id, 10) }
+
+// Over tells the server that the support session is over, and why. It stays on the connection that is up: without one
+// nobody hears it.
+func (a *Agent) Over(why string) {
+	cc := a.line.Load()
+	if cc == nil {
+		return
+	}
+	if err := cc.Write(pcctl.TypeStop, pcctl.OverPayload(why)); err != nil {
+		a.logf("the end of the support session could not be said to the server: %v", err)
+	}
+}
 
 // ErrConsoleMoved: the console shows another Windows session than the one this worker is pinned to.
 var ErrConsoleMoved = errors.New("another Windows session has the console")
@@ -89,6 +110,9 @@ func (c *Config) setSupport() error {
 		}
 	}
 	here := func() bool { return s.Console() == s.Session }
+	if s.Shown != nil {
+		here = s.Shown
+	}
 	c.HasConsole = here
 	if open := c.NewSource; open != nil {
 		c.NewSource = func() (FrameSource, error) {
@@ -99,11 +123,7 @@ func (c *Config) setSupport() error {
 			if err != nil {
 				return nil, err
 			}
-			p := pinnedSource{src: src, here: here}
-			if n, ok := src.(desktopNamer); ok {
-				return pinnedNamedSource{p, n}, nil
-			}
-			return p, nil
+			return pinned(src, here), nil
 		}
 	}
 	if open := c.NewInjector; open != nil {
@@ -283,8 +303,7 @@ func (l *linkState) run(ctx context.Context, say func(byte) error) {
 	}
 }
 
-// pinnedSource: the pictures of the pinned session only. It has no Screen and no Want, so a session on
-// it lists no screens and shows no other one.
+// pinnedSource: the pictures of the pinned session only.
 type pinnedSource struct {
 	src  FrameSource
 	here func() bool

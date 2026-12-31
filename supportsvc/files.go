@@ -27,11 +27,15 @@ import (
 
 // Files is what package xfer needs of Windows, or of a test.
 type Files interface {
-	// Person: who is signed in at the pinned Windows session now (a SID); xfer.ErrNoUser: nobody.
+	// At: the person is at that Windows session now. It begins at the one Host.Files was given.
+	At(session uint32)
+	// Person: who is signed in at that session now (a SID); xfer.ErrNoUser: nobody.
 	Person() (string, error)
-	// StartHelper, StartActor: xfer.Service's, as that person and never elevated.
+	// StartHelper, StartActor, StartActorFull: xfer.Service's, as that person. With their full rights only where
+	// config.json has files_wide: the helper, and the last one.
 	StartHelper() (io.ReadCloser, io.WriteCloser, func(), error)
 	StartActor(user string) (io.ReadCloser, io.WriteCloser, func(), error)
+	StartActorFull(user string) (io.ReadCloser, io.WriteCloser, func(), error)
 	// Close ends every process those two started and waits until they are gone, never longer than most.
 	// false: one was still there.
 	Close(most time.Duration) bool
@@ -52,11 +56,14 @@ type files struct {
 	logf func(string, ...any)
 }
 
-func newFiles(h Host, cfg Config, logf func(string, ...any)) (*files, error) {
-	w, err := h.Files(cfg.Session, logf)
+// may: has the first person the screen now, and at which session? Without it nothing of the files is theirs to give: Windows
+// still says who is signed in at their session when somebody else has the screen.
+func newFiles(h Host, cfg Config, may func() (uint32, bool), logf func(string, ...any)) (*files, error) {
+	w, err := h.Files(cfg.Session, cfg.FilesWide, logf)
 	if err != nil {
 		return nil, err
 	}
+	w = personOnly{w, may}
 	f := &files{h: w, logf: logf}
 	who, err := w.Person()
 	if err == nil && who == "" {
@@ -67,7 +74,10 @@ func newFiles(h Host, cfg Config, logf func(string, ...any)) (*files, error) {
 		logf("support: no files in this session: Windows did not say who is signed in: %v", err)
 	}
 	f.svc = &xfer.Service{GrantPub: append(ed25519.PublicKey(nil), cfg.GrantPublic[:]...), Device: streamer.SupportDeviceID(cfg.Support),
-		View: f.view, Person: who, User: w.Person, StartHelper: w.StartHelper, StartActor: w.StartActor, Logf: logf}
+		View: f.view, Person: who, User: w.Person, StartHelper: w.StartHelper, StartActor: w.StartActor, WhileLocked: cfg.FilesWide, Logf: logf}
+	if cfg.FilesWide {
+		f.svc.StartActorFull = w.StartActorFull
+	}
 	return f, nil
 }
 

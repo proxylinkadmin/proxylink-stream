@@ -22,12 +22,11 @@ type fate struct {
 // Every row of the shared table.
 func TestEveryEnding(t *testing.T) {
 	type row struct {
-		Code         uint32
-		Word         string
-		Before       fate   `json:"before_ready"`
-		After        fate   `json:"after_ready"`
-		ProductCheck string `json:"product_check_failed"`
-		ByTool       *fate  `json:"stopped_by_the_tool"`
+		Code   uint32
+		Word   string
+		Before fate  `json:"before_ready"`
+		After  fate  `json:"after_ready"`
+		ByTool *fate `json:"stopped_by_the_tool"`
 	}
 	var f struct {
 		Exits []row
@@ -50,11 +49,8 @@ func TestEveryEnding(t *testing.T) {
 			want = *r.Before.Reason
 		}
 		if Why(code) != r.Word || EndsSession(code, false, false) != r.Before.Ends || !r.After.Ends || !EndsSession(code, true, false) ||
-			!EndsSession(code, true, true) || Reason(code, false) != want {
-			t.Errorf("code %d: %q ends %v reason %q; the table says %+v", code, Why(code), EndsSession(code, false, false), Reason(code, false), r)
-		}
-		if r.ProductCheck != "" && Reason(code, true) != r.ProductCheck {
-			t.Errorf("code %d with our product here: %q", code, Reason(code, true))
+			!EndsSession(code, true, true) || Reason(code) != want {
+			t.Errorf("code %d: %q ends %v reason %q; the table says %+v", code, Why(code), EndsSession(code, false, false), Reason(code), r)
 		}
 		if r.ByTool != nil && EndsSession(code, false, true) != r.ByTool.Ends {
 			t.Errorf("code %d by the tool", code)
@@ -78,7 +74,7 @@ var hexA, hexB = strings.Repeat("a1", 32), strings.Repeat("b2", 32)
 func goodConfig() string {
 	return `{"v":1,"support":157,"ingest":"10.100.0.1:47901","relay_public":"` + hexA + `","grant_public":"` + hexB + `","version":"` + testVersion + `",
  "tool":{"pid":1234,"image":"C:\\Users\\Μαρία\\ProxyLinkSupport.exe","created":133790000000000000},
- "windows_session":1,"expires_in_ms":3540000,"start_token":"00112233445566778899aabbccddeeff","lang":"el","files":false,"clipboard":false}`
+ "windows_session":1,"expires_in_ms":3540000,"start_token":"00112233445566778899aabbccddeeff","lang":"el","goes_on":true,"files":false,"clipboard":false}`
 }
 
 func TestConfig(t *testing.T) {
@@ -100,6 +96,17 @@ func TestConfig(t *testing.T) {
 	if c, err := ParseConfig([]byte(strings.Replace(goodConfig(), `"files":false`, `"files":true`, 1)), testVersion); err != nil || !c.Files || c.Clipboard {
 		t.Fatalf("files true: %v %v", c.Files, err)
 	}
+	wide := func(files, v string) string {
+		return strings.Replace(goodConfig(), `"files":false`, `"files":`+files+`,"files_wide":`+v, 1)
+	}
+	if c, err := ParseConfig([]byte(wide("true", "true")), testVersion); err != nil || !c.Files || !c.FilesWide {
+		t.Fatalf("files_wide true: %+v %v", c, err)
+	}
+	for _, w := range [][2]string{{"false", "true"}, {"true", "false"}, {"true", `"true"`}, {"true", "null"}, {"true", "1"}, {"true", `true,"files_wide":true`}} {
+		if _, err := ParseConfig([]byte(wide(w[0], w[1])), testVersion); err == nil {
+			t.Errorf("files %s with files_wide %s is taken", w[0], w[1])
+		}
+	}
 	bad := map[string][2]string{
 		"an extra key":           {`"v":1`, `"v":1,"log":"C:\\x"`},
 		"an extra key in tool":   {`"pid":1234`, `"pid":1234,"args":""`},
@@ -110,6 +117,8 @@ func TestConfig(t *testing.T) {
 		"files a number":         {`"files":false`, `"files":0`},
 		"files null":             {`"files":false`, `"files":null`},
 		"files in capitals":      {`"files":false`, `"files":TRUE`},
+		"no goes_on":             {`,"goes_on":true`, ``},
+		"goes_on a text":         {`"goes_on":true`, `"goes_on":"true"`},
 		"no clipboard":           {`,"clipboard":false`, ``},
 		"clipboard twice":        {`"clipboard":false`, `"clipboard":false,"clipboard":false`},
 		"clipboard a text":       {`"clipboard":false`, `"clipboard":"true"`},

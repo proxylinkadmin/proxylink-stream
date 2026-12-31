@@ -69,8 +69,7 @@
             },
             "after_ready": {
                 "ends_session": true
-            },
-            "product_check_failed": "product_present"
+            }
         },
         {
             "code": 7,
@@ -139,7 +138,8 @@
             "reason": "not_console"
         },
         {
-            "what": "this PC has our managed product",
+            "what": "this PC has our managed product. Only tools up to 18 say it: since 19 the session runs there, and the word would tell another company what the PC has",
+            "said_by_tools_up_to": 18,
             "reason": "product_present"
         },
         {

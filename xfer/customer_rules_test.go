@@ -154,50 +154,6 @@ func TestAnEmptyFolderListsAsEmpty(t *testing.T) {
 	}
 }
 
-// Documents redirected to the profile's root: known:documents\AppData\... is
-// inside a known folder by its path, and still never an upload place.
-func TestAppDataIsNeverAnUploadPlace(t *testing.T) {
-	rg := newRig(t)
-	home := `C:\Users\anna`
-	rg.fs.KnownF[KnownDocuments] = home
-	rg.fs.KnownF[knownProfile] = home
-	rg.fs.KnownF[knownRoamingData] = home + `\AppData\Roaming`
-	rg.fs.KnownF[knownLocalData] = home + `\AppData\Local`
-	rg.fs.KnownF[knownLocalLowData] = home + `\AppData\LocalLow`
-	for _, d := range []string{`\AppData\Local\Microsoft\WindowsApps`, `\AppData\Local\Programs\x`, `\AppData\LocalLow\y`, `\Work`} {
-		rg.fs.Mkdir(home + d)
-	}
-	rg.start()
-	for _, f := range []string{`\AppData\Local\Microsoft\WindowsApps`, `\AppData\Local\Programs\x`, `\AppData\LocalLow\y`, `\AppData`} {
-		id, r := rg.upload(randBytes(1000), upOpts{folder: KnownDocuments + f, name: "a.exe"})
-		if r != UploadPlace {
-			t.Fatalf("%s: %v", f, r)
-		}
-		_ = id
-	}
-	if _, r := rg.upload(randBytes(1000), upOpts{folder: KnownDocuments + `\Work`, name: "a.txt"}); r != OK {
-		t.Fatalf("Documents\\Work: %v", r)
-	}
-	for _, p := range rg.fs.Paths() {
-		if strings.Contains(strings.ToLower(p), `\appdata\`) {
-			t.Fatalf("written under AppData: %s", p)
-		}
-	}
-}
-
-// AppData reached through a link below a known folder (the resolved path) is
-// refused too, without any redirection.
-func TestAppDataThroughAJunctionIsRefused(t *testing.T) {
-	rg := newRig(t)
-	rg.fs.KnownF[knownLocalData] = `C:\Users\anna\AppData\Local`
-	rg.fs.Mkdir(`C:\Users\anna\AppData\Local\Programs`)
-	rg.fs.Aliases[dl+`\progs`] = `C:\Users\anna\AppData\Local\Programs`
-	rg.start()
-	if _, r := rg.upload(randBytes(1000), upOpts{folder: KnownDownloads + `\progs`, name: "a.dll.txt"}); r != UploadPlace {
-		t.Fatalf("%v", r)
-	}
-}
-
 // A file with a second name (a hard link) is never resumed into and never read.
 func TestAFileWithASecondNameIsNeitherResumedNorRead(t *testing.T) {
 	m := NewMemFS()

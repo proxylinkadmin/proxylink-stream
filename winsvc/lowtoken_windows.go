@@ -23,7 +23,6 @@ import (
 
 const (
 	disableMaxPrivilege = 0x1 // all but SeChangeNotifyPrivilege
-	onlyPrivilege       = "SeChangeNotifyPrivilege"
 )
 
 func tokenInfo(t windows.Token, class uint32) ([]byte, error) {

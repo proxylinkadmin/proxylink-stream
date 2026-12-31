@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -45,8 +46,9 @@ func forget(s windows.Handle) error {
 	return nil
 }
 
-func (leftovers) ForgetService() error {
-	s, err := openOwn(ServiceName, windows.DELETE)
+// ForgetService deletes the entry this program runs under, and no other: it has to name our program, and this process.
+func (l leftovers) ForgetService() error {
+	s, err := openOwn(l.h.name, windows.DELETE|windows.SERVICE_QUERY_CONFIG|windows.SERVICE_QUERY_STATUS)
 	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return nil
 	}
@@ -54,6 +56,18 @@ func (leftovers) ForgetService() error {
 		return err
 	}
 	defer windows.CloseServiceHandle(s)
+	image, err := commandLine(s)
+	if err != nil {
+		return err
+	}
+	var st windows.SERVICE_STATUS_PROCESS
+	var need uint32
+	if err := windows.QueryServiceStatusEx(s, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&st)), uint32(unsafe.Sizeof(st)), &need); err != nil {
+		return err
+	}
+	if !ownImage(image) || st.ProcessId != windows.GetCurrentProcessId() {
+		return fmt.Errorf("the entry %s is not this program's", l.h.name)
+	}
 	return forget(s)
 }
 

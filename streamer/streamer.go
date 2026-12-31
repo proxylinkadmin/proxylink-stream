@@ -220,6 +220,8 @@ type Config struct {
 	}
 	FilesDesktop   func() string
 	FilesLockGrace time.Duration
+	// FilesWhileLocked: xfer.Worker.WhileLocked. Never on a managed PC.
+	FilesWhileLocked bool
 }
 
 // EncoderUse: Config.EncoderUsed.
@@ -315,11 +317,12 @@ type Agent struct {
 	C   Counters
 
 	connected atomic.Bool
-	link      linkState    // support mode only (support.go)
-	holds     holders      // the input loops; LetGo is support mode only (support.go)
-	sessions  atomic.Int32 // sessions that hold a capture now (InSession)
-	leaving   atomic.Bool  // Leave was called: no session starts any more
-	dark      atomic.Bool  // LetGo was called (support.go): no picture leaves and no session starts any more
+	link      linkState                  // support mode only (support.go)
+	line      atomic.Pointer[pcctl.Conn] // the same: the connection that is up
+	holds     holders                    // the input loops; LetGo is support mode only (support.go)
+	sessions  atomic.Int32               // sessions that hold a capture now (InSession)
+	leaving   atomic.Bool                // Leave was called: no session starts any more
+	dark      atomic.Bool                // LetGo was called (support.go): no picture leaves and no session starts any more
 	now       atomic.Pointer[sess]
 	left      atomic.Pointer[sess] // the last session whose end was said to the server; nil again when the next one has begun
 	mu        sync.Mutex
@@ -421,6 +424,9 @@ func New(cfg Config) (*Agent, error) {
 		a.holds.init()
 		if s.OnLetGo != nil {
 			s.OnLetGo(a.LetGo)
+		}
+		if s.OnOver != nil {
+			s.OnOver(a.Over)
 		}
 	}
 	return a, nil
@@ -568,6 +574,8 @@ func (a *Agent) once(ctx context.Context) (up time.Duration, byPeer, refused boo
 	a.link.set(svcpipe.LinkUp, true)
 	defer func() { a.connected.Store(false); a.link.set(svcpipe.LinkUp, false) }()
 	a.logf("control connection to %s up (device %q)", a.cfg.Server, a.cfg.Device)
+	a.line.Store(cc)
+	defer a.line.Store(nil)
 	var first error
 	err = a.serve(ctx, cc, &first)
 	up = time.Since(t0)
@@ -886,6 +894,10 @@ func (a *Agent) serve(parent context.Context, cc *pcctl.Conn, first *error) erro
 		case pcctl.TypeStop:
 			if s := a.left.Load(); s != nil {
 				s.answer(true)
+			}
+			if a.cfg.Support != nil && string(p) == pcctl.SupportOver {
+				a.logf("the server says that the support session is over")
+				a.link.set(svcpipe.LinkOver, true)
 			}
 			if s := current(); s != nil {
 				s.serverStopped.Store(true)
@@ -1286,6 +1298,9 @@ func (x *sess) run() (err error) {
 	}
 	if cfg.NewInjector != nil && listed(r.view) {
 		h.Outputs = 1 // this PC lists its screens and shows another one when asked
+	}
+	if s := cfg.Support; s != nil {
+		h.Whose, h.Person = s.Whose, s.Person
 	}
 	if x.ctx.Err() != nil {
 		return context.Cause(x.ctx) // the end may be said by now (sayMoved): no hello after it

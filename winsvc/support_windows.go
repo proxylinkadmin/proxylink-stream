@@ -100,6 +100,9 @@ func (h *SupportHost) StartWorker(sid uint32, srv *svcpipe.Server, files *xfer.S
 			theirs, ours = append(theirs, their), append(ours, our)
 		}
 		args = append(args, "-files-in", fmt.Sprint(uintptr(theirs[2])), "-files-out", fmt.Sprint(uintptr(theirs[3])))
+		if files.WhileLocked {
+			args = append(args, "-files-while-locked")
+		}
 	}
 	p, err := startWorkerWith(sid, args, theirs, h.Logf)
 	closeAll(theirs)
@@ -141,15 +144,41 @@ func (h *SupportHost) StartWorker(sid uint32, srv *svcpipe.Server, files *xfer.S
 	return w, nil
 }
 
+// LetGo runs this program's `let-go` in session sid, with the worker's token, and waits for it: what the technician
+// held when a worker ended without letting go. It is ended when it takes longer than most.
+func (h *SupportHost) LetGo(sid uint32, most time.Duration) (int, error) {
+	p, err := startWorkerWith(sid, []string{LetGoVerb}, nil, h.Logf)
+	if err != nil {
+		return 0, err
+	}
+	defer p.End()
+	if e, err := windows.WaitForSingleObject(p.proc, uint32(most/time.Millisecond)); err != nil || e != windows.WAIT_OBJECT_0 {
+		return 0, fmt.Errorf("%s did not end within %s", LetGoVerb, most)
+	}
+	var code uint32
+	if err := windows.GetExitCodeProcess(p.proc, &code); err != nil {
+		return 0, err
+	}
+	if code == LetGoFailed {
+		return 0, errors.New("Windows refused it")
+	}
+	return int(code), nil
+}
+
 // Platform is svcpipe.Platform for one support worker. lang: the language of the support tool.
 // personEnd: the person pressed End session on the notice. noticeLost: see noticeKeeper.
-func (h *SupportHost) Platform(sid uint32, lang string, personEnd, noticeLost func()) svcpipe.Platform {
-	return &supportPlatform{h: h, sid: sid, lang: lang, keep: noticeKeeper{personEnd: personEnd, lost: noticeLost, logf: h.Logf}}
+// pin: whose screen it is, a person's or Windows' sign-in screen.
+func (h *SupportHost) Platform(sid uint32, pin svcpipe.Pin, lang string, personEnd, noticeLost func()) svcpipe.Platform {
+	if pin == svcpipe.PinNobody { // nobody is there to miss it: the technician's window goes on without
+		noticeLost = func() { h.Logf("support: the notice does not stay on Windows' sign-in screen") }
+	}
+	return &supportPlatform{h: h, sid: sid, pin: pin, lang: lang, keep: noticeKeeper{personEnd: personEnd, lost: noticeLost, logf: h.Logf}}
 }
 
 type supportPlatform struct {
 	h    *SupportHost
 	sid  uint32
+	pin  svcpipe.Pin
 	lang string
 	keep noticeKeeper
 }
@@ -159,8 +188,16 @@ func (p *supportPlatform) ShowNotice(en, el, mark string) (string, error) {
 	if p.lang == "el" {
 		text = el
 	}
-	err := p.keep.show(func() (noticeProc, error) { return p.notice(text, mark) })
-	if errors.Is(err, svcpipe.ErrNoUser) {
+	start := func() (noticeProc, error) { return p.notice(text, mark) }
+	if p.pin == svcpipe.PinNobody {
+		start = func() (noticeProc, error) { return p.noticeAtSignIn(text, mark) }
+	}
+	err := p.keep.show(start)
+	if p.pin == svcpipe.PinNobody && err != nil {
+		p.h.Logf("support: no notice on Windows' sign-in screen: %v", err)
+		return "no_user", nil // nobody is signed in
+	}
+	if errors.Is(err, svcpipe.ErrNoUser) && p.pin != svcpipe.PinPerson {
 		return "no_user", nil // the sign-in screen: nobody is there to read it
 	}
 	if err != nil {
@@ -186,6 +223,16 @@ func (p *supportPlatform) notice(text, mark string) (noticeProc, error) {
 		return nil, err
 	}
 	return &noticeWindow{proc: sp.proc, job: job, gone: p.h.left.one()}, nil
+}
+
+// noticeAtSignIn starts one on Windows' sign-in screen. There is no user whose token it could have, and only a
+// process of SYSTEM may draw there: it gets what the worker gets, the service's token with nearly every privilege deleted.
+func (p *supportPlatform) noticeAtSignIn(text, mark string) (noticeProc, error) {
+	w, err := startWorkerOn(`winsta0\Winlogon`, p.sid, []string{"notice", text, mark, p.lang}, nil, p.keep.logf)
+	if err != nil {
+		return nil, err
+	}
+	return &noticeWindow{proc: w.proc, job: w.job, gone: p.h.left.one()}, nil
 }
 
 type noticeWindow struct {

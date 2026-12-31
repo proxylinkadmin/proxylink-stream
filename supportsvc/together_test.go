@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/proxylinkadmin/proxylink-stream/capture"
 	"github.com/proxylinkadmin/proxylink-stream/input"
 	"github.com/proxylinkadmin/proxylink-stream/inputkey"
 	"github.com/proxylinkadmin/proxylink-stream/media"
@@ -60,8 +61,8 @@ func (c counted) Write(b []byte) (int, error) { c.n.Add(1); return c.Conn.Write(
 
 func (h *liveHost) Now() (time.Time, time.Duration) { return time.Now(), time.Since(h.t0) }
 func (h *liveHost) WritePub(b []byte) error         { h.pubBin <- b; return nil }
-func (h *liveHost) Platform(_ uint32, lang string, personEnd, noticeLost func(), _ func(string, ...any)) svcpipe.Platform {
-	return livePlatform{fakePlatform: h.fakeHost.Platform(1, lang, personEnd, noticeLost, nil).(fakePlatform), h: h}
+func (h *liveHost) Platform(sid uint32, pin svcpipe.Pin, lang string, personEnd, noticeLost func(), _ func(string, ...any)) svcpipe.Platform {
+	return livePlatform{fakePlatform: h.fakeHost.Platform(sid, pin, lang, personEnd, noticeLost, nil).(fakePlatform), h: h}
 }
 
 type livePlatform struct {
@@ -159,6 +160,9 @@ func (h *liveHost) StartWorker(sid uint32, srv *svcpipe.Server, files *xfer.Serv
 		}
 		TuneWorker(&c, cl, id, h.Console)
 		c.Support.Redial = func() time.Duration { return 50 * time.Millisecond }
+		if id.Pin == svcpipe.PinPerson { // Windows is not here to be asked who is at the screen
+			c.Support.Shown = func() bool { who, _, _ := h.SignIn(id.Session); return who == capture.SignIn(id.SignIn) }
+		}
 		a, err := streamer.New(c)
 		if err != nil {
 			h.t.Error(err)

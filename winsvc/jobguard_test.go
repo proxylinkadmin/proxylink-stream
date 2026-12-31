@@ -20,7 +20,7 @@ import (
 func TestEveryWorkerGetsAJobOfItsOwn(t *testing.T) {
 	jobMakers := map[string]bool{"killOnCloseJob": true, "KillOnCloseJob": true, "KillOnCloseJobOf": true, "CreateJobObject": true}
 	// who may make a job: one per process it starts, each a local variable of that call
-	mayMake := map[string]bool{"startWorkerWith": true, "killOnCloseJob": true, "ShowNotice": true, "StartHelper": true,
+	mayMake := map[string]bool{"startWorkerOn": true, "killOnCloseJob": true, "ShowNotice": true, "StartHelper": true,
 		"StartFilesHelper": true, "StartFilesActor": true, "notice": true}
 	// struct fields named after a job or holding one: the worker's own and its notice's
 	mayHold := map[string]bool{"worker.job": true, "noticeWindow.job": true}
@@ -42,7 +42,7 @@ func TestEveryWorkerGetsAJobOfItsOwn(t *testing.T) {
 			where := "a package variable"
 			if fd, ok := d.(*ast.FuncDecl); ok {
 				where = fd.Name.Name
-				if where == "startWorkerWith" {
+				if where == "startWorkerOn" {
 					// made on every start: a plain statement of the function itself, and never set to another
 					for _, st := range fd.Body.List {
 						if as, ok := st.(*ast.AssignStmt); ok && as.Tok == token.DEFINE {
@@ -68,7 +68,7 @@ func TestEveryWorkerGetsAJobOfItsOwn(t *testing.T) {
 					for _, p := range fd.Type.Params.List {
 						for _, n := range p.Names {
 							if strings.Contains(strings.ToLower(n.Name), "job") {
-								t.Errorf("startWorkerWith is given a job (%s): it must make its own", n.Name)
+								t.Errorf("startWorkerOn is given a job (%s): it must make its own", n.Name)
 							}
 						}
 					}
@@ -104,12 +104,12 @@ func TestEveryWorkerGetsAJobOfItsOwn(t *testing.T) {
 						if !mayMake[where] {
 							t.Errorf("%s: a job is made in %s", e.Name(), where)
 						}
-						if where == "startWorkerWith" {
+						if where == "startWorkerOn" {
 							made++
 						}
 					}
-					if name == "spawn" && where == "startWorkerWith" {
-						if id, ok := x.Args[1].(*ast.Ident); ok && id.Name == "job" && made == 1 {
+					if name == "spawnOn" && where == "startWorkerOn" {
+						if id, ok := x.Args[2].(*ast.Ident); ok && id.Name == "job" && made == 1 {
 							started++
 						}
 					}
@@ -119,6 +119,6 @@ func TestEveryWorkerGetsAJobOfItsOwn(t *testing.T) {
 		}
 	}
 	if made != 1 || started != 1 || fresh != 1 || sets != 1 {
-		t.Errorf("startWorkerWith makes %d jobs (%d on every start, set %d times) and starts %d workers in one, want 1 of each", made, fresh, sets, started)
+		t.Errorf("startWorkerOn makes %d jobs (%d on every start, set %d times) and starts %d workers in one, want 1 of each", made, fresh, sets, started)
 	}
 }

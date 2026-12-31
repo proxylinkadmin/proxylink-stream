@@ -91,7 +91,7 @@ const (
 
 var (
 	// Every file the two programs make here, but this program itself and guard.json.
-	streamFiles = []string{ConfigName, PubName, PubName + ".new", WorkerLog, ServiceLog}
+	streamFiles = []string{ConfigName, PubName, PubName + ".new", SignedOutName, WorkerLog, ServiceLog}
 	// The tool's. Its record is not among them: it goes last, and only when all the rest is gone.
 	workFiles = []string{"streamer.download", tunnelConf, "wireguard.msi", recordName + ".new"}
 )

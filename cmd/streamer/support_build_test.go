@@ -73,6 +73,7 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 		// files: the helper and the service, a rename, a delete, the shell's Recycle Bin. The support program
 		// uses them only when config.json AND the grant say so (package supportsvc's tests).
 		m + "xfer.ServeHelper\n", m + "xfer.(*Service).Serve\n",
+		m + "xfer.WinFS.RunPlaces\n", // one table of names and places (xfer/rules_wide.go)
 		m + "xfer.ServeAction\n", m + "xfer.RecycleCaller\n", m + "xfer.WinFS.Recycle\n", m + "winproc.StartOwn\n", m + "winsvc.(*platform).StartFilesActor\n",
 		// the clipboard: the same, only when config.json AND the grant say so
 		m + "svcpipe.ServeHelper\n", m + "inject.ClipGet\n", m + "winsvc.(*platform).StartHelper\n",
@@ -82,8 +83,8 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 		// do with it and with a black picture is tested in those packages.
 		m + "awake.hold\n", m + "inject.Nudge\n", m + "capture.(*paths).notOnlyBlack\n"}
 	supportOnly := []string{" main.supportWorker\n", m + "supportsvc.Run\n", m + "supportsvc.(*handler).Execute\n", m + "supportsvc.tidyUp\n", m + "winsvc.(*SupportHost).StartWorker\n",
-		// its own rules for files (xfer/rules_support.go, ends_support.go) and the person's token, never elevated
-		m + "xfer.WinFS.Profiles\n", m + "xfer.(*helperState).foreign\n", m + "xfer.(*Service).endWindow\n", m + "xfer.(*Service).sweep\n",
+		// its own rules for files (xfer/rules_support.go, ends_support.go), the person's token, and their full rights where the config says so
+		m + "xfer.WinFS.PlainMay\n", m + "xfer.WinFS.OwnNew\n", m + "xfer.WinFS.Ours\n", m + "winsvc.(*SupportFiles).StartActorFull\n", m + "winsvc.onlyTheGroup\n", m + "xfer.(*Service).endWindow\n", m + "xfer.(*Service).sweep\n",
 		m + "winsvc.(*SupportFiles).StartHelper\n", m + "winsvc.(*SupportFiles).StartActor\n", m + "winsvc.lowered\n", m + "winsvc.(*SupportHost).Gone\n",
 		m + "inject.ClipPutMarked\n", // what is pasted there is not to be kept (inject/clipmarked_windows.go)
 		m + "winsvc.(*SupportHost).Clipboard\n", m + "winsvc.(*supportPlatform).StartHelper\n",
@@ -129,6 +130,10 @@ func TestSupportWorkerInSource(t *testing.T) {
 	tok, id, ag := strings.Index(s, "winsvc.WorkerTokenCheck("), strings.Index(s, "svc.SupportIdentity()"), strings.Index(s, "runAgent(")
 	if tok < 0 || id < tok || ag < id {
 		t.Fatal("the order: token, identity, agent")
+	}
+	// real pixels of every screen, before the capture's thread exists; the managed agent has the same call
+	if dpi := strings.Index(s, "inject.Prepare()"); dpi < tok || dpi > ag {
+		t.Error("the support worker does not ask for per-monitor DPI awareness before it captures: a second screen with another scaling cannot be used")
 	}
 	for _, no := range []string{"defaultStore", "ReadFile", "os.Getenv"} {
 		if strings.Contains(string(b), no) {

@@ -32,7 +32,9 @@ type Config struct {
 	Expires     time.Duration
 	StartToken  [16]byte
 	Lang        string // "el", else English
+	GoesOn      bool   // the box said that the session goes on with whoever has the screen
 	Files       bool   // the person was asked for files too, and our server knows it
+	FilesWide   bool   // files_wide: files of every folder and kind, with the person's full rights, and while the PC is locked
 	Clipboard   bool   // the same for copy and paste of text
 }
 
@@ -48,7 +50,8 @@ const NoSession = 0xFFFFFFFF
 
 var (
 	configKeys = []string{"v", "support", "ingest", "relay_public", "grant_public", "version", "tool", "windows_session",
-		"expires_in_ms", "start_token", "lang", "files", "clipboard"}
+		"expires_in_ms", "start_token", "lang", "goes_on", "files", "clipboard"}
+	mayKeys  = []string{"files_wide"} // only a tool whose server said it writes it, and only as true
 	toolKeys = []string{"pid", "image", "created"}
 
 	idRE   = regexp.MustCompile(`\A[1-9][0-9]{0,17}\z`)
@@ -64,7 +67,7 @@ func ParseConfig(raw []byte, version string) (Config, error) {
 	if len(raw) > MaxConfig {
 		return c, errors.New("config: larger than 4096 bytes")
 	}
-	m, err := object(raw, configKeys)
+	m, err := object(raw, configKeys, mayKeys...)
 	if err != nil {
 		return c, fmt.Errorf("config: %w", err)
 	}
@@ -113,8 +116,17 @@ func ParseConfig(raw []byte, version string) (Config, error) {
 	if c.Lang, err = text(m["lang"]); err != nil || !langRE.MatchString(c.Lang) {
 		return c, errors.New("config: lang is not two letters")
 	}
+	if c.GoesOn, err = yesNo(m["goes_on"]); err != nil {
+		return c, errors.New("config: goes_on is not true or false")
+	}
 	if c.Files, err = yesNo(m["files"]); err != nil {
 		return c, errors.New("config: files is not true or false")
+	}
+	if raw, ok := m["files_wide"]; ok {
+		if string(raw) != "true" || !c.Files {
+			return c, errors.New("config: files_wide is not true, or without files")
+		}
+		c.FilesWide = true
 	}
 	if c.Clipboard, err = yesNo(m["clipboard"]); err != nil {
 		return c, errors.New("config: clipboard is not true or false")
@@ -149,7 +161,7 @@ func tool(t map[string]json.RawMessage) (ToolID, error) {
 }
 
 // object: raw is one JSON object with exactly these keys, each once, and nothing after it.
-func object(raw []byte, keys []string) (map[string]json.RawMessage, error) {
+func object(raw []byte, keys []string, may ...string) (map[string]json.RawMessage, error) {
 	if !utf8.Valid(raw) {
 		return nil, errors.New("not UTF-8")
 	}
@@ -159,6 +171,9 @@ func object(raw []byte, keys []string) (map[string]json.RawMessage, error) {
 	}
 	known := map[string]bool{}
 	for _, k := range keys {
+		known[k] = true
+	}
+	for _, k := range may {
 		known[k] = true
 	}
 	m := map[string]json.RawMessage{}
@@ -183,8 +198,10 @@ func object(raw []byte, keys []string) (map[string]json.RawMessage, error) {
 	if len(bytes.TrimSpace(raw[d.InputOffset():])) != 0 {
 		return nil, errors.New("something after the object")
 	}
-	if len(m) != len(keys) {
-		return nil, errors.New("a key is missing")
+	for _, k := range keys {
+		if _, ok := m[k]; !ok {
+			return nil, errors.New("a key is missing")
+		}
 	}
 	return m, nil
 }

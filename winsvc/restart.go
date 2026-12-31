@@ -169,6 +169,12 @@ func WorkerEnded(p *RestartPolicy, b *HealthBoard, now time.Time, lived time.Dur
 	return fmt.Sprintf("%s (exit code %d; %d hung in a row: the next worker holds ready off, 1 min after the second, doubling to 15, until a session sends frames and ends clean)", line, code, n)
 }
 
+// Afresh: what the next worker is to do is not what the last ones did, so how they ended says nothing about it.
+func (p *RestartPolicy) Afresh(now time.Time) {
+	p.init()
+	p.quick, p.back, p.next = 0, p.Min, now
+}
+
 // Quick: the quick ends in a row counted so far (device signals).
 func (p *RestartPolicy) Quick() int { return p.quick }
 

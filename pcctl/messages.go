@@ -70,6 +70,9 @@ type Hello struct {
 	// Outputs: 1 when this PC lists its screens (InputState.Out) and shows another one when asked
 	// (package input, KindOutput). Absent: one screen, the main one, as before.
 	Outputs int `json:"outputs,omitempty"`
+	// Whose, Person: whose screen a support PC shows (support.go). Absent: a managed PC, or not known.
+	Whose  string `json:"whose,omitempty"`
+	Person int    `json:"person,omitempty"`
 }
 
 // InputState is the PC's word about input, sent when it changes.

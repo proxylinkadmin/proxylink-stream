@@ -131,8 +131,9 @@ type Client struct {
 	w     io.Writer
 	ans   chan []byte
 	dead  chan struct{}
-	letGo atomic.Pointer[func()] // support mode only (OnLetGo)
-	leave chan struct{}          // closed by the service's TLeave
+	letGo atomic.Pointer[func()]       // support mode only (OnLetGo)
+	over  atomic.Pointer[func(string)] // the same (OnOver)
+	leave chan struct{}                // closed by the service's TLeave
 }
 
 // NewClient reads answers on its own goroutine (an anonymous pipe has no
@@ -146,6 +147,10 @@ func NewClient(r io.Reader, w io.Writer) *Client {
 			typ, p, err := ReadFrame(r, MaxPayload)
 			if f := c.letGo.Load(); err == nil && f != nil && typ == TLetGo && len(p) == 4 {
 				go c.letGoNow(*f, p)
+				continue
+			}
+			if f := c.over.Load(); err == nil && f != nil && typ == TOver {
+				go (*f)(string(p))
 				continue
 			}
 			if err == nil && typ == TLeave && len(p) == 0 {

@@ -61,6 +61,7 @@ var (
 	procGetDC              = user32.NewProc("GetDC")
 	procReleaseDC          = user32.NewProc("ReleaseDC")
 	procMonitorFromPoint   = user32.NewProc("MonitorFromPoint")
+	procWindowFromPoint    = user32.NewProc("WindowFromPoint")
 	procGetMonitorInfoW    = user32.NewProc("GetMonitorInfoW")
 	procLoadCursorW        = user32.NewProc("LoadCursorW")
 	procSetCursor          = user32.NewProc("SetCursor")
@@ -218,6 +219,7 @@ type state struct {
 	// a support session's notice only (support.go)
 	end    []uint16 // the button's words; nil = no button
 	button Rect     // where it is now, inside the window
+	cover  Cover
 }
 
 func toRect(r rect) Rect { return Rect{r.L, r.T, r.R, r.B} }
@@ -303,6 +305,9 @@ func (s *state) layout(now time.Time, raise bool) {
 		pad := Scale(PanelPadDIP, dpi)
 		icon := Scale(MarkIconDIP, dpi)
 		pw := Scale(PanelWidthDIP, dpi)
+		if s.end != nil {
+			pw = SupportWidth(work, dpi)
+		}
 		if lim := work.W() - 2*margin; pw > lim {
 			pw = lim
 		}
@@ -332,6 +337,7 @@ func (s *state) layout(now time.Time, raise bool) {
 	procReleaseDC.Call(s.hwnd, dc)
 	r := Place(mon, work, tb, edge, w, h, margin)
 	if s.end != nil {
+		r = PlaceSupport(mon, work, tb, edge, w, h, dpi, s.cover.Moved)
 		s.button = ButtonAt(s.open, r.W(), r.H(), bw, dpi)
 	}
 	changed := r != s.want
@@ -347,6 +353,13 @@ func (s *state) layout(now time.Time, raise bool) {
 	if changed {
 		procInvalidateRect.Call(s.hwnd, 0, 1)
 	}
+}
+
+// covered: Windows says that a press on the middle of End session would go to another window.
+func (s *state) covered() bool {
+	x, y := s.want.L+(s.button.L+s.button.R)/2, s.want.T+(s.button.T+s.button.B)/2
+	h, _, _ := procWindowFromPoint.Call(uintptr(uint32(x)) | uintptr(uint32(y))<<32) // POINT by value
+	return h != s.hwnd
 }
 
 func (s *state) buttonWidth(dc uintptr) int32 {
@@ -413,13 +426,14 @@ func (s *state) paint(h uintptr) {
 		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(&s.hint[0])), uintptr(len(s.hint)-1), uintptr(unsafe.Pointer(&r2)), dtLeft|dtWordBreak|dtNoPrefix)
 	} else {
 		pad := Scale(MarkPadDIP, s.dpi)
-		s.eye(dc, pad, (rc.B-icon)/2, icon)
+		x := pad
+		if s.end != nil {
+			x += s.button.R
+		}
+		s.eye(dc, x, (rc.B-icon)/2, icon)
 		procSelectObject.Call(dc, s.big)
 		procSetTextColor.Call(dc, colLit)
-		r := rect{pad + icon + pad/2, 0, rc.R - pad, rc.B}
-		if s.end != nil {
-			r.R = s.button.L - pad
-		}
+		r := rect{x + icon + pad/2, 0, rc.R - pad, rc.B}
 		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(&s.mark[0])), uintptr(len(s.mark)-1), uintptr(unsafe.Pointer(&r)), dtLeft|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
 	}
 	if s.end != nil {
@@ -452,6 +466,7 @@ func show(text, mark, lang string, end []uint16) error {
 	}
 	s := &state{text: utf16(text), hint: utf16(Hint(lang)), mark: utf16(mark), end: end}
 	if end != nil {
+		s.hint = utf16(SupportHint(lang))
 		s.fold.For = SupportUnfoldFor
 	}
 	s.bg, _, _ = procCreateSolidBrush.Call(colGround)
@@ -493,7 +508,8 @@ func show(text, mark, lang string, end []uint16) error {
 			return 0
 		case wmTimer:
 			s.ticks++
-			s.layout(time.Now(), s.ticks%4 == 0) // back on top once a second
+			front := s.end != nil && s.cover.Look(time.Now(), s.covered())
+			s.layout(time.Now(), front || s.ticks%4 == 0) // back on top once a second, a covered button at once
 			if v, _, _ := procIsWindowVisible.Call(h); v == 0 {
 				procShowWindow.Call(h, swShowNA)
 			}

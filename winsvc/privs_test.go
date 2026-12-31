@@ -64,17 +64,17 @@ func TestWorkerTokenIsRestrictedInSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	i := strings.Index(s, "func startWorkerWith(")
+	i := strings.Index(s, "func startWorkerOn(")
 	if i < 0 {
-		t.Fatal("startWorkerWith not found")
+		t.Fatal("startWorkerOn not found")
 	}
 	body := s[i:]
 	r := strings.Index(body, "restrictedWorkerToken(dup)")
-	sp := strings.Index(body, "spawn(rt,")
+	sp := strings.Index(body, "spawnOn(desktop, rt,")
 	if r < 0 || sp < 0 || sp < r {
 		t.Fatal("the worker must be spawned with the restricted token")
 	}
-	if strings.Contains(body, "spawn(dup,") || strings.Contains(body, "spawn(tok,") {
+	if strings.Contains(body, "spawnOn(desktop, dup,") || strings.Contains(body, "spawnOn(desktop, tok,") || strings.Contains(body, "spawn(") {
 		t.Fatal("the worker is spawned with an unrestricted token")
 	}
 	m, err := os.ReadFile("../cmd/streamer/main.go")

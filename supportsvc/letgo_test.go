@@ -303,3 +303,25 @@ func TestAHungKeyReleaseDoesNotTakeTheStop(t *testing.T) {
 		t.Errorf("the Stop came after %v", d)
 	}
 }
+
+// The person signs out: Windows ends the worker of that sign-in without a word, so the PC's Stop goes while the tool still waits.
+func TestASignOutIsSaidToTheServerBeforeWindowsEndsTheWorker(t *testing.T) {
+	k := newHeldKeys()
+	r := newTogether(t, k, func(h *fakeHost) { h.signedIn = atThePC().signedIn })
+	r.holding(k)
+	t0 := time.Now()
+	r.h.mu.Lock()
+	r.h.signedOut = true
+	r.h.mu.Unlock()
+	if why := string(r.next(pcctl.TypeStop)); why != pcctl.ScreenGivenUp {
+		t.Fatalf("the PC's Stop says %q", why)
+	}
+	if d := time.Since(t0); d > 900*time.Millisecond { // the tool gives a second
+		t.Fatalf("after %s", d)
+	}
+	if got := k.held(); got != "map[]" {
+		t.Fatalf("still held: %s", got)
+	}
+	close(r.stop)
+	r.end(ExitStopped)
+}

@@ -72,7 +72,14 @@ type Service struct {
 	// ErrNoUser when nobody is signed in, ErrOtherUser when somebody else is.
 	// nil: an action is helper_failed.
 	StartActor func(user string) (io.ReadCloser, io.WriteCloser, func(), error)
-	Logf       func(string, ...any)
+	// StartActorFull (the support program, fullrights.go): the same with the person's FULL rights. An action
+	// that the plain rights were denied is asked once more of it. Any program of that person's can bring that
+	// about, so the bin's own call, which goes by a path, is not made where such a program could change what
+	// is there (steered). nil: denied stays denied.
+	StartActorFull func(user string) (io.ReadCloser, io.WriteCloser, func(), error)
+	// WhileLocked: Worker's, for the worker this service is started with.
+	WhileLocked bool
+	Logf        func(string, ...any)
 	// Person, EndWait: the support program only (rules_support.go, ends_support.go).
 	// Person: the SID all files are bound to, for as long as this Service lives; with
 	// no Person or no User nobody gets files. EndWait: the most the end of a session may
@@ -141,7 +148,7 @@ const (
 	DefaultSlowWait = 60 * time.Second
 	// FinishRate: the slowest disk the final hash of an upload is allowed for,
 	// in bytes a second: a commit's answer gets SlowWait plus its size at this
-	// rate (1 GiB: about 2 minutes more).
+	// rate (1 GiB: about 2 minutes more, 50 GiB: 107).
 	FinishRate = 8 << 20
 	// MaxSlowRestarts: helpers a session may start again after one was ended
 	// only for being slow (beside the two starts every session has).
@@ -839,7 +846,8 @@ func (s *Service) list(v SessionView, p []byte) (Result, []byte) {
 		if s.listed == nil || len(s.listed) >= maxListed {
 			s.listed = map[string]uint32{} // what is forgotten is refused until it is listed again
 		}
-		s.listed[listedKey(string(p))] = binary.BigEndian.Uint32(b)
+		folder, _ := listFrom(string(p))
+		s.listed[listedKey(folder)] = binary.BigEndian.Uint32(b)
 	}
 	s.mu.Unlock()
 	return OK, b[listHead:]
@@ -895,9 +903,20 @@ func (s *Service) act(t Transfer, listed uint32, user string, came time.Time) Re
 	if s.actionMax > 0 {
 		most = s.actionMax
 	}
-	late := time.NewTimer(most)
+	late := time.NewTimer(most) // for both
 	defer late.Stop()
-	out, in, end, err := s.StartActor(user)
+	r := s.actOnce(t, listed, s.StartActor, user, came, late)
+	if r != Denied || !supportRules || s.StartActorFull == nil {
+		return r
+	}
+	return s.actOnce(t, listed, s.StartActorFull, user, came, late)
+}
+
+// ErrNoFullRights: the person is no administrator, or Windows did not give their full rights.
+var ErrNoFullRights = errors.New("no full rights for this person")
+
+func (s *Service) actOnce(t Transfer, listed uint32, start func(string) (io.ReadCloser, io.WriteCloser, func(), error), user string, came time.Time, late *time.Timer) Result {
+	out, in, end, err := start(user)
 	if err != nil {
 		if r := s.windowOf(t); r != OK {
 			return r // nothing was handed over
@@ -908,6 +927,8 @@ func (s *Service) act(t Transfer, listed uint32, user string, came time.Time) Re
 		return NoUser
 	case errors.Is(err, ErrOtherUser):
 		return SessionEnded
+	case errors.Is(err, ErrNoFullRights):
+		return Denied // what the plain rights said
 	case err != nil:
 		s.logf("service: files action: %v", err)
 		return HelperFailed

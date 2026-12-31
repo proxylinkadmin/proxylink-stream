@@ -193,9 +193,10 @@ func TestSupportHasNoClipboardAndManagedHasNoIdentity(t *testing.T) {
 
 // The key goes to the worker through the pipe, once, and the link word comes back.
 func TestSupportIdentityOnceThroughThePipe(t *testing.T) {
-	want := SupportIdentity{ID: 157, Session: 3, Ingest: netip.MustParseAddrPort("10.100.0.1:47901")}
+	want := SupportIdentity{ID: 157, Session: 3, Pin: PinPerson, Person: 2, Ingest: netip.MustParseAddrPort("127.0.0.1:47901")}
 	for i := range want.Seed {
 		want.Seed[i], want.RelayPub[i], want.GrantPub[i] = byte(i), byte(i+50), byte(i+100)
+		want.SignIn[i] = byte(i + 150)
 	}
 	var words []byte
 	s := &Server{P: &fakePlat{}, Support: &Support{ID: 157, Identity: want, Link: func(w byte) { words = append(words, w) }}}

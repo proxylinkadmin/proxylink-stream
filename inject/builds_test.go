@@ -97,15 +97,16 @@ func TestTheViewOnlyBuildHasNoInputFiles(t *testing.T) {
 	if got := strings.Join(files(), ","); got != "doc.go,none.go" {
 		t.Fatalf("view-only build compiles %s", got)
 	}
-	if got := strings.Join(files("input"), ","); got != "clip_windows.go,doc.go,inject_windows.go,sas_windows.go" {
+	if got := strings.Join(files("input"), ","); got != "clip_windows.go,doc.go,inject_windows.go,letgo_windows.go,sas_windows.go" {
 		t.Fatalf("input build compiles %s", got)
 	}
-	if got := strings.Join(files("support", "input"), ","); got != "clip_windows.go,clipmarked_windows.go,doc.go,inject_windows.go,sas_windows.go" {
+	if got := strings.Join(files("support", "input"), ","); got != "clip_windows.go,clipmarked_windows.go,doc.go,inject_windows.go,letgo_windows.go,sas_windows.go" {
 		t.Fatalf("support build compiles %s", got)
 	}
 }
 
-// supportUndo: the one exception, and only in the support program. Nothing of a killed support tool stays on the PC, and that tool may have made the policy and two notes. This
+// supportUndo: the one exception in a program we ship, and only in the support program. The owner's rule is that
+// nothing of a killed support tool stays on the PC, and that tool may have made the policy and two notes. This
 // file sets nothing. It removes the policy's value, when the tool's note says the tool made it and it still is
 // the tool's 1, the tool's own two keys, Windows' profile of the network whose name is the tool's tunnel's, and what
 // Windows keeps of that tunnel's adapter when it is no device any more.
@@ -114,7 +115,7 @@ const supportUndo = "../supportsvc/wireguard_windows.go"
 func supportUndoOnly(src, names string, writes *regexp.Regexp) bool {
 	found := writes.FindAllString(src, -1)
 	sort.Strings(found)
-	return strings.Join(found, " ") == ".DeleteValue( .DeleteValue( registry.DeleteKey registry.SET_"+"VALUE registry.SET_"+"VALUE" &&
+	return strings.Join(found, " ") == ".DeleteValue( .DeleteValue( .SetDWord"+"Value( registry.DeleteKey registry.SET_"+"VALUE registry.SET_"+"VALUE" &&
 		// What the names stand for: another key or value behind one of them would be another program.
 		strings.Contains(src, "\tsasKey     = `SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System`\n") &&
 		strings.Contains(src, "\tsasValue   = \"Software"+"SASGeneration\"\n") &&
@@ -133,8 +134,10 @@ func supportUndoOnly(src, names string, writes *regexp.Regexp) bool {
 		strings.Contains(src, "if name != tunnelName {\n\t\t\tcontinue\n") && strings.Count(src, "dropKey(profile)") == 1 && // profile: a key below networksKey
 		strings.Contains(src, "profile := networksKey + `\\Profiles\\` + id\n") && strings.Contains(src, "sign := networksKey + kind + `\\` + s\n") &&
 		strings.Contains(src, "strings.EqualFold(of, id) {\n\t\t\t\t\terr = dropKey(sign)") && strings.Count(src, "return dropKey(sasNoteKey)") == 1 && strings.Count(src, "return dropKey(wgNoteKey)") == 1 &&
-		strings.Contains(src, "\tif ours {\n\t\ts, err := openKey(sasKey, registry.QUERY_VALUE|registry.SET_"+"VALUE|") &&
-		strings.Contains(src, "case err == nil && v == 1:\n\t\t\t\tif err := s.DeleteValue"+"(sasValue)")
+		strings.Contains(src, "\tnumber := wasErr == nil && (was == 0 || was == 2)\n\tif ours || number {\n\t\ts, err := openKey(sasKey, registry.QUERY_VALUE|registry.SET_"+"VALUE|") &&
+		strings.Contains(src, "case err == nil && number && v == was|1:\n\t\t\t\tif err := s.SetDWord"+"Value(sasValue, uint32(was))") &&
+		strings.Contains(src, "was, _, wasErr := k.GetIntegerValue(sasWas)\n") && strings.Contains(src, "\tsasWas     = \"CtrlAltDelWas\"") &&
+		strings.Contains(src, "case err == nil && !number && v == 1:\n\t\t\t\tif err := s.DeleteValue"+"(sasValue)")
 }
 
 // line is the first line of it.
@@ -172,6 +175,9 @@ func TestTheExceptionIsHeldToItsNames(t *testing.T) {
 		{`SOFTWARE\ProxyLinkSupportSession`, `SOFTWARE\ProxyLink`},
 		{`Control\Network\{4D36E972`, `Control\Network\{4D36E973`},
 		{`if alone {`, `if true {`},
+		{`uint32(was))`, `uint32(3))`},
+		{`v == was|1`, `v != was`},
+		{`(was == 0 || was == 2)`, `true`},
 		{`"WireGuard Tunnel"`, `"Microsoft Hyper-V Network Adapter"`},
 		{`Tcpip\Parameters\Interfaces\` + "` + id", `Tcpip\Parameters` + "`"},
 		{`devicesKey+a.device`, `devicesKey+a.name`},

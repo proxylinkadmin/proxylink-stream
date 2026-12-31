@@ -30,6 +30,7 @@ import (
 //	service -> worker   'E' id(4)              you are about to be ended: let go of every key and button
 //	worker -> service   'E' id(4)              done; nothing more will be typed or clicked
 //	service -> worker   'L'                    the console has gone to another session (TLeave)
+//	service -> worker   'O' word               the support session is over, and the tool is not there to say it: tell our server
 //
 // The service checks every grant itself (package plss), as it does for a managed PC, with its own
 // nonces. It takes no PLSG text and no other grant. The clipboard exists only when the person
@@ -41,6 +42,7 @@ const (
 	TIdentity = 'I'
 	TLink     = 'L'
 	TLetGo    = 'E'
+	TOver     = 'O'
 )
 
 // The bits of a link word. LinkReady stays set once said: it is about the whole session.
@@ -49,7 +51,18 @@ const (
 	LinkReady                    // this worker told our server at least once that it is ready
 	LinkRanOut                   // the grant ran out while the connection was up and no stop came
 	LinkRefused                  // a grant came that must be refused
-	linkBits    = LinkUp | LinkReady | LinkRanOut | LinkRefused
+	LinkOver                     // our server says that the support session is over
+	linkBits    = LinkUp | LinkReady | LinkRanOut | LinkRefused | LinkOver
+)
+
+// Pin: what one support worker shows, and nothing else.
+type Pin byte
+
+const (
+	PinConsole Pin = 1 + iota // the session, while it has the console: Windows did not name who is signed in there
+	PinRemote                 // a Remote Desktop session, while this sign-in is in front of it
+	PinPerson                 // the session, while it has the console and this sign-in is at it
+	PinNobody                 // the session, while it has the console and shows Windows' sign-in screen
 )
 
 // Support: what the service of a support session knows of itself.
@@ -61,7 +74,7 @@ type Support struct {
 	Files bool
 	// Clipboard: the same for copy and paste of text.
 	Clipboard bool
-	// Unlocked: does Windows say that the session the service is pinned to has the console and is unlocked,
+	// Unlocked: does Windows say that the session the service is pinned to is in front of its person and is unlocked,
 	// now? Asked for every put and get. nil and "it did not say" are no.
 	Unlocked func() bool
 	// Identity is handed to this worker once.
@@ -81,15 +94,19 @@ type SupportIdentity struct {
 	RelayPub [ed25519.PublicKeySize]byte
 	GrantPub [ed25519.PublicKeySize]byte
 	Session  uint32 // the Windows session it is pinned to
-	Ingest   netip.AddrPort
+	Pin      Pin
+	// Person: the how manieth sign-in of this support session it is, 1 = the one who said yes. 0: PinNobody and PinConsole.
+	Person uint8
+	SignIn [32]byte // the sign-in (capture.SignIn) of PinRemote and PinPerson
+	Ingest netip.AddrPort
 }
 
-const identityFixed = 8 + ed25519.SeedSize + 2*ed25519.PublicKeySize + 4
+const identityFixed = 8 + ed25519.SeedSize + 2*ed25519.PublicKeySize + 4 + 2 + 32
 
 func (i SupportIdentity) marshal() []byte {
 	b := binary.BigEndian.AppendUint64(nil, uint64(i.ID))
 	b = append(append(append(b, i.Seed[:]...), i.RelayPub[:]...), i.GrantPub[:]...)
-	b = binary.BigEndian.AppendUint32(b, i.Session)
+	b = append(append(binary.BigEndian.AppendUint32(b, i.Session), byte(i.Pin), i.Person), i.SignIn[:]...)
 	return append(b, i.Ingest.String()...)
 }
 
@@ -103,9 +120,14 @@ func parseIdentity(b []byte) (i SupportIdentity, err error) {
 		b = b[copy(to, b):]
 	}
 	i.Session = binary.BigEndian.Uint32(b)
-	i.Ingest, err = netip.ParseAddrPort(string(b[4:]))
+	i.Pin, i.Person = Pin(b[4]), b[5]
+	b = b[6+copy(i.SignIn[:], b[6:]):]
+	i.Ingest, err = netip.ParseAddrPort(string(b))
 	if err == nil && i.ID <= 0 {
 		err = errors.New("svcpipe: an identity with no support id")
+	}
+	if err == nil && (i.Pin < PinConsole || i.Pin > PinNobody || (i.SignIn != [32]byte{}) != (i.Pin == PinRemote || i.Pin == PinPerson)) {
+		err = errors.New("svcpipe: an identity that does not say whose screen it is")
 	}
 	return i, err
 }
@@ -204,6 +226,21 @@ func (s *Server) Leave() bool {
 	}
 	return served
 }
+
+// Over: the worker tells our server that the support session is over and why, for a tool that is not there any more.
+// Never waits. false: it was never served, so nobody hears.
+func (s *Server) Over(word string) bool {
+	s.going.mu.Lock()
+	served := s.going.w != nil
+	s.going.mu.Unlock()
+	if served {
+		go func() { _ = s.going.write(TOver, []byte(word)) }()
+	}
+	return served
+}
+
+// OnOver: f tells our server that the support session is over.
+func (c *Client) OnOver(f func(word string)) { c.over.Store(&f) }
 
 // supportHandle: the requests only support mode answers, and the ones it never does.
 func (s *Server) supportHandle(typ byte, p []byte) (res input.Result, out []byte, mine bool) {

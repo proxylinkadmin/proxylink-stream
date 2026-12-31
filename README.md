@@ -62,15 +62,19 @@ in files built with `-tags input`.
 
 `-tags "support input"` gives another program: the one that ProxyLink's
 support tool (https://github.com/proxylinkadmin/proxylink-support-tool)
-downloads, checks and starts for ONE support session, on a PC that does not
-have ProxyLink's managed screen service. The PC may be a ProxyLink device or not.
+downloads, checks and starts for ONE support session. The PC may be a ProxyLink
+device or not. Where ProxyLink's managed screen service is installed, both can be
+open at the same time: this program changes nothing of it, never asks whether it is
+there, and has its own notice, bottom left instead of bottom right (top left where the
+screen is narrow).
 
 - It cannot install itself, has no device key and no store, and does nothing
   when it is started by hand. The tool starts it as a temporary Windows
   service before it installs anything else, tells it once what the session is,
   and deletes it when the session ends. Until it is told, the service only
-  watches the tool. When the tool is gone, the service ends by itself.
-- When the tool was killed, it first removes everything the tool brought, by
+  watches the tool. When the tool is gone, the service ends by itself, except
+  after a sign-out (below).
+- When it ends without the tool, it first removes everything the tool brought, by
   names that are compiled in: the setting that allows Ctrl+Alt+Del and
   WireGuard, both only when the tool's own note in the registry says that the
   tool made them, the session's tunnel and what Windows keeps of its network and
@@ -90,10 +94,33 @@ have ProxyLink's managed screen service. The PC may be a ProxyLink device or not
   technician's pointer movements and turns of the wheel are dropped, so that
   the button is easier to reach. A technician who clicks without a stop still
   takes the pointer away.
-- Files are read and written as the person signed in, never with elevated
-  rights, never in another person's profile. There is no permanent
-  delete: a delete asks for the Recycle Bin, and the answer says so if Windows
-  did not put it there.
+- When the part that types ends without letting go, by a crash or a kill, the
+  service lets go of the mouse buttons and of Ctrl, Shift, Alt and Win that are
+  down. Windows does not say who holds a key, so one that the person holds in
+  that moment is let go of too.
+- The session follows the screen of the PC. When another person takes it, by
+  "Switch user" or after a sign-out, the picture stops at once and a new one
+  begins, each with a notice and a button of its own; Windows' sign-in screen is
+  shown as well. Files, and copy and paste, belong to the Windows account that agreed:
+  they are shut for everybody else, and open again when that account signs in again.
+  When Windows does not say who has the screen, nothing is shown.
+- A tool that was started inside Remote Desktop shows that session and never the
+  screen of the PC itself. Ctrl+Alt+Del is off there: Windows would give it to
+  the other one.
+- When the first person signs out, the tool ends with them and the session goes
+  on until somebody presses End session, the technician ends it, or its time is
+  up. A PC that is switched off or sleeps after that ends it.
+- Where the PC has more than one screen, the technician chooses which one is shown.
+- Files are done as the person signed in, in every folder and of every kind that
+  Windows lets that person change, and also while the PC is locked. When that
+  person is an administrator, their full rights are used where the plain ones are
+  not enough, so other people's folders open too; a change through a link is then
+  made only where the plain rights allow it as well. Always refused are changes in
+  the Startup folders and PowerShell's own and in a Recycle Bin's own folder, network
+  drives, and any look into the folders with ProxyLink's own keys, WireGuard's and
+  UltraVNC's password. There is no
+  permanent delete: a delete asks for the Recycle Bin, and the answer says so if
+  Windows did not put it there.
 - What a technician pastes is marked so that Windows does not keep it in the
   clipboard's history or send it to the person's other devices.
 
@@ -155,7 +182,7 @@ sha256sum streamer-input.exe
 The support build, from its own tag:
 
 ```
-git checkout support-v0.2.1
+git checkout support-v0.2.2
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "support input" -o support-streamer.exe ./cmd/streamer
 sha256sum support-streamer.exe
 ```

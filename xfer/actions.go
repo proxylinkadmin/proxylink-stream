@@ -3,7 +3,11 @@
 
 package xfer
 
-import "math"
+import (
+	"math"
+	"strconv"
+	"strings"
+)
 
 // Files parity, the contract: what a signed Rename or Delete may say, where a person may ask
 // for one, and what its answer means. Pure functions only: what renames and
@@ -20,6 +24,9 @@ const (
 	// a file as coming from the internet. Version 3 carries no upload,
 	// so version 3 refuses it always; an upload with flags is version 4.
 	FlagNoMarkAccepted byte = 1 << 1
+	// FlagWhole (Delete of a folder to the bin only): with everything in it. A signed yes of
+	// the person, who was told how many items are in it (whole.go). Never with FlagPermanent.
+	FlagWhole byte = 1 << 2
 
 	// KnownDrives: the folder word that lists the local drives. A LIST word
 	// only: CheckFolder and IsKnownFolder refuse it, so it is no place for a
@@ -50,7 +57,8 @@ func (t Transfer) ActionRule() string {
 	switch {
 	case t.Size != 0 || t.Cap != 0 || t.Offset != 0 || t.ResumeOf != 0 || t.Replace || t.Base != 0:
 		return RefMoves
-	case t.Flags&^FlagPermanent != 0, t.Flags != 0 && t.Dir != Delete:
+	case t.Flags != 0 && t.Dir != Delete,
+		t.Flags != 0 && t.Flags != FlagPermanent && (t.Flags != FlagWhole || t.Kind != KindFolder):
 		return RefFlags
 	}
 	switch t.Kind {
@@ -110,7 +118,7 @@ func CheckItem(folder, name string, kind byte) string {
 	case KindFile:
 		return ""
 	case KindFolder:
-		return CheckUploadFolder(folder + `\` + name)
+		return CheckUploadFolder(below(folder, name))
 	}
 	return RefKind
 }
@@ -131,15 +139,43 @@ func CheckRename(folder, name, newName string, kind byte) string {
 	if r := CheckFolderName(newName); r != "" {
 		return r
 	}
-	return CheckUploadFolder(folder + `\` + newName)
+	return CheckUploadFolder(below(folder, newName))
 }
 
-// CheckListFolder: what the LIST verb may name: a folder, or KnownDrives.
+// KnownFrom: the folder word that lists the REST of a large folder: "known:from\2000\C:\big" is
+// C:\big without its first 2000 entries. One answer holds MaxEntries at most, so its size, and what
+// ingest lets through, stay what they were; the page asks again for as long as the answer says
+// "more". A LIST word only, like KnownDrives: CheckFolder refuses it. The page signs it with the
+// rest of its request (ListTag).
+const KnownFrom = "known:from"
+
+// listFromMost: the last place a list may begin at. A folder is read from its start each time.
+const listFromMost = 1000000
+
+// listFrom: the folder a list is about, and how many entries to leave out.
+func listFrom(f string) (folder string, from int) {
+	if !supportRules {
+		return f, 0 // a managed PC's program does not know the word: fields, as before it
+	}
+	rest, ok := strings.CutPrefix(f, KnownFrom+`\`)
+	if !ok {
+		return f, 0
+	}
+	n, folder, ok := strings.Cut(rest, `\`)
+	from, err := strconv.Atoi(n)
+	if !ok || err != nil || from < 1 || from > listFromMost || strconv.Itoa(from) != n {
+		return f, 0 // no folder's name: CheckFolder refuses it
+	}
+	return folder, from
+}
+
+// CheckListFolder: what the LIST verb may name: a folder, the rest of one, or KnownDrives.
 func CheckListFolder(f string) string {
 	if f == KnownDrives {
 		return ""
 	}
-	return CheckFolder(f)
+	folder, _ := listFrom(f)
+	return CheckFolder(folder)
 }
 
 // pcActsOn: the directions the worker and the service of THIS tree carry out.

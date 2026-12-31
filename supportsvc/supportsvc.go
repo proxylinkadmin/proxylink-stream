@@ -18,6 +18,8 @@
 // UltraVNC. We never touch it.
 package supportsvc
 
+import "strings"
+
 // The names. A managed PC's service is ProductName, in another folder: never these.
 const (
 	ServiceName = "ProxyLinkSupportStream"
@@ -26,9 +28,35 @@ const (
 	Verb        = "support-service"
 	ConfigName  = "config.json"
 	PubName     = "pub.bin"
+	// SignedOutName: the tool's last word when Windows signs its person out: the start token of config.json, in
+	// small hex letters. Without it a tool that is gone was killed.
+	SignedOutName = "signedout"
 
-	ProductName = "ProxyLinkStream" // a managed PC's service: it refuses to run beside it
+	ProductName = "ProxyLinkStream" // a managed PC's service: this one runs beside it, never looks at it and never touches it
 )
+
+// ServiceNames: the tool registers this service under the first of these that Windows accepts. That is nearly always the
+// first. Windows keeps a deleted service in its list, and refuses its name, for as long as any program has it open. The
+// tool knows the same four (testdata/service-names.json here and there).
+var ServiceNames = []string{ServiceName, ServiceName + "-2", ServiceName + "-3", ServiceName + "-4"}
+
+// ownName is the name this service was started under: the first argument Windows gives it. "": none of ours, and then
+// nothing is done and nothing is touched.
+func ownName(args []string) string {
+	if len(args) > 0 {
+		for _, n := range ServiceNames {
+			if strings.EqualFold(n, args[0]) {
+				return n
+			}
+		}
+	}
+	return ""
+}
+
+// ownImage: what the tool registers as the program of the service.
+func ownImage(image string) bool {
+	return strings.EqualFold(strings.TrimSpace(image), `"`+Folder+`\`+ExeName+`" `+Verb)
+}
 
 // Why the service stopped: its service-specific exit code, a closed list. The tool reads it from the
 // service manager; nothing else crosses.
@@ -39,8 +67,8 @@ const (
 	ExitNoRenewal    uint32 = 4 // the grant ran out while our server was connected and no stop came
 	ExitNoIngest     uint32 = 5 // our server was not reached
 	ExitRefused      uint32 = 6 // the config, the parent or the product check, or a grant it must refuse
-	ExitSessionMoved uint32 = 7 // another Windows user took the console for 30 s
-	ExitStopped      uint32 = 8 // the tool, or somebody else, stopped the service
+	ExitSessionMoved uint32 = 7 // the session's own screen was away for 30 s: its Remote Desktop window was closed
+	ExitStopped      uint32 = 8 // the tool, our server, or somebody else, stopped it
 	// ExitCrash is on no list on purpose: it reads as "crash", as every other code does, 0 included.
 	ExitCrash uint32 = 99
 )
@@ -85,10 +113,7 @@ func EndsSession(code uint32, ready, byTool bool) bool {
 }
 
 // Reason: before ready, why the stream did not start ("" = none: the session ends, or the tool stopped
-// it and knows). productPresent: a refusal because this PC has our managed product.
-func Reason(code uint32, productPresent bool) string {
-	if code == ExitRefused && productPresent {
-		return "product_present"
-	}
+// it and knows).
+func Reason(code uint32) string {
 	return endingOf(code).reason
 }

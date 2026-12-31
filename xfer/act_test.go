@@ -367,7 +367,7 @@ func TestRename(t *testing.T) {
 		{"the handle shows another folder", draft, "final.docx", func(fs *MemFS) { fs.Act.Renamed = func(string) string { return dl + `\final.docx` } }, HelperFailed},
 		{"the handle cannot be asked", draft, "final.docx", func(fs *MemFS) { fs.Act.HandleErr = ErrDenied }, HelperFailed},
 		{"to a name Windows would take and our rules do not", draft, "nul", nil, Fields},
-		{"to a refused kind", draft, "x.lnk", nil, Fields},
+		{"to a refused kind", draft, "x.lnk", nil, OK},
 		{"too long a file", draft, long, nil, PathTooLong},
 		{"too long a folder", inv, strings.Repeat("n", 230), nil, PathTooLong},
 		{"as SYSTEM", draft, "final.docx", func(fs *MemFS) { fs.Act.SID = "S-1-5-18" }, HelperFailed},
@@ -552,7 +552,7 @@ func TestWhereNothingIsRenamedOrDeleted(t *testing.T) {
 			fs.Put(`C:\Work\a.txt`, []byte("x"))
 			fs.Aliases[docs+`\w`] = `C:\Work`
 			return fs.Signed(Transfer{Dir: Delete, Folder: KnownDocuments + `\w`, Name: "a.txt"}, `C:\Work\a.txt`)
-		}, UploadPlace},
+		}, OK},
 	} {
 		fs := actFS(t)
 		tr := c.set(fs)
@@ -562,7 +562,7 @@ func TestWhereNothingIsRenamedOrDeleted(t *testing.T) {
 		if r := act(fs, tr); r != c.want {
 			t.Errorf("%s: %v, want %v", c.what, r, c.want)
 		}
-		if fs.Act.Asked+fs.Renames+len(fs.Act.pending) != 0 {
+		if c.want != OK && fs.Act.Asked+fs.Renames+len(fs.Act.pending) != 0 {
 			t.Errorf("%s: something was done", c.what)
 		}
 	}
@@ -1246,7 +1246,7 @@ func TestReadAgainLeavesAlone(t *testing.T) {
 		for i := range es {
 			if es[i].Name == "draft.docx" {
 				change(&es[i])
-				n := ReadAgain(d, es, most)
+				n, _ := ReadAgain(d, es, most)
 				return n, es[i].Size != int64(len("the draft"))
 			}
 		}

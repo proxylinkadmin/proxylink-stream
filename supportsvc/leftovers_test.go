@@ -447,7 +447,7 @@ func TestOnlyWhenTheToolIsGone(t *testing.T) {
 		t.Error("and the worker lives")
 	}
 
-	// It was killed between the start of the service and the first look at it.
+	// It was killed between the start of the service and the moment it was looked at.
 	h := newHost()
 	close(h.parentDone)
 	if code := runOnce(t, h); code != ExitRefused || h.left == nil || len(h.left.there()) != 0 {
@@ -509,7 +509,7 @@ func TestTheServiceWatchesUntilTheSettingsCome(t *testing.T) {
 func TestAToolThatIsKilledBeforeTheSettingsCame(t *testing.T) {
 	for name, change := range map[string]func(h *fakeHost){
 		"killed":                                        func(h *fakeHost) { time.AfterFunc(tickEvery, func() { close(h.parentDone) }) },
-		"gone before the first look":                    func(h *fakeHost) { close(h.parentDone) },
+		"gone before it was looked at":                  func(h *fakeHost) { close(h.parentDone) },
 		"after a restart: no such process":              func(h *fakeHost) { h.parentErr = ErrToolGone; h.noConfig = false },
 		"after a restart: another program":              func(h *fakeHost) { h.facts.Image = `C:\Windows\explorer.exe`; h.noConfig = false },
 		"after a restart: the tool, but new":            func(h *fakeHost) { h.facts.Created++ },
@@ -598,7 +598,7 @@ func TestTheNamesAreInOurOwnPlaces(t *testing.T) {
 	}
 	for file, words := range map[string][]string{
 		"leftovers_windows.go": {"registry", "exec.", "RemoveAll", "ReadDir", "uvnc"},
-		"wireguard_windows.go": {"RemoveAll", "uvnc", "CreateKey", "SetStringValue", "SetDWordValue"},
+		"wireguard_windows.go": {"RemoveAll", "uvnc", "CreateKey", "SetStringValue"},
 	} {
 		b, err := os.ReadFile(file)
 		if err != nil {

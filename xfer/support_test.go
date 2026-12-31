@@ -7,7 +7,6 @@ package xfer
 
 import (
 	"flag"
-	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -44,9 +43,6 @@ func TestMain(m *testing.M) {
 }
 
 // slowFS (customer_rules_test.go) hides everything but FS.
-func (s *slowFS) OwnSID() (string, error)     { return s.FS.(profileFS).OwnSID() }
-func (s *slowFS) Profiles() (Profiles, error) { return s.FS.(profileFS).Profiles() }
-func (s *slowFS) WhereIs(p string) string     { return s.FS.(profileFS).WhereIs(p) }
-func (s *slowFS) ThisPC() ([]string, []netip.Addr, error) {
-	return s.FS.(profileFS).ThisPC()
-}
+func (s *slowFS) OwnSID() (string, error) { return s.FS.(whoFS).OwnSID() }
+
+func (s *slowFS) RunPlaces() (RunPlaces, error) { return s.FS.(runPlaceFS).RunPlaces() }

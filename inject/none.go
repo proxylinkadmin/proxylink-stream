@@ -33,4 +33,5 @@ func ClipPut([]uint16) error       { return ErrNotInThisBuild }
 func ClipPutMarked([]uint16) error { return ErrNotInThisBuild }
 func ClipGet() ([]uint16, error)   { return nil, ErrNotInThisBuild }
 func Nudge() error                 { return ErrNotInThisBuild }
+func LetGo() (int, error)          { return 0, ErrNotInThisBuild }
 func ClipSequence() uint32         { return 0 }

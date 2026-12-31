@@ -33,7 +33,8 @@ const (
 
 // pcDisk is the PC's disk and Windows' side of files.
 type pcDisk struct {
-	fs *xfer.MemFS
+	fuller int // how often the full rights were asked for
+	fs     *xfer.MemFS
 
 	mu      sync.Mutex
 	person  string
@@ -81,6 +82,8 @@ func (d *pcDisk) start(serve func(io.Reader, io.Writer), n *int) (io.ReadCloser,
 	go func() { defer d.procs.Add(-1); serve(toR, fromW); fromW.Close() }()
 	return fromR, toW, func() { toR.Close(); fromW.Close() }, nil
 }
+
+func (d *pcDisk) At(uint32) {}
 
 func (d *pcDisk) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) {
 	d.mu.Lock()
@@ -130,6 +133,13 @@ func (d *pcDisk) StartActor(user string) (io.ReadCloser, io.WriteCloser, func(),
 		<-slow
 		xfer.ServeAction(io.MultiReader(bytes.NewReader(b[:n]), r), w, d.fs)
 	}, &d.actors)
+}
+
+func (d *pcDisk) StartActorFull(string) (io.ReadCloser, io.WriteCloser, func(), error) {
+	d.mu.Lock()
+	d.fuller++
+	d.mu.Unlock()
+	return nil, nil, nil, xfer.ErrNoFullRights
 }
 
 func (d *pcDisk) Close(most time.Duration) bool {
@@ -624,3 +634,17 @@ func goesOn(t *testing.T, r *together) {
 
 // frames: how many the worker sent.
 func (r *together) frames() int64 { return r.h.sent.Load() }
+
+// files_wide in the config, and nothing else, gives a session the full rights and files behind a locked screen.
+func TestFilesWideIsTheConfigs(t *testing.T) {
+	for _, wide := range []bool{false, true} {
+		h := &fakeHost{files: &pcDisk{person: xfer.MemSID}}
+		f, err := newFiles(h, Config{Session: 1, Support: 1, Files: true, FilesWide: wide}, func() (uint32, bool) { return 1, true }, t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.wide != wide || f.svc.WhileLocked != wide || (f.svc.StartActorFull != nil) != wide {
+			t.Errorf("files_wide %v: %v %v %v", wide, h.wide, f.svc.WhileLocked, f.svc.StartActorFull != nil)
+		}
+	}
+}

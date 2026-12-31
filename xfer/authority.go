@@ -166,8 +166,8 @@ func (a *AuthorityStandIn) RequestIn(sid [16]byte, user string, dir byte, folder
 	if base != "" && (dir == Down || !baseOf(base, folder)) {
 		return "", 0, "fields"
 	}
-	if dir == MakeFolder && CheckUploadFolder(folder+`\`+name) != "" {
-		return "", 0, CheckUploadFolder(folder + `\` + name)
+	if dir == MakeFolder && CheckUploadFolder(below(folder, name)) != "" {
+		return "", 0, CheckUploadFolder(below(folder, name))
 	}
 	t, id, why := a.request(sid, user, dir, folder, name, size, replace)
 	if why == "" && base != "" {

@@ -6,6 +6,7 @@
 package supportsvc
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -35,13 +36,31 @@ func ActiveConsole() uint32 { return windows.WTSGetActiveConsoleSessionId() }
 
 type handler struct{ onLog func(*Log) }
 
+// What Windows says of its power (winuser.h). The rest, such as a battery that runs low, is not about sleep. Not here:
+// 7, which comes later than 0x12, when somebody touches a PC that woke by itself.
+const (
+	pbtSuspend         = 4
+	pbtResumeCritical  = 6
+	pbtResumeAutomatic = 0x12
+)
+
+func sleepsOrWoke(event uint32) bool {
+	return event == pbtSuspend || event == pbtResumeCritical || event == pbtResumeAutomatic
+}
+
 // Execute: Windows' own notification of a changed console (AcceptSessionChange) wakes the service's
 // loop at once; the loop looks by itself every 250 ms as well.
-func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.Status) (bool, uint32) {
-	accepts := svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange
+func (h *handler) Execute(args []string, r <-chan svc.ChangeRequest, st chan<- svc.Status) (bool, uint32) {
+	accepts := svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange | svc.AcceptPowerEvent
 	st <- svc.Status{State: svc.Running, Accepts: accepts}
+	name := ownName(args)
+	if name == "" {
+		debugSay(fmt.Sprintf("support: refused: started as %q, which is no name of ours", args))
+		return true, ExitRefused
+	}
 	stop, moved, code := make(chan struct{}), make(chan struct{}, 1), make(chan uint32, 1)
-	go func() { code <- Run(&windowsHost{onLog: h.onLog}, stop, moved) }()
+	power := make(chan struct{}, 1)
+	go func() { code <- Run(&windowsHost{name: name, onLog: h.onLog, power: power}, stop, moved) }()
 	stopping := false
 	for {
 		select {
@@ -57,6 +76,13 @@ func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.
 				case moved <- struct{}{}:
 				default: // one is waiting: it looks at what is true then
 				}
+			case svc.PowerEvent:
+				if sleepsOrWoke(c.EventType) {
+					select {
+					case power <- struct{}{}:
+					default: // one is waiting
+					}
+				}
 			case svc.Stop, svc.Shutdown:
 				if !stopping {
 					stopping = true
@@ -69,7 +95,9 @@ func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.
 }
 
 type windowsHost struct {
+	name  string // of this service, one of ServiceNames
 	onLog func(*Log)
+	power chan struct{}
 	log   *Log
 	host  *winsvc.SupportHost
 }
@@ -86,6 +114,26 @@ func (*windowsHost) Now() (time.Time, time.Duration) {
 	}
 	return time.Now(), windows.DurationSinceBoot()
 }
+
+var procUnbiasedInterruptTime = windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryUnbiasedInterruptTime")
+
+// Slept: the clock that counts sleep less the one that does not. The second is read first, so the difference is never negative.
+func (h *windowsHost) Slept() time.Duration {
+	awake, ok := awakeTime()
+	if !ok {
+		return 0
+	}
+	_, all := h.Now()
+	return max(all-awake, 0)
+}
+
+func awakeTime() (time.Duration, bool) {
+	var t uint64 // in 100 ns
+	ok, _, _ := procUnbiasedInterruptTime.Call(uintptr(unsafe.Pointer(&t)))
+	return time.Duration(t) * 100, ok != 0
+}
+
+func (h *windowsHost) Power() <-chan struct{} { return h.power }
 
 func (*windowsHost) ReadConfig() ([]byte, error) { return readOwn(ConfigName) }
 
@@ -222,39 +270,10 @@ func (h *windowsHost) OpenLog() func(string, ...any) {
 	if h.onLog != nil {
 		h.onLog(l)
 	}
+	if h.name != ServiceName {
+		l.Printf("support: this service is %s: Windows was still deleting the entry of an earlier session", h.name)
+	}
 	return l.Printf
-}
-
-// Service asks the service manager.
-func (*windowsHost) Service(name string) (state string, registered bool, err error) {
-	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
-	if err != nil {
-		return "", false, fmt.Errorf("the service manager: %w", err)
-	}
-	defer windows.CloseServiceHandle(m)
-	n, err := windows.UTF16PtrFromString(name)
-	if err != nil {
-		return "", false, err
-	}
-	s, err := windows.OpenService(m, n, windows.SERVICE_QUERY_STATUS)
-	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	defer windows.CloseServiceHandle(s)
-	var st windows.SERVICE_STATUS
-	if err := windows.QueryServiceStatus(s, &st); err != nil {
-		return "its state could not be read", true, nil // it is registered: that is what was asked
-	}
-	switch st.CurrentState {
-	case windows.SERVICE_RUNNING:
-		return "running", true, nil
-	case windows.SERVICE_STOPPED:
-		return "stopped", true, nil
-	}
-	return fmt.Sprintf("state %d", st.CurrentState), true, nil
 }
 
 // pubSDDL: owner SYSTEM, said outright. What SYSTEM makes would else belong to Administrators, and the
@@ -298,6 +317,21 @@ func (*windowsHost) WritePub(b []byte) error {
 
 func (*windowsHost) Console() uint32 { return ActiveConsole() }
 
+func (*windowsHost) SignIn(session uint32) (who capture.SignIn, active bool, seat capture.Seat) {
+	return capture.SessionSignIn(session)
+}
+
+func (*windowsHost) SignInGone(session uint32, who capture.SignIn) (gone, ok bool) {
+	return capture.SignInGone(session, who)
+}
+
+func (*windowsHost) Account(session uint32) (string, error) { return winsvc.Account(session) }
+
+func (*windowsHost) SignedOut(token [16]byte) bool {
+	raw, err := readOwn(SignedOutName)
+	return err == nil && string(raw) == hex.EncodeToString(token[:])
+}
+
 func (h *windowsHost) support(logf func(string, ...any)) (*winsvc.SupportHost, error) {
 	if h.host == nil {
 		s, err := winsvc.NewSupportHost(logf)
@@ -309,22 +343,22 @@ func (h *windowsHost) support(logf func(string, ...any)) (*winsvc.SupportHost, e
 	return h.host, nil
 }
 
-func (h *windowsHost) Platform(session uint32, lang string, personEnd, noticeLost func(), logf func(string, ...any)) svcpipe.Platform {
+func (h *windowsHost) Platform(session uint32, pin svcpipe.Pin, lang string, personEnd, noticeLost func(), logf func(string, ...any)) svcpipe.Platform {
 	s, err := h.support(logf)
 	if err != nil {
 		s = &winsvc.SupportHost{Logf: logf} // StartWorker, which comes next, says the same error
 	}
-	return s.Platform(session, lang, personEnd, noticeLost)
+	return s.Platform(session, pin, lang, personEnd, noticeLost)
 }
 
 func (h *windowsHost) Gone(most time.Duration) bool { return h.host == nil || h.host.Gone(most) }
 
-func (h *windowsHost) Files(session uint32, logf func(string, ...any)) (Files, error) {
+func (h *windowsHost) Files(session uint32, wide bool, logf func(string, ...any)) (Files, error) {
 	s, err := h.support(logf)
 	if err != nil {
 		return nil, err
 	}
-	return s.Files(session), nil
+	return s.Files(session, wide), nil
 }
 
 func (h *windowsHost) Clipboard(session uint32, logf func(string, ...any)) error {
@@ -336,6 +370,14 @@ func (h *windowsHost) Clipboard(session uint32, logf func(string, ...any)) error
 }
 
 func (*windowsHost) SessionLock(session uint32) string { return capture.SessionLock(session) }
+
+func (h *windowsHost) LetGo(session uint32, logf func(string, ...any)) (int, error) {
+	s, err := h.support(logf)
+	if err != nil {
+		return 0, err
+	}
+	return s.LetGo(session, letGoLimit)
+}
 
 func (h *windowsHost) StartWorker(session uint32, srv *svcpipe.Server, files *xfer.Service, logf func(string, ...any)) (Worker, error) {
 	s, err := h.support(logf)

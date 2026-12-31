@@ -505,3 +505,10 @@ func (s *failingSource) Next(d time.Duration) (*media.Frame, error) {
 	}
 	return s.FrameSource.Next(d)
 }
+
+// Our server knows a picture that ended because the screen was given up by these very words.
+func TestTheWordsOfAScreenGivenUpAreOneInBothPlaces(t *testing.T) {
+	if streamer.ErrConsoleMoved.Error() != pcctl.ScreenGivenUp {
+		t.Fatalf("%q and %q", streamer.ErrConsoleMoved, pcctl.ScreenGivenUp)
+	}
+}

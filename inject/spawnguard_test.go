@@ -109,6 +109,8 @@ var refusedFolderWords = map[string]bool{
 	"xfer/names.go|upload_powershell_folder": true,
 	"xfer/helper.go|WindowsPowerShell":       true,
 	"xfer/helper.go|PowerShell":              true,
+	"xfer/rules_wide.go|WindowsPowerShell":   true,
+	"xfer/rules_wide.go|PowerShell":          true,
 }
 
 func TestOnlyOurExeWithFixedVerbsIsEverStarted(t *testing.T) {
@@ -213,16 +215,16 @@ func TestEveryStartIsOurExeWithAFixedVerb(t *testing.T) {
 		}
 		return fs, f
 	}
-	// winsvc.spawn: the exe is os.Executable(), handed to winproc as Exe
+	// winsvc.spawnOn: the exe is os.Executable(), handed to winproc as Exe
 	fs, f := parse("winsvc/platform_windows.go")
 	var spawnBody string
 	for _, d := range f.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "spawn" {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "spawnOn" {
 			spawnBody = show(fs, fd.Body)
 		}
 	}
 	if !strings.Contains(spawnBody, "exe, err := os.Executable()") || !strings.Contains(spawnBody, "Exe: exe") || strings.Count(spawnBody, "exe =") != 0 {
-		t.Fatalf("winsvc.spawn does not start os.Executable(): %s", spawnBody)
+		t.Fatalf("winsvc.spawnOn does not start os.Executable(): %s", spawnBody)
 	}
 	// every start in winsvc: a literal verb, the worker's args, or spawnHelper's, whose callers all name one
 	files := winsvcFiles(t)
@@ -344,7 +346,10 @@ func literalVerb(sf srcFile, e ast.Expr) (verb string, n int) {
 }
 
 // handsOn: args is fd's own parameter, and the call is the one place in fd that names it, so what fd's
-// caller wrote is what is started.
+// caller wrote is what is started. One statement may add to it, in spawnHelper and in these very words: the number of
+// the handle by which a process with the person's full rights asks what the plain ones allow (winsvc/fulltoken_windows.go).
+const addsPlain = `args = append(args, "-plain", fmt.Sprint(uintptr(f.plain)))`
+
 func handsOn(fd *ast.FuncDecl) bool {
 	params, uses := 0, 0
 	for _, p := range fd.Type.Params.List {
@@ -354,19 +359,35 @@ func handsOn(fd *ast.FuncDecl) bool {
 			}
 		}
 	}
+	added := 0
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if as, ok := n.(*ast.AssignStmt); ok && fd.Name.Name == "spawnHelper" && show(token.NewFileSet(), as) == addsPlain {
+			added++
+			return false
+		}
 		if id, ok := n.(*ast.Ident); ok && id.Name == "args" {
 			uses++
 		}
 		return true
 	})
-	return params == 1 && uses == 1
+	return params == 1 && uses == 1 && added <= 1
 }
 
-// startFaults: every use of spawn and spawnHelper in winsvc that is not a call with a fixed verb, and the
-// verbs spawnHelper is called with. Two functions hand their own args on to spawn: startWorkerWith (the
-// worker's, held below by winsvc.Run's caller) and spawnHelper, whose every caller must therefore write one
-// of the helpers' verbs and nothing else.
+// starters: what starts our exe in winsvc, which argument is what it is started with, and the functions that may
+// hand on their own args to it. spawnOn is the one that does it. startWorkerWith's args are the worker's, held below by
+// winsvc.Run's caller; every caller of spawnHelper must write one of the helpers' verbs and nothing else.
+var starters = map[string]struct {
+	args int
+	from map[string]bool
+}{
+	"spawnOn":       {3, map[string]bool{"spawn": true, "startWorkerOn": true}},
+	"spawn":         {2, map[string]bool{"spawnHelper": true}},
+	"startWorkerOn": {2, map[string]bool{"startWorkerWith": true}},
+	"spawnHelper":   {2, nil},
+}
+
+// startFaults: every use of a starter in winsvc that is not a call with a fixed verb, and the verbs spawnHelper is
+// called with.
 func startFaults(files []srcFile) (faults, helpers []string) {
 	for _, sf := range files {
 		for _, d := range sf.f.Decls {
@@ -386,15 +407,16 @@ func startFaults(files []srcFile) (faults, helpers []string) {
 				default:
 					return true
 				}
-				if name.Name != "spawn" && name.Name != "spawnHelper" {
+				st, ok := starters[name.Name]
+				if !ok {
 					return true
 				}
 				called[name] = true
-				if len(c.Args) < 3 {
+				if len(c.Args) <= st.args {
 					faults = append(faults, sf.rel+": "+show(sf.fset, c)+": where are its arguments?")
 					return true
 				}
-				verb, count := literalVerb(sf, c.Args[2])
+				verb, count := literalVerb(sf, c.Args[st.args])
 				if name.Name == "spawnHelper" {
 					if !helperVerbs[verb] || count != 1 {
 						faults = append(faults, sf.rel+": "+show(sf.fset, c)+" starts a helper that is not one fixed verb")
@@ -402,11 +424,10 @@ func startFaults(files []srcFile) (faults, helpers []string) {
 					helpers = append(helpers, verb)
 					return true
 				}
-				if spawnVerbs[verb] && verb != "worker" && verb != "encoder-host" {
+				if name.Name != "spawnOn" && spawnVerbs[verb] && verb != "worker" && verb != "encoder-host" {
 					return true
 				}
-				if id, ok := c.Args[2].(*ast.Ident); ok && id.Name == "args" && fd != nil &&
-					(fd.Name.Name == "startWorkerWith" || fd.Name.Name == "spawnHelper") && handsOn(fd) {
+				if id, ok := c.Args[st.args].(*ast.Ident); ok && id.Name == "args" && fd != nil && st.from[fd.Name.Name] && handsOn(fd) {
 					return true
 				}
 				faults = append(faults, sf.rel+": "+show(sf.fset, c)+" starts something that is not a fixed verb")
@@ -415,7 +436,7 @@ func startFaults(files []srcFile) (faults, helpers []string) {
 			// named without being called: kept in a variable, it would be called where nobody looks
 			ast.Inspect(d, func(n ast.Node) bool {
 				id, ok := n.(*ast.Ident)
-				if ok && (id.Name == "spawn" || id.Name == "spawnHelper") && !called[id] && (fd == nil || id != fd.Name) {
+				if ok && starters[id.Name].args != 0 && !called[id] && (fd == nil || id != fd.Name) {
 					faults = append(faults, sf.rel+": "+id.Name+" is named without being called")
 				}
 				return true
@@ -502,13 +523,22 @@ func TestS5TheGuardSeesAStartThatIsNotFixed(t *testing.T) {
 		{"a verb that is not ours", files, `p.spawnHelper(tok, job, []string{"shell"}, `},
 		{"a verb that is no helper's", files, `p.spawnHelper(tok, job, []string{"worker"}, `},
 		{"no verb", files, `p.spawnHelper(tok, job, []string{}, `},
-		{"spawnHelper changes what it was given", "	sp, err := spawn(tok, job, args, stdin, stdout, nil,", "	args = other()\n	sp, err := spawn(tok, job, args, stdin, stdout, nil,"},
-		{"spawnHelper starts something else", "spawn(tok, job, args, stdin, stdout, nil,", "spawn(tok, job, other, stdin, stdout, nil,"},
+		{"spawnHelper changes what it was given", "	sp, err := spawn(tok, job, args, stdin, stdout, extra,", "	args = other()\n	sp, err := spawn(tok, job, args, stdin, stdout, extra,"},
+		{"spawnHelper adds something else", addsPlain, `args = append(args, "-plain", other)`},
+		{"spawnHelper adds it twice", addsPlain, addsPlain + "\n" + addsPlain},
+		{"spawnHelper starts something else", "spawn(tok, job, args, stdin, stdout, extra,", "spawn(tok, job, other, stdin, stdout, extra,"},
 		{"a new function hands its args on", "", "\nfunc (p *platform) spawnMore(args []string) { spawn(0, 0, args, 0, 0, nil, nil, true, p.logf) }\n"},
 		{"a new caller in a function of its own", "", "\nfunc (p *platform) more(v string) { p.spawnHelper(0, 0, []string{v}, 0, 0, nil) }\n"},
 		{"spawnHelper kept in a variable", "", "\nfunc (p *platform) more(v string) { f := p.spawnHelper; f(0, 0, []string{v}, 0, 0, nil) }\n"},
 		{"spawnHelper kept in a package variable", "", "\nvar more = (*platform).spawnHelper\n"},
 		{"spawn kept in a package variable", "", "\nvar more = spawn\n"},
+		{"spawnOn kept in a package variable", "", "\nvar more = spawnOn\n"},
+		{"startWorkerOn kept in a package variable", "", "\nvar more = startWorkerOn\n"},
+		{"spawn starts something else", "return spawnOn(`winsta0\\default`, tok, job, args,", "return spawnOn(`winsta0\\default`, tok, job, other,"},
+		{"spawnOn with a verb of its own", "", "\nfunc (p *platform) more() { spawnOn(``, 0, 0, []string{\"notice\"}, 0, 0, nil, nil, true, p.logf) }\n"},
+		{"a new function hands its args to spawnOn", "", "\nfunc (p *platform) more(args []string) { spawnOn(``, 0, 0, args, 0, 0, nil, nil, true, p.logf) }\n"},
+		{"another desktop's worker with a variable", "", "\nfunc (p *platform) more(args []string) { startWorkerOn(``, 1, args, nil, p.logf) }\n"},
+		{"another desktop's worker with a verb that is not ours", "", "\nfunc (p *platform) more() { startWorkerOn(``, 1, []string{\"shell\"}, nil, p.logf) }\n"},
 	} {
 		if f, _ := startFaults(change(ws, platform, c.old, c.new)); len(f) == 0 {
 			t.Errorf("%s: the guard does not see it", c.what)

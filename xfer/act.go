@@ -44,11 +44,12 @@ const (
 	windowEvery = 25 * time.Millisecond
 )
 
-// The three HRESULTs the answer table reads. None of them proves that
+// The HRESULTs the answer table reads (rule 13). None of them proves that
 // an item is in the bin.
 const (
 	hrAbort        = 0x80004004 // E_ABORT: our veto
 	hrSharing      = 0x80270027 // COPYENGINE_E_SHARING_VIOLATION_SRC
+	hrSharingIn    = 0x80270028 // COPYENGINE_E_SHARING_VIOLATION_DEST: a file in the folder is open
 	hrAccessDenied = 0x80270021 // COPYENGINE_E_ACCESS_DENIED_SRC
 )
 
@@ -311,10 +312,10 @@ func Act(fs ActFS, t Transfer, listed uint32, began time.Time) Result {
 	if r := a.compare(dir, it, old); r != OK {
 		return r
 	}
+	if r := a.maySteer(dir, t.Folder, t.Name, false); r != OK {
+		return r
+	}
 	if t.Kind == KindFolder {
-		if r := a.holdsForeign(old); r != OK {
-			return r
-		}
 		if r := a.protected(old); r != OK {
 			return r
 		}
@@ -323,7 +324,7 @@ func Act(fs ActFS, t Transfer, listed uint32, began time.Time) Result {
 	case t.Dir == Rename:
 		return a.rename(dir, it, folder)
 	case toBin:
-		return a.recycle(it, old, sid, d.FileSystem())
+		return a.recycle(dir, it, old, sid)
 	}
 	if supportRules {
 		return Fields // refused above; here so that this program has no delete for good at all
@@ -390,6 +391,12 @@ func (a *actor) protected(p string) Result {
 		if r != "" && under(r, p) {
 			return UploadPlace
 		}
+	}
+	if r := a.holdsRunPlace(p); r != OK {
+		return r
+	}
+	if r := a.holdsOurs(p); r != OK {
+		return r
 	}
 	return a.uploadPlace(p)
 }
@@ -483,14 +490,17 @@ func (a *actor) gone(d ActDir) bool {
 }
 
 // recycle: rules 8 to 15.
-func (a *actor) recycle(it Item, old, sid, fs string) Result {
+func (a *actor) recycle(d ActDir, it Item, old, sid string) Result {
+	full := false
 	if a.t.Kind == KindFolder {
-		switch empty, err := it.Empty(); {
+		empty, err := it.Empty()
+		switch {
 		case err != nil:
 			return HelperFailed
-		case !empty:
-			return FolderNotEmpty // not built yet
+		case !empty && a.t.Flags&FlagWhole == 0:
+			return FolderNotEmpty
 		}
+		full = !empty
 	}
 	if !readAsWritten(old) {
 		return NoRecycleBin // the shell would take another item for it, or none
@@ -511,9 +521,25 @@ func (a *actor) recycle(it Item, old, sid, fs string) Result {
 	if a.t.Kind == KindFile && a.t.ItemSize >= limit {
 		return TooBigForBin
 	}
+	var before treeSum
+	if full {
+		var r Result
+		if before, r = a.sum(d, time.Now().Add(countMax)); r != OK {
+			return r
+		}
+		if before.bytes >= limit {
+			return TooBigForBin
+		}
+		if p, err := it.Path(); err != nil || p != old {
+			return NotAsListed // moved meanwhile: another folder may have been counted
+		}
+	}
 	i, err := it.Info()
 	if err != nil {
 		return HelperFailed
+	}
+	if r := a.steered(old); r != OK {
+		return r
 	}
 	left := min(recycleMax, recycleBy-time.Since(a.began))
 	if left < recycleMin {
@@ -536,7 +562,10 @@ func (a *actor) recycle(it Item, old, sid, fs string) Result {
 		return HelperFailed
 	}
 	r := binAnswer(end, p, old, b.Root, sid)
-	shared := r != OK && inSharedBin(p, b.Root, fs)
+	if full && r != OK && p == old {
+		return a.stillWhole(d, before, r)
+	}
+	shared := r != OK && inSharedBin(p, b.Root, d.FileSystem())
 	if shared {
 		r = OK
 	}
@@ -573,7 +602,7 @@ func binAnswer(end CallerEnd, now, old, root, sid string) Result {
 		return HelperFailed
 	}
 	switch end.Code {
-	case hrSharing:
+	case hrSharing, hrSharingIn:
 		return InUse
 	case hrAccessDenied:
 		return Denied
@@ -598,6 +627,9 @@ func inSharedBin(p, root, fs string) bool {
 	return fs != "NTFS" && fs != "ReFS" && fs != "unknown" && len(c) == 1 && binned(c[0])
 }
 
+// binFolder: the folder of a volume's root that holds its Recycle Bin.
+const binFolder = "$Recycle.Bin"
+
 // belowBin: the parts of p below <root>$Recycle.Bin; nil when it is not there.
 func belowBin(p, root string) []string {
 	root = strings.TrimRight(root, `\`) + `\`
@@ -605,7 +637,7 @@ func belowBin(p, root string) []string {
 		return nil
 	}
 	c := strings.Split(p[len(root):], `\`)
-	if !strings.EqualFold(c[0], "$Recycle.Bin") {
+	if !strings.EqualFold(c[0], binFolder) {
 		return nil
 	}
 	return c[1:]

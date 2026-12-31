@@ -67,15 +67,16 @@ type rig struct {
 	helperMu sync.Mutex
 	// actorFn: what StartActor runs (default: ServeAction on fs); actorEnds:
 	// how often one was ended, actorUser: whom the last one was started for
-	actorFn   func(r io.Reader, w io.Writer)
-	actorEnds atomic.Int32
-	actorUser atomic.Value
-	helperEnd []func()
-	bare      bool                                             // no ingest: the test is the (hostile) relay on srvConn
-	upAck     func(at time.Time, rtt time.Duration, bytes int) // Ingest.UpAck
-	ackStep   uint64                                           // Worker.ackStep: AckEvery = a PC of an older version
-	held      func() bool                                      // Worker.Held
-	shown     func() bool                                      // Worker.Shown
+	actorFn     func(r io.Reader, w io.Writer)
+	actorEnds   atomic.Int32
+	actorUser   atomic.Value
+	helperEnd   []func()
+	bare        bool                                             // no ingest: the test is the (hostile) relay on srvConn
+	upAck       func(at time.Time, rtt time.Duration, bytes int) // Ingest.UpAck
+	ackStep     uint64                                           // Worker.ackStep: AckEvery = a PC of an older version
+	held        func() bool                                      // Worker.Held
+	shown       func() bool                                      // Worker.Shown
+	whileLocked bool                                             // Worker.WhileLocked
 }
 
 func newRig(t *testing.T) *rig {
@@ -195,7 +196,7 @@ func (rg *rig) start() {
 	rg.pcConn, rg.srvConn = pc, a.Conn
 
 	rg.worker = &Worker{Conn: pc, Svc: cl, GrantPub: rg.gpub, Device: device, Link: rg.link, Session: rg.sid,
-		Rights: rg.rights, InputKey: rg.inputKey, ListSeq: rg.listSeq, Spent: rg.spent, Live: rg.isLive, Desktop: rg.desktop, LockGrace: 600 * time.Millisecond, ackStep: rg.ackStep, Held: rg.held, Shown: rg.shown}
+		Rights: rg.rights, InputKey: rg.inputKey, ListSeq: rg.listSeq, Spent: rg.spent, Live: rg.isLive, Desktop: rg.desktop, LockGrace: 600 * time.Millisecond, ackStep: rg.ackStep, Held: rg.held, Shown: rg.shown, WhileLocked: rg.whileLocked}
 	ctx, cancel := context.WithCancel(context.Background())
 	rg.cancel = cancel
 	rg.wdone = make(chan error, 1)

@@ -21,20 +21,25 @@ import (
 // rename or delete), started as on a managed PC (platform.StartFilesHelper, StartFilesActor) and with three
 // things of their own:
 //
-//   - never elevated: where Windows gives the person signed in an elevated token, both get a lowered copy
-//     (lowtoken_windows.go), and none at all where that fails;
-//   - always the person who was signed in when the service started, looked at on the very token;
+//   - the person's plain rights: where Windows gives the person signed in an elevated token, both get a lowered
+//     copy (lowtoken_windows.go), and none at all where that fails. With files_wide in config.json the
+//     `files` process of an administrator has their full rights, and an action gets them after the plain ones
+//     were denied (fulltoken_windows.go). The clipboard's never does;
+//   - always the person who was signed in when the service started, looked at on the very token. That person may
+//     sign out and in again, and then has another Windows session (At): the account is the same, by its SID;
 //   - they are known until they are really gone. The service deletes unfinished uploads when a process dies,
 //     and the tool deletes our folder after the service: both need more than "it was told to end".
 //
 // The clipboard helper is started and ended by the same rules, from one of its own (supportclip_windows.go).
 type SupportFiles struct {
-	sid  uint32
-	what string // for the log: "files" or "clipboard"
+	what string // "files" or "clipboard"
+	wide bool   // files_wide
 	logf func(string, ...any)
 
 	mu     sync.Mutex
+	sid    uint32 // the Windows session where that person is (At)
 	who    string // the first person
+	said   bool   // it was said in the log whether there are full rights
 	low    bool   // it was said in the log that the token is lowered
 	closed bool
 	procs  map[*filesProc]bool
@@ -49,17 +54,35 @@ type filesProc struct {
 	done chan struct{} // closed when nothing of it runs any more
 }
 
-func (h *SupportHost) Files(sid uint32) *SupportFiles {
-	return h.persons(sid, "files")
+func (h *SupportHost) Files(sid uint32, wide bool) *SupportFiles {
+	f := h.persons(sid, "files")
+	f.wide = wide
+	return f
 }
 
 func (h *SupportHost) persons(sid uint32, what string) *SupportFiles {
 	return &SupportFiles{sid: sid, what: what, logf: h.Logf, procs: map[*filesProc]bool{}}
 }
 
+// Account: the SID of the account signed in at that Windows session; xfer.ErrNoUser: nobody is.
+func Account(sid uint32) (string, error) { return (&platform{sid: sid}).FilesUser() }
+
+// At: the person is at that Windows session now. What runs already goes on until it ends or is ended.
+func (f *SupportFiles) At(sid uint32) {
+	f.mu.Lock()
+	f.sid = sid
+	f.mu.Unlock()
+}
+
+func (f *SupportFiles) at() uint32 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sid
+}
+
 // Person: who is signed in at the session now.
 func (f *SupportFiles) Person() (string, error) {
-	who, err := (&platform{sid: f.sid}).FilesUser()
+	who, err := Account(f.at())
 	if err == nil {
 		f.mu.Lock()
 		if f.who == "" {
@@ -71,19 +94,34 @@ func (f *SupportFiles) Person() (string, error) {
 }
 
 func (f *SupportFiles) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) {
-	return f.start((*platform).StartFilesHelper)
+	at := f.at()
+	return f.start(at, (*platform).StartFilesHelper, f.more(at, false))
 }
 
 func (f *SupportFiles) StartActor(user string) (io.ReadCloser, io.WriteCloser, func(), error) {
 	if user == "" {
 		return nil, nil, nil, xfer.ErrNoUser
 	}
-	return f.start(func(p *platform) (io.ReadCloser, io.WriteCloser, func(), error) { return p.StartFilesActor(user) })
+	return f.start(f.at(), func(p *platform) (io.ReadCloser, io.WriteCloser, func(), error) { return p.StartFilesActor(user) }, nil)
 }
 
-func (f *SupportFiles) start(how func(*platform) (io.ReadCloser, io.WriteCloser, func(), error)) (io.ReadCloser, io.WriteCloser, func(), error) {
+// StartActorFull: xfer.Service's.
+func (f *SupportFiles) StartActorFull(user string) (io.ReadCloser, io.WriteCloser, func(), error) {
+	if user == "" {
+		return nil, nil, nil, xfer.ErrNoUser
+	}
+	at := f.at()
+	more := f.more(at, true)
+	if more == nil {
+		return nil, nil, nil, xfer.ErrNoFullRights
+	}
+	return f.start(at, func(p *platform) (io.ReadCloser, io.WriteCloser, func(), error) { return p.StartFilesActor(user) }, more)
+}
+
+// start: at is the Windows session whose token the process gets.
+func (f *SupportFiles) start(at uint32, how func(*platform) (io.ReadCloser, io.WriteCloser, func(), error), more func(windows.Token) (*fullStart, error)) (io.ReadCloser, io.WriteCloser, func(), error) {
 	var made *filesProc
-	p := &platform{sid: f.sid, logf: f.logf, asPerson: f.asPerson, started: func(proc, job windows.Handle) { made = f.watch(proc, job) }}
+	p := &platform{sid: at, logf: f.logf, asPerson: f.asPerson, more: more, started: func(proc, job windows.Handle) { made = f.watch(proc, job) }}
 	out, in, end, err := how(p)
 	if err != nil {
 		return nil, nil, nil, err

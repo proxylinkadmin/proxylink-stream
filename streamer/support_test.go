@@ -16,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/proxylinkadmin/proxylink-stream/input"
 	"github.com/proxylinkadmin/proxylink-stream/inputkey"
 	"github.com/proxylinkadmin/proxylink-stream/pcctl"
 	"github.com/proxylinkadmin/proxylink-stream/pcstatus"
 	"github.com/proxylinkadmin/proxylink-stream/plsg"
 	"github.com/proxylinkadmin/proxylink-stream/plss"
+	"github.com/proxylinkadmin/proxylink-stream/screens"
 	"github.com/proxylinkadmin/proxylink-stream/streamer"
 	"github.com/proxylinkadmin/proxylink-stream/svcpipe"
 )
@@ -193,5 +195,52 @@ func TestSupportRedialsWithItsOwnRule(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatalf("only %d dials", dials.Load())
+	}
+}
+
+// A session of Remote Desktop: its own answer decides, and the console's is not asked, whoever has it. When it is not
+// in front of its person any more the picture stops.
+func TestASessionOfRemoteDesktopIsPinnedByItsOwnAnswer(t *testing.T) {
+	var shown atomic.Bool
+	shown.Store(true)
+	r := newSupportRig(t, func(c *streamer.Config) {
+		c.Support.Shown = shown.Load
+		c.Support.Console = func() uint32 { t.Error("the console was asked"); return 1 }
+	})
+	r.start()
+	r.send(r.text("start", 60))
+	r.running()
+	shown.Store(false)
+	r.stopped("")
+}
+
+// A support session on a PC with two screens of one size: the main one first, the other when it is asked for, in one
+// message with the frame it starts at. A support PC that lists its screens says so in its hello.
+func TestSupportSessionShowsAnotherScreenWhenAsked(t *testing.T) {
+	src := newTwoScreens()
+	r := newSupportRig(t, func(c *streamer.Config) {
+		c.NewSource = func() (streamer.FrameSource, error) { return src, nil }
+		c.NewInjector = func() (input.Injector, error) { return nilInj{}, nil }
+	})
+	r.start()
+	r.send(r.text("start", 60))
+	s := &screenRig{prig: r.prig, src: src}
+	key := bytes.Repeat([]byte{9}, 32)
+	s.seal, s.gate = input.NewSealer(r.sess, key), input.NewGate(r.sess, input.IngestKey(key), input.RightInput)
+	if h := s.hello(); h.Outputs != 1 {
+		t.Fatalf("hello %+v", h)
+	}
+	first := s.state("the first list", func(s said) bool { return s.ok })
+	if first.list.Shown != 1 || len(first.list.Outputs) != 2 {
+		t.Fatalf("%+v", first)
+	}
+	s.ask(2)
+	now := s.state("screen 2 shown", func(s said) bool { return s.ok && s.list.Shown == 2 })
+	if now.list.Why != screens.WhyAsked || now.st.Gen == first.st.Gen || !screens.AtOrAfter(now.list.FirstTS, first.list.FirstTS) {
+		t.Fatalf("%+v", now)
+	}
+	src.unplug()
+	if back := s.state("screen 2 gone", func(s said) bool { return s.ok && len(s.list.Outputs) == 1 }); back.list.Shown != 1 || back.list.Why != screens.WhyLost {
+		t.Fatalf("%+v", back)
 	}
 }

@@ -30,7 +30,7 @@ type FileConn interface {
 // at a time, an answer with the id it sent, within Wait (a write, an abort, a
 // download's end; 0 = 15 s) or SlowWait (a transfer's open, a listing, a read,
 // a clean; 0 = the service's DefaultSlowWait + 15 s); a commit gets SlowWait
-// plus the final hash of the largest transfer at FinishRate. Each is longer
+// plus the final hash of ITS file at FinishRate. Each is longer
 // than the service's own wait for the helper, so the service's answer (its
 // helper_failed included) is the one the worker reads.
 //
@@ -75,7 +75,7 @@ func NewClient(r io.Reader, w io.Writer) *Client {
 	return c
 }
 
-func (c *Client) waitFor(typ byte) time.Duration {
+func (c *Client) waitFor(typ byte, p []byte) time.Duration {
 	fast := c.Wait
 	if fast <= 0 {
 		fast = 15 * time.Second // the service's own helper waits are 2 x 5 s
@@ -88,7 +88,11 @@ func (c *Client) waitFor(typ byte) time.Duration {
 	case TTransfer, TList, TRead, TClean, TMkdir:
 		return max(slow, fast)
 	case TCommit:
-		return max(slow, fast) + time.Duration(MaxCap/FinishRate)*time.Second
+		size := uint64(MaxCap)
+		if len(p) == CommitLen {
+			size = min(size, binary.BigEndian.Uint64(p[24:])) // Commit.Size
+		}
+		return max(slow, fast) + time.Duration(size/FinishRate)*time.Second
 	}
 	return fast
 }
@@ -147,7 +151,7 @@ func (c *Client) Ask(typ byte, p []byte) (Result, []byte) {
 	if c.write(typ, id, p) != nil {
 		return Busy, nil
 	}
-	t := time.NewTimer(c.waitFor(typ))
+	t := time.NewTimer(c.waitFor(typ, p))
 	defer t.Stop()
 	for {
 		select {
@@ -208,9 +212,13 @@ type Worker struct {
 	// a request must never land in a session no picture of which went out.
 	// Answered locked (a pause). Listing and downloads read and are not
 	// gated. nil: always shown.
-	Shown     func() bool
-	LockGrace time.Duration // 0 = 2 minutes
-	Logf      func(string, ...any)
+	Shown func() bool
+	// WhileLocked (the support program only, and only where config.json has files_wide): files go on while the PC is
+	// locked or asks a Windows question. Whose files they are is not asked here: the service compares the
+	// person for every block (personStays), so "Switch user" and a sign-out still end them.
+	WhileLocked bool
+	LockGrace   time.Duration // 0 = 2 minutes
+	Logf        func(string, ...any)
 	// ackStep: bytes between upload acks (0 = TimeEvery). Tests only: a PC
 	// older PCs acked every AckEvery.
 	ackStep uint64
@@ -283,12 +291,16 @@ func (w *Worker) logf(f string, a ...any) {
 	}
 }
 
+// desk: "Default" while a copy may go on. It goes on behind a locked screen and a Windows question where
+// WhileLocked says so.
 func (w *Worker) desk() string {
-	if w.Desktop == nil {
+	if w.whileLocked() || w.Desktop == nil {
 		return "Default"
 	}
 	return w.Desktop()
 }
+
+func (w *Worker) whileLocked() bool { return supportRules && w.WhileLocked }
 
 func (w *Worker) grace() time.Duration {
 	if w.LockGrace > 0 {
@@ -522,7 +534,7 @@ func (w *Worker) mayStart(dir byte) Result {
 		w.mu.Unlock()
 		return Locked
 	}
-	if dir != Down && w.Held != nil && w.Held() { // nor in the hold after a secure desktop
+	if !w.whileLocked() && dir != Down && w.Held != nil && w.Held() { // nor in the hold after a secure desktop
 		return WaitingForClick
 	}
 	return OK

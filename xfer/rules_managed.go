@@ -51,8 +51,6 @@ func (s *Service) EndWindow()               {}
 func (s *Service) Shut()                    {}
 func (s *Service) Close(time.Duration) bool { return false }
 
-type lastProfiles struct{}
-
 type pipeWindow struct{}
 
 func (s *Service) pipeBegins() *servedPipe { return &servedPipe{s: s} }
@@ -60,13 +58,11 @@ func (p *servedPipe) serves([16]byte)      {}
 func (p *servedPipe) end()                 { p.s.End(false) }
 
 func refusedHere(Transfer) Result { return OK }
-func downloadName(string) Result  { return OK }
 
-func (h *helperState) profilesRead() Result       { return OK }
-func (h *helperState) foreign(string) Result      { return OK }
-func (h *helperState) holdsForeign(string) Result { return OK }
-func (h *helperState) foreignDir(Dir) Result      { return OK }
-func (h *helperState) ownShare(string) Result     { return OK }
+func (h *helperState) aPerson() Result { return OK }
 
-func (h *helperState) notOpened(_ string, err error) Result  { return mapErr(err) }
 func (h *helperState) doMore(byte, *reader) (Result, []byte) { return BadFrame, nil }
+
+// Only the support program has more rights than the person's own (rules_support.go).
+func (h *helperState) ours(string) Result      { return OK }
+func (h *helperState) holdsOurs(string) Result { return OK }

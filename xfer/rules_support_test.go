@@ -6,9 +6,8 @@
 package xfer
 
 import (
-	"encoding/json"
-	"errors"
-	"os"
+	"fmt"
+	"io"
 	"testing"
 	"time"
 )
@@ -56,203 +55,6 @@ func every(fs *MemFS, folder, at, file string) (v verbs) {
 	return v
 }
 
-func TestNoWayIntoAnotherPersonsProfile(t *testing.T) {
-	// a typed path is refused by its words for every change, as on a managed PC
-	typed := verbs{Denied, Denied, UploadPlace, UploadPlace, Fields, Fields, Denied}
-	known := verbs{Denied, Denied, Denied, Denied, Denied, Denied, Denied}
-	for _, c := range []struct {
-		what, folder, at, file string
-		set                    func(*MemFS)
-		want                   verbs
-	}{
-		{"a full path", bob + `\Documents`, bob + `\Documents`, "secret.txt", nil, typed},
-		{"other capitals", `c:\USERS\BOB\documents`, bob + `\Documents`, "secret.txt", nil, typed},
-		{"a short name", `C:\Users\BOB~1\Documents`, bob + `\Documents`, "secret.txt", func(fs *MemFS) {
-			fs.Aliases[`C:\Users\BOB~1`], fs.ShortNames[`c:\users\bob~1`] = bob, true
-		}, typed},
-		{"a junction elsewhere on the disk", `C:\j\Documents`, bob + `\Documents`, "secret.txt",
-			func(fs *MemFS) { fs.Aliases[`C:\j`] = bob }, typed},
-		{"a junction in Downloads", KnownDownloads + `\j`, bob + `\Documents`, "secret.txt",
-			func(fs *MemFS) { fs.Aliases[dl+`\j`] = bob + `\Documents` }, known},
-		{"Documents redirected there", KnownDocuments, bob + `\Documents`, "secret.txt",
-			func(fs *MemFS) { fs.KnownF[KnownDocuments] = bob + `\Documents` }, known},
-		{"Documents is a junction there", KnownDocuments, bob + `\Documents`, "secret.txt",
-			func(fs *MemFS) { fs.Aliases[docs] = bob + `\Documents` }, known},
-		{"below a redirected Documents", KnownDocuments + `\bob\Documents`, bob + `\Documents`, "secret.txt",
-			func(fs *MemFS) { fs.KnownF[KnownDocuments] = `C:\Users` }, known},
-		{"a profile on no list", `C:\Users\carol`, `C:\Users\carol`, "old.txt", nil, typed},
-		{"through Documents, on no list", KnownDocuments + `\carol`, `C:\Users\carol`, "old.txt",
-			func(fs *MemFS) { fs.KnownF[KnownDocuments] = `C:\Users` }, known},
-		{"a profile that is a link itself", `D:\real`, `D:\real`, "secret.txt", func(fs *MemFS) {
-			fs.Volumes['D'] = &Volume{FS: "NTFS", Free: 100 << 30, Total: 200 << 30}
-			fs.Mkdir(`D:\real`)
-			fs.Put(`D:\real\secret.txt`, []byte("dave's"))
-			fs.Aliases[`C:\Users\dave`] = `D:\real`
-			fs.People["S-1-5-21-1-2-3-1003"] = `C:\Users\dave`
-		}, typed},
-	} {
-		fs := twoPeople(t)
-		if c.set != nil {
-			c.set(fs)
-		}
-		before := fs.Paths()
-		if got := every(fs, c.folder, c.at, c.file); got != c.want {
-			t.Errorf("%s:\n got %v\nwant %v", c.what, got, c.want)
-		}
-		if after := fs.Paths(); len(after) != len(before) || fs.Has(c.at+`\New`) {
-			t.Errorf("%s: something changed: %v", c.what, after)
-		}
-		if _, ok := fs.Get(c.at + `\` + c.file); !ok {
-			t.Errorf("%s: the file is gone", c.what)
-		}
-	}
-}
-
-// A folder of one's own that has another person's profile inside is not renamed or deleted.
-func TestAFolderWithAProfileInItStays(t *testing.T) {
-	fs := twoPeople(t)
-	fs.Volumes['D'] = &Volume{FS: "NTFS", Free: 100 << 30, Total: 200 << 30}
-	fs.Mkdir(`D:\data\people\eve`)
-	fs.Mkdir(`D:\data\mine`)
-	fs.KnownF[KnownDocuments] = `D:\data`
-	fs.People["S-1-5-21-1-2-3-1004"] = `D:\data\people\eve`
-	h := &helperState{fs: fs}
-	for p, want := range map[string]Result{`D:\data\people`: Denied, `D:\data\people\eve`: Denied, `D:\data\mine`: OK} {
-		if r := h.holdsForeign(p); r != want {
-			t.Errorf("%s: %v, want %v", p, r, want)
-		}
-	}
-	tr := ask(fs, Rename, `D:\data\people`)
-	tr.NewName = "else"
-	if r := Act(fs, tr, uint32('d'), time.Now()); r != Denied {
-		t.Errorf("rename: %v", r)
-	}
-	if r := Act(fs, ask(fs, Delete, `D:\data\people`), uint32('d'), time.Now()); r != Denied {
-		t.Errorf("delete: %v", r)
-	}
-	tr = ask(fs, Rename, `D:\data\mine`)
-	tr.NewName = "yours"
-	if r := Act(fs, tr, uint32('d'), time.Now()); r != OK {
-		t.Errorf("one with nobody in it: %v", r)
-	}
-}
-
-// The nearest profile counts, and the person's own where two are the same.
-func TestWhoseFolder(t *testing.T) {
-	fs := newRig(t).fs
-	fs.Mkdir(`C:\Users`)
-	fs.People = map[string]string{MemSID: `C:\Users\anna`, bobSID: bob, "S-1": `C:\Users\anna\guest`, "S-2": `C:\Users\anna`,
-		"S-3": `E:\people\anna`}
-	h := &helperState{fs: fs}
-	for p, want := range map[string]Result{
-		`C:\`: OK, `C:\Users`: OK, `C:\Users\`: OK, `C:\Windows`: OK, `C:\Usersx\bob`: OK, `E:\people`: OK,
-		`C:\Users\anna`: OK, `C:\Users\anna\Documents`: OK, `C:\Users\anna\guest`: Denied, `C:\Users\anna\guest\x`: Denied,
-		`C:\Users\anna2`: Denied, bob: Denied, `c:\users\BOB\x`: Denied, `C:\Users\bobby`: Denied, `C:\Users\Public\x`: OK,
-		`C:\Users\Default`: Denied, `E:\people\anna\x`: Denied, `\\server\home\anna`: OK,
-	} {
-		if r := h.foreign(p); r != want {
-			t.Errorf("%s: %v, want %v", p, r, want)
-		}
-	}
-}
-
-// Without the list of profiles there are no files at all.
-func TestNoListOfProfilesNoFiles(t *testing.T) {
-	type bare struct{ FS }
-	unread := twoPeople(t)
-	unread.PeopleErr = errors.New("cannot be read")
-	unlisted := twoPeople(t)
-	delete(unlisted.People, MemSID)
-	for what, fs := range map[string]FS{"unreadable": unread, "the person is not on it": unlisted, "a platform without one": bare{twoPeople(t)}} {
-		h := &helperState{fs: fs}
-		for _, f := range []string{KnownDrives, KnownDownloads, `C:\`, `E:\`, `C:\Users\anna`} {
-			if r, _ := h.listing(f); r != HelperFailed {
-				t.Errorf("%s: a listing of %s: %v", what, f, r)
-			}
-		}
-		if r := h.openDown(KnownDocuments, "draft.docx", 9); r != HelperFailed {
-			t.Errorf("%s: a download: %v", what, r)
-		}
-		if r := h.openUp(KnownDownloads, "a.txt", 4, 0, false); r != HelperFailed {
-			t.Errorf("%s: an upload: %v", what, r)
-		}
-		if r := h.mkdir(KnownDownloads, "New", ""); r != HelperFailed {
-			t.Errorf("%s: a folder: %v", what, r)
-		}
-	}
-	for what, fs := range map[string]*MemFS{"unreadable": unread, "the person is not on it": unlisted} {
-		if r := act(fs, renamed(ask(fs, Rename, draft), "new.docx")); r != HelperFailed {
-			t.Errorf("%s: a rename: %v", what, r)
-		}
-		if r := act(fs, ask(fs, Delete, draft)); r != HelperFailed {
-			t.Errorf("%s: a delete: %v", what, r)
-		}
-	}
-}
-
-// The list is remembered for a moment only.
-func TestTheListIsReadAgain(t *testing.T) {
-	fs := twoPeople(t)
-	h := &helperState{fs: fs}
-	if r := h.foreign(`D:\new`); r != OK {
-		t.Fatal(r)
-	}
-	fs.People["S-1-5-21-1-2-3-1005"] = `D:\new`
-	h.people.at = h.people.at.Add(-profilesFor)
-	if r := h.foreign(`D:\new`); r != Denied {
-		t.Errorf("a profile that is new: %v", r)
-	}
-	fs.PeopleErr = errors.New("cannot be read")
-	h.people.at = h.people.at.Add(-profilesFor)
-	if r := h.foreign(`D:\`); r != HelperFailed {
-		t.Errorf("a list that can no longer be read: %v", r)
-	}
-}
-
-// Looking and downloading go everywhere on the PC's own drives, changes into three folders.
-func TestLookEverywhereChangeInThreeFolders(t *testing.T) {
-	fs := twoPeople(t)
-	fs.Volumes['D'] = &Volume{FS: "NTFS", Free: 100 << 30, Total: 200 << 30}
-	put := func(at string) { fs.Mkdir(at); fs.Put(at+`\f.txt`, []byte("text")) }
-	look := verbs{OK, OK, UploadPlace, UploadPlace, Fields, Fields, NotFound}
-	for _, at := range []string{`C:`, `D:`, `D:\work`, `C:\Program Files\App`, `C:\Users`, `C:\Users\Public\Documents`,
-		`C:\Users\anna`, `C:\Users\anna\AppData\Roaming\App`, `C:\Users\anna\AppData\Local\Browser`} {
-		put(at)
-		folder := at
-		if len(at) == 2 {
-			folder += `\`
-		}
-		if got := every(fs, folder, at, "f.txt"); got != look {
-			t.Errorf("%s:\n got %v\nwant %v", at, got, look)
-		}
-	}
-	// the three, and what is closed inside them
-	put(docs + `\PowerShell`)
-	inside := verbs{OK, OK, UploadPlace, UploadPlace, Fields, Fields, NotFound}
-	if got := every(fs, KnownDocuments+`\PowerShell`, docs+`\PowerShell`, "f.txt"); got != inside {
-		t.Errorf("PowerShell:\n got %v\nwant %v", got, inside)
-	}
-	put(docs + `\a`)
-	if got := every(fs, KnownDocuments+`\a`, docs+`\a`, "f.txt"); got != (verbs{OK, OK, OK, OK, OK, NotFound, NotFound}) {
-		t.Errorf("a folder in Documents: %v", got) // the delete looks for the name before the rename
-	}
-	if r := act(fs, ask(fs, Delete, docs+`\a\renamed.txt`)); r != OK || len(fs.Paths()) == 0 {
-		t.Errorf("a delete to the bin: %v", r)
-	}
-	// AppData below a Documents that was redirected to the whole profile
-	fs.KnownF[KnownDocuments], fs.KnownF[knownProfile] = `C:\Users\anna`, `C:\Users\anna`
-	inside.rename, inside.del = UploadPlace, UploadPlace // seen only where it leads
-	if got := every(fs, KnownDocuments+`\AppData\Roaming\App`, `C:\Users\anna\AppData\Roaming\App`, "f.txt"); got != inside {
-		t.Errorf("AppData through Documents:\n got %v\nwant %v", got, inside)
-	}
-	// Startup, for everything
-	startup := fs.StartF[0]
-	put(startup)
-	if r, _ := (&helperState{fs: fs}).listing(startup); r != StartupFolder {
-		t.Errorf("Startup: %v", r)
-	}
-}
-
 // What is refused whoever signed it, by the service (the same word on every delivery that
 // comes before the id is looked up again) and by the helper or the action's process again.
 func TestSignedAndRefusedAllTheSame(t *testing.T) {
@@ -266,14 +68,12 @@ func TestSignedAndRefusedAllTheSame(t *testing.T) {
 	resume.ID, resume.Dir, resume.Size, resume.Cap, resume.Offset, resume.ResumeOf = 1, Up, 2000, MaxCap, 500, 7
 	gone := permanent(ask(rg.fs, Delete, draft))
 	gone.ID, gone.Link, gone.Session = 2, rg.link, rg.sid
-	link := base
-	link.ID, link.Dir, link.Name, link.Cap = 3, Down, "x.lnk", MaxCap
 	for _, c := range []struct {
 		what string
 		typ  byte
 		t    Transfer
 		want Result
-	}{{"a resume", TTransfer, resume, Fields}, {"a delete for good", TAct, gone, Fields}, {"a shortcut", TTransfer, link, ExplorerFile}} {
+	}{{"a resume", TTransfer, resume, Fields}, {"a delete for good", TAct, gone, Fields}} {
 		for i := 0; i < 2; i++ {
 			if r, _ := svc.Handle(c.typ, sentAs(c.typ, c.t.Sign(rg.gpriv))); r != c.want {
 				t.Errorf("%s, delivery %d: %v, want %v", c.what, i+1, r, c.want)
@@ -308,242 +108,324 @@ func sentAs(typ byte, wire []byte) []byte {
 	return append(make([]byte, 4), wire...)
 }
 
-func TestSupportFileRulesFixture(t *testing.T) {
-	b, err := os.ReadFile("testdata/support-file-rules.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fx struct {
-		Rules []struct{ Direction, Name, Word string }
-	}
-	if err := json.Unmarshal(b, &fx); err != nil || len(fx.Rules) < 20 {
-		t.Fatalf("%v, %d rules", err, len(fx.Rules))
-	}
-	defer func(v bool) { ExplorerFilesAllowed = v }(ExplorerFilesAllowed)
-	for _, allowed := range []bool{false, true} { // the customer's switch is an upload's
-		ExplorerFilesAllowed = allowed
-		for _, c := range fx.Rules {
-			if c.Direction != "download" || CheckName(c.Name) != "" {
-				t.Fatalf("not a rule of this fixture: %+v", c)
-			}
-			fs := newRig(t).fs
-			fs.Put(dl+`\`+c.Name, []byte("x"))
-			if r := (&helperState{fs: fs}).openDown(KnownDownloads, c.Name, 1); r.String() != c.Word {
-				t.Errorf("the helper, %q: %v, want %s", c.Name, r, c.Word)
-			}
-			tr := Transfer{Device: device, Session: [16]byte{1}, Link: 1, ID: 1, Dir: Down, Folder: KnownDownloads, Name: c.Name, Size: 1, Cap: MaxCap}
-			if r := sameAnswer(tr, device, 1, [16]byte{1}); r.String() != c.Word {
-				t.Errorf("the service, %q: %v, want %s", c.Name, r, c.Word)
-			}
-		}
-	}
-}
-
 // Whatever token the helper was started with, it never serves files as a service account.
 func TestNoFilesAsSystem(t *testing.T) {
 	for sid := range serviceSIDs {
 		fs := twoPeople(t)
 		fs.People[sid], fs.Act.SID = `C:\Windows\system32\config\systemprofile`, sid
 		h := &helperState{fs: fs}
-		for _, f := range []string{KnownDrives, KnownDownloads, `C:\`} {
-			if r, _ := h.listing(f); r != HelperFailed {
-				t.Errorf("%s, a list of %s: %v", sid, f, r)
+		for typ, p := range map[byte][]byte{
+			HList:     appendStr(nil, `C:\`),
+			HOpenDown: append(appendStr(appendStr(nil, KnownDocuments), "draft.docx"), 0, 0, 0, 0, 0, 0, 0, 9),
+			HMkdir:    appendStr(appendStr(appendStr(nil, KnownDownloads), "New"), ""),
+			hHasPart:  appendStr(appendStr(nil, KnownDownloads), "a"),
+		} {
+			if r, _ := h.do(typ, p); r != HelperFailed {
+				t.Errorf("%s, %c: %v", sid, typ, r)
 			}
 		}
-		if r := h.openUp(KnownDownloads, "a.txt", 1, 0, false); r != HelperFailed {
-			t.Errorf("%s, an upload: %v", sid, r)
-		}
-		if r := h.openDown(KnownDocuments, "draft.docx", 9); r != HelperFailed {
-			t.Errorf("%s, a download: %v", sid, r)
+		if r := act(fs, ask(fs, Delete, draft)); r != HelperFailed {
+			t.Errorf("%s, a delete: %v", sid, r)
 		}
 	}
 }
 
-// Names that Windows keeps apart, though Go gives them one lower or one upper case.
-func TestNamesThatOnlyLookAlike(t *testing.T) {
-	names := []string{"irem", "İrem", "ırem"}
-	for _, own := range names {
-		for _, other := range names {
-			if own == other {
-				continue
-			}
-			fs := newRig(t).fs
-			fs.People = map[string]string{MemSID: `C:\Users\` + own, bobSID: `C:\Users\` + other}
-			h := &helperState{fs: fs}
-			if r := h.foreign(`C:\Users\` + own + `\Documents`); r != OK {
-				t.Errorf("own %s, other %s, the own: %v", own, other, r)
-			}
-			if r := h.foreign(`C:\Users\` + other + `\Documents`); r != Denied {
-				t.Errorf("own %s, other %s, the other's: %v", own, other, r)
-			}
-		}
-	}
-	fs := newRig(t).fs
-	fs.People = map[string]string{MemSID: `C:\Users\Ελένη`, bobSID: `C:\Users\Ärger`}
-	h := &helperState{fs: fs}
-	if a, b := h.foreign(`c:\users\ΕΛΈΝΗ\x`), h.foreign(`c:\users\äRGER\x`); a != OK || b != Denied {
-		t.Errorf("other capitals: %v, %v", a, b)
-	}
-	// where no users' folder stands behind the list, a name in doubt is the other's
-	fs = newRig(t).fs
-	fs.People = map[string]string{MemSID: `C:\Users\anna`, bobSID: `D:\people\irem`}
-	h = &helperState{fs: fs}
-	for _, n := range names {
-		if r := h.foreign(`D:\people\` + n + `\x`); r != Denied {
-			t.Errorf("%s, in doubt: %v", n, r)
-		}
-	}
-}
-
-// In another person's profile a refusal does not say whether the folder exists.
-func TestARefusalTellsNothing(t *testing.T) {
-	for what, c := range map[string]struct {
-		folder string
-		set    func(*MemFS)
-	}{
-		"typed":              {bob, nil},
-		"through a junction": {`C:\j`, func(fs *MemFS) { fs.Aliases[`C:\j`] = bob }},
-		"through Documents":  {KnownDocuments, func(fs *MemFS) { fs.KnownF[KnownDocuments] = bob }},
-		"on no list":         {`C:\Users\carol`, nil},
-	} {
-		fs := twoPeople(t)
-		if c.set != nil {
-			c.set(fs)
-		}
-		h := &helperState{fs: fs}
-		for _, sub := range []string{`\Documents`, `\NotThere`, `\NotThere\deeper`} {
-			if r, _ := h.listing(c.folder + sub); r != Denied {
-				t.Errorf("%s, a list of %s: %v", what, sub, r)
-			}
-			if r := h.openDown(c.folder+sub, "a.txt", 1); r != Denied {
-				t.Errorf("%s, a download from %s: %v", what, sub, r)
-			}
-		}
-	}
-	// below the base of a folder's copy, where each part is opened by itself
+// Another person's folder is a folder like any other. What Windows says is all there is.
+func TestAnotherPersonsFolderIsAPlace(t *testing.T) {
 	fs := twoPeople(t)
-	fs.KnownF[KnownDocuments] = `C:\Users`
+	if got := every(fs, bob+`\Documents`, bob+`\Documents`, "secret.txt"); got != (verbs{OK, OK, OK, OK, OK, NotFound, NotFound}) {
+		t.Errorf("%v", got) // the delete looks for the name before the rename
+	}
 	h := &helperState{fs: fs}
-	for _, sub := range []string{`\bob\Documents`, `\bob\NotThere`} {
-		if r := h.openUpIn(KnownDocuments+sub, "a.txt", 1, 0, false, KnownDocuments); r != Denied {
-			t.Errorf("an upload of a copy, %s: %v", sub, r)
-		}
-		if r := h.mkdir(KnownDocuments+sub, "New", KnownDocuments); r != Denied {
-			t.Errorf("a folder of a copy, %s: %v", sub, r)
-		}
-		if r := act(fs, fs.Signed(Transfer{Device: device, Dir: Delete, Folder: KnownDocuments + sub, Name: "secret.txt"}, bobsFile)); r != Denied {
-			t.Errorf("a delete, %s: %v", sub, r)
-		}
-	}
-	// the person's own, and everywhere else, the word stays
-	h = &helperState{fs: twoPeople(t)}
-	for _, f := range []string{KnownDownloads + `\NotThere`, `C:\NotThere`, `C:\Users\anna\NotThere`} {
-		if r, _ := h.listing(f); r != NotFound {
-			t.Errorf("%s: %v", f, r)
-		}
-	}
-}
-
-// Documents on a company's share stays; on a share of this same PC it is refused.
-func TestAShareOfThisSamePC(t *testing.T) {
-	for server, want := range map[string]Result{"fileserver": OK, "fileserver.example.test": OK, "192.0.2.8": OK,
-		"localhost": NetworkPath, "ANNAS-PC": NetworkPath, "annas-pc.example.test": NetworkPath, "127.0.0.1": NetworkPath, "192.0.2.7": NetworkPath} {
-		fs := twoPeople(t)
-		at := `\\` + server + `\Users\bob\Documents`
-		fs.Mkdir(at)
-		fs.Put(at+`\secret.txt`, []byte("bob's"))
-		fs.KnownF[KnownDocuments] = at
-		got := every(fs, KnownDocuments, at, "secret.txt")
-		if want == OK && (got.list != OK || got.down != OK || got.up != OK || got.mkdir != OK) {
-			t.Errorf("%s: %v", server, got)
-		}
-		if want != OK && got != (verbs{want, want, want, want, want, want, want}) {
-			t.Errorf("%s: %v", server, got)
-		}
-	}
-}
-
-func TestWhichServerIsThisPC(t *testing.T) {
-	names, addrs, _ := NewMemFS().ThisPC()
-	for server, want := range map[string]bool{
-		"localhost": true, "LocalHost.": true, "a.localhost": true, "localhost@SSL": true, "localhost@8080": true, "": true,
-		"127.0.0.1": true, "127.9.9.9": true, "127.1": true, "2130706433": true, "0x7f000001": true, "0x7f.0.0.0x1": true, "0.0.0.0": true,
-		"--1.ipv6-literal.net": true, "0--1.ipv6-literal.net": true, "2001-db8--7.ipv6-literal.net": true, "2001-db8--7s4.ipv6-literal.net": true,
-		"nonsense.ipv6-literal.net": true, "::1": true, "[::1]": true, "::ffff:127.0.0.1": true, "192.0.2.7": true,
-		"annas-pc": true, "Annas-PC.": true, "annas-pc.local": true, "ANNAS-PC.EXAMPLE.TEST": true,
-		"annas-pc.other.test": true, "annas-pc.home": true, "annas-pc.lan": true, "Annas-PC.fritz.box": true, "annas-pc.home@SSL@443": true,
-		"annas-pc2": false, "annas-pc2.home": false, "x.annas-pc.home": false, "fileserver": false, "192.0.2.70": false, "2001-db8--8.ipv6-literal.net": false,
-		"10.0.0.1": false, "server1": false, "nas.home": false, "localhost.example.test": false,
+	for p, want := range map[string]Result{ // where a file runs as somebody who did not choose it stays shut
+		bob + `\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup`: StartupFolder,
+		bob + `\Documents\WindowsPowerShell`:                                   UploadPlace,
 	} {
-		if got := thisPC(server, names, addrs); got != want {
-			t.Errorf("%q: %v", server, got)
+		fs.Mkdir(p)
+		if r := h.openUp(p, "a.txt", 1, 0, false); r != want {
+			t.Errorf("%s: %v", p, r)
+		}
+	}
+	all := whole(ask(fs, Delete, bob))
+	all.Folder = `C:\Users`
+	if r := act(fs, all); r != StartupFolder {
+		t.Errorf("a whole profile: %v", r)
+	}
+}
+
+// A shortcut and its like come from that PC too.
+func TestEveryKindIsTaken(t *testing.T) {
+	for _, n := range []string{"desktop.ini", "a.lnk", "a.url", "a.library-ms", "a.dll", "a.txt"} {
+		fs := newRig(t).fs
+		fs.Put(dl+`\`+n, []byte("x"))
+		if r := (&helperState{fs: fs}).openDown(KnownDownloads, n, 1); r != OK {
+			t.Errorf("the helper, %s: %v", n, r)
+		}
+		tr := Transfer{Device: device, Session: [16]byte{1}, Link: 1, ID: 1, Dir: Down, Folder: KnownDownloads, Name: n, Size: 1, Cap: MaxCap}
+		if r := sameAnswer(tr, device, 1, [16]byte{1}); r != OK {
+			t.Errorf("the service, %s: %v", n, r)
 		}
 	}
 }
 
-// Documents on a share of this same PC: the word does not say what exists there.
-func TestAShareOfThisSamePCTellsNothing(t *testing.T) {
-	for _, server := range []string{"localhost", "annas-pc.home"} {
-		fs := twoPeople(t)
-		at := `\\` + server + `\Users\bob\Documents`
-		fs.Mkdir(at + `\Private`)
-		fs.KnownF[KnownDocuments] = at
-		h := &helperState{fs: fs}
-		for _, sub := range []string{`\Private`, `\NotThere`} {
-			if r, _ := h.listing(KnownDocuments + sub); r != NetworkPath {
-				t.Errorf("%s%s: %v", server, sub, r)
-			}
-		}
-	}
-	fs := twoPeople(t) // a company's share still says it
-	fs.Mkdir(`\\fileserver\docs`)
-	fs.KnownF[KnownDocuments] = `\\fileserver\docs`
-	if r, _ := (&helperState{fs: fs}).listing(KnownDocuments + `\NotThere`); r != NotFound {
-		t.Errorf("a company's share: %v", r)
-	}
-}
-
-// movedFS: a folder that is moved between the look at it and the making in it.
-type movedFS struct {
+// fullMem: a disk seen with the full rights of an administrator; plain: the folders the person's plain rights may change.
+type fullMem struct {
 	*MemFS
-	to string
+	full  bool
+	plain map[string]bool
+	owner []bool          // OwnNew
+	fixed map[string]bool // items that the plain rights may not take away
+	steer map[string]bool // paths that the plain rights could change
 }
 
-type movedDir struct {
-	*memDir
-	to string
+func (f *fullMem) PlainSteers(p string) bool { return f.steer[p] }
+
+func (f *fullMem) OwnNew(person bool) error { f.owner = append(f.owner, person); return nil }
+
+func (f *fullMem) Full() bool { return f.full }
+func (f *fullMem) PlainMay(d Dir, item string) bool {
+	p, _ := d.FinalPath()
+	return f.plain[p] && !(item != "" && f.fixed[item])
 }
 
-type movedPart struct {
-	PartFile
-	to string
-}
-
-func (m movedFS) OpenDir(p string) (Dir, error) {
-	d, err := m.MemFS.OpenDir(p)
-	if err != nil {
-		return nil, err
+// With full rights nothing is changed through a link that a program without rights could have made.
+func TestFullRightsAreNotSteered(t *testing.T) {
+	const win = `C:\Windows\System32`
+	no, yes := verbs{OK, OK, FolderIsALink, FolderIsALink, FolderIsALink, FolderIsALink, NotFound}, verbs{OK, OK, OK, OK, OK, NotFound, NotFound}
+	for _, c := range []struct {
+		what, folder, at string
+		set              func(*MemFS)
+		full             bool
+		want             verbs
+	}{
+		{"the folder that was named", win, win, nil, true, yes},
+		{"in other capitals", `c:\windows\SYSTEM32`, win, nil, true, yes},
+		{"a link on the Desktop", KnownDesktop + `\pictures`, win, func(m *MemFS) { m.Aliases[`C:\Users\anna\Desktop\pictures`] = win }, true, no},
+		{"the same link by its full path", `C:\Users\anna\Desktop\pictures`, win, func(m *MemFS) { m.Aliases[`C:\Users\anna\Desktop\pictures`] = win }, true, no},
+		{"Desktop itself moved there by a setting of the person's", KnownDesktop, win, func(m *MemFS) { m.KnownF[KnownDesktop] = win }, true, no},
+		{"a link in another person's folder", bob + `\j`, win, func(m *MemFS) { m.Aliases[bob+`\j`] = win }, true, no},
+		{"Documents, which the plain rights may change", KnownDocuments, docs, nil, true, yes},
+		{"plain rights: Windows says it all", KnownDesktop + `\pictures`, win, func(m *MemFS) { m.Aliases[`C:\Users\anna\Desktop\pictures`] = win }, false, yes},
+	} {
+		m := twoPeople(t)
+		m.ReadOnly = nil // these rights open it
+		m.Mkdir(win)
+		m.Mkdir(`C:\Users\anna\Desktop`)
+		m.Put(c.at+`\f.txt`, []byte("text"))
+		if c.set != nil {
+			c.set(m)
+		}
+		fs := &fullMem{MemFS: m, full: c.full, plain: map[string]bool{docs: true}}
+		h := &helperState{fs: fs}
+		var v verbs
+		v.list, _ = h.listing(c.folder)
+		v.down = h.openDown(c.folder, "f.txt", 4)
+		h.closeDown()
+		v.up = h.openUp(c.folder, "new.txt", 4, 0, false)
+		h.closeUp(true)
+		v.mkdir = h.mkdir(c.folder, "New", "")
+		v.clean = NotFound
+		tr := m.Signed(Transfer{Device: device, Dir: Rename, Folder: c.folder, Name: "f.txt"}, c.at+`\f.txt`)
+		tr.NewName = "renamed.txt"
+		v.rename = Act(fs, tr, uint32('c'), time.Now())
+		tr.Dir, tr.NewName = Delete, ""
+		v.del = Act(fs, tr, uint32('c'), time.Now())
+		if v != c.want {
+			t.Errorf("%s:\n got %v\nwant %v", c.what, v, c.want)
+		}
+		if c.want == no && (m.Has(win+`\New`) || sizeOf(m, c.at+`\f.txt`) != 4) {
+			t.Errorf("%s: something changed: %v", c.what, m.Paths())
+		}
 	}
-	return movedDir{d.(*memDir), m.to}, nil
 }
 
-func (d movedDir) CreateNew(n string) (PartFile, error) {
-	f, err := d.memDir.CreateNew(n)
-	if err != nil {
-		return nil, err
+// The full rights delete nothing where a program without rights could put something else at the path. A rename goes by the
+// handle, and plain rights are never asked this.
+func TestFullRightsDeleteOnlyWhereNobodySteers(t *testing.T) {
+	const p = `C:\Program Files\App\f.txt`
+	for _, c := range []struct {
+		full, steer bool
+		dir         byte
+		want        Result
+	}{{true, true, Delete, Denied}, {true, false, Delete, OK}, {false, true, Delete, OK}, {true, true, Rename, OK}} {
+		m := twoPeople(t)
+		m.Mkdir(parentOf(p))
+		m.Put(p, []byte("text"))
+		tr := m.Signed(Transfer{Device: device, Dir: c.dir, Folder: parentOf(p), Name: "f.txt"}, p)
+		if c.dir == Rename {
+			tr.NewName = "g.txt"
+		}
+		r := Act(&fullMem{MemFS: m, full: c.full, steer: map[string]bool{p: c.steer}}, tr, onC, time.Now())
+		if r != c.want || (sizeOf(m, p) == 4) != (c.want != OK) {
+			t.Errorf("%+v: %v, %d", c, r, sizeOf(m, p))
+		}
 	}
-	return movedPart{f, d.to + `\` + n}, nil
 }
 
-func (p movedPart) FinalPath() (string, error) { return p.to, nil }
-
-// The part is looked at after it was made: here only the profile rule is left to refuse it.
-func TestAPartMovedIntoAProfile(t *testing.T) {
-	fs := twoPeople(t)
-	fs.KnownF[KnownDocuments] = `C:\Users`
-	h := &helperState{fs: movedFS{fs, bob + `\Documents`}}
-	if r := h.openUp(KnownDocuments+`\anna`, "n.txt", 4, 0, false); r != Denied {
-		t.Errorf("%v", r)
+// A copy of a whole folder: what is below the base is never reached through a link, and the base is looked at too.
+func TestFullRightsAndACopyOfAFolder(t *testing.T) {
+	m := twoPeople(t)
+	m.ReadOnly = nil
+	m.Mkdir(`C:\Windows\x`)
+	m.KnownF[KnownDesktop] = `C:\Windows`
+	h := &helperState{fs: &fullMem{MemFS: m, full: true}}
+	if r := h.openUpIn(KnownDesktop+`\x`, "a.txt", 1, 0, false, KnownDesktop); r != FolderIsALink {
+		t.Errorf("a file: %v", r)
 	}
-	noParts(t, fs, "moved into bob's profile")
+	if r := h.mkdir(KnownDesktop+`\x`, "New", KnownDesktop); r != FolderIsALink {
+		t.Errorf("a folder: %v", r)
+	}
+	noParts(t, m, "a copy through a moved Desktop")
+}
+
+// An owner may always change who may write to a file: only what the plain rights could have made is the person's.
+func TestWhoseTheNewFilesAre(t *testing.T) {
+	m := twoPeople(t)
+	m.Mkdir(`C:\Program Files\App`)
+	fs := &fullMem{MemFS: m, full: true, plain: map[string]bool{docs: true}}
+	h := &helperState{fs: fs}
+	for i, c := range []struct {
+		folder string
+		person bool
+	}{{KnownDocuments, true}, {`C:\Program Files\App`, false}, {docs, true}, {bob + `\Documents`, false}} {
+		for _, make := range []func() Result{
+			func() Result { return h.openUp(c.folder, "a.dll", 1, 0, false) },
+			func() Result { return h.mkdir(c.folder, fmt.Sprint("New ", i), "") },
+		} {
+			fs.owner = nil
+			if r := make(); r != OK || len(fs.owner) != 1 || fs.owner[0] != c.person {
+				t.Errorf("%s: %v, the person's %v", c.folder, r, fs.owner)
+			}
+			h.closeUp(true)
+		}
+	}
+}
+
+// The folders with ProxyLink's and WireGuard's secrets: no verb, no way in, and nothing that holds one goes away.
+func TestOurOwnFoldersStayShut(t *testing.T) {
+	const pf = `C:\Program Files`
+	key := pf + `\WireGuard\Data`
+	m := twoPeople(t)
+	m.OursF = []string{key, pf + `\ProxyLink Support`}
+	m.Put(key+`\Configurations\a.conf.dpapi`, []byte("key"))
+	m.Mkdir(key + `\Configurations`)
+	m.Put(pf+`\ProxyLink Support\config.json`, []byte("{}"))
+	m.Mkdir(pf + `\ProxyLink Support`)
+	m.Mkdir(pf + `\ProxyLink Supporting`)
+	m.Mkdir(docs)
+	m.Aliases[docs+`\j`] = key
+	fs := &fullMem{MemFS: m, full: true, plain: map[string]bool{key: true, key + `\Configurations`: true}}
+	h := &helperState{fs: fs}
+	for f, name := range map[string]string{key + `\Configurations`: "a.conf.dpapi", pf + `\ProxyLink Support`: "config.json", pf + `\PROXYLINK support`: "config.json", KnownDocuments + `\j\Configurations`: "a.conf.dpapi"} {
+		list, _ := h.listing(f)
+		if down, up, mk := h.openDown(f, name, 3), h.openUp(f, "x.txt", 1, 0, false), h.mkdir(f, "New", ""); list != Denied || down != Denied || up != Denied || mk != Denied {
+			t.Errorf("%s: %v %v %v %v", f, list, down, up, mk)
+		}
+	}
+	for _, p := range []string{pf + `\WireGuard`, key, pf + `\ProxyLink Support`, key + `\Configurations`} {
+		for _, dir := range []byte{Delete, Rename} {
+			tr := m.Signed(Transfer{Device: device, Dir: dir, Folder: parentOf(p), Name: lastPart(p)}, p)
+			if dir == Delete {
+				tr.Flags = FlagWhole
+			} else {
+				tr.NewName = "other"
+			}
+			if r := Act(fs, tr, onC, time.Now()); r != Denied {
+				t.Errorf("%s, %d: %v", p, dir, r)
+			}
+		}
+	}
+	if r, _ := h.listing(pf + `\ProxyLink Supporting`); r != OK {
+		t.Errorf("a folder that only begins like one: %v", r)
+	}
+	if r, _ := h.listing(pf); r != OK {
+		t.Errorf("Program Files: %v", r)
+	}
+}
+
+// The plain rights first. The full ones only for what those were denied, once, and never by a service without them.
+func TestAnActionIsAskedWithPlainRightsFirst(t *testing.T) {
+	type start = func(string) (io.ReadCloser, io.WriteCloser, func(), error)
+	for _, c := range []struct {
+		what        string
+		plain, full Result
+		fullErr     error
+		none        bool
+		want        Result
+		asked       string
+	}{
+		{"done", OK, OK, nil, false, OK, "p"},
+		{"denied, then done", Denied, OK, nil, false, OK, "pf"},
+		{"denied twice", Denied, Denied, nil, false, Denied, "pf"},
+		{"a link", Denied, FolderIsALink, nil, false, FolderIsALink, "pf"},
+		{"no administrator", Denied, OK, ErrNoFullRights, false, Denied, "pf"},
+		{"no files_wide", Denied, OK, nil, true, Denied, "p"},
+		{"in use", InUse, OK, nil, false, InUse, "p"},
+		{"nobody knows", HelperFailed, OK, nil, false, HelperFailed, "p"},
+	} {
+		rg := newRig(t)
+		asked := ""
+		says := func(who string, r Result, err error) start {
+			return func(string) (io.ReadCloser, io.WriteCloser, func(), error) {
+				asked += who
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				inR, inW := io.Pipe()
+				outR, outW := io.Pipe()
+				go func() {
+					if _, p, err := readPipe(inR, MaxPipe); err == nil {
+						writePipe(outW, TAnswer, append(append([]byte{}, p[:4]...), byte(r)))
+					}
+				}()
+				return outR, inW, func() { inR.Close(); outW.Close() }, nil
+			}
+		}
+		s := &Service{session: rg.sid, View: rg.view, Person: MemSID, User: func() (string, error) { return MemSID, nil }, StartActor: says("p", c.plain, nil), StartActorFull: says("f", c.full, c.fullErr)}
+		if c.none {
+			s.StartActorFull = nil
+		}
+		tr := ask(actFS(t), Delete, draft)
+		tr.Link, tr.Session = rg.link, rg.sid
+		if r := s.act(tr, onC, MemSID, time.Now()); r != c.want || asked != c.asked {
+			t.Errorf("%s: %v after %q, want %v after %q", c.what, r, asked, c.want, c.asked)
+		}
+	}
+}
+
+// With files_wide a copy goes on behind a locked screen, and so does a new folder; the person is still asked for every block.
+func TestFilesGoOnWhileThePCIsLocked(t *testing.T) {
+	rg := newRig(t)
+	rg.held = func() bool { return true }
+	rg.whileLocked = true
+	rg.start()
+	rg.setDesk("Winlogon")
+	data := randBytes(300_000)
+	if _, r := rg.upload(data, upOpts{folder: KnownDownloads, name: "a.bin"}); r != OK {
+		t.Fatalf("an upload: %v", r)
+	}
+	if got, _ := rg.fs.Get(dl + `\a.bin`); string(got) != string(data) {
+		t.Error("the file differs")
+	}
+	if r := rg.mkdir(KnownDownloads, "New", ""); r != OK {
+		t.Errorf("a folder: %v", r)
+	}
+}
+
+// Where the plain rights may add a file and not take that one away, a replace by way of a link is no way round it.
+func TestAReplaceAsksForTheFileItself(t *testing.T) {
+	m := twoPeople(t)
+	m.Mkdir(docs)
+	m.Put(docs+`\theirs.txt`, []byte("1"))
+	m.Put(docs+`\mine.txt`, []byte("1"))
+	h := &helperState{fs: &fullMem{MemFS: m, full: true, plain: map[string]bool{docs: true}, fixed: map[string]bool{"theirs.txt": true}}}
+	for _, c := range []struct {
+		folder, name string
+		want         Result
+	}{{KnownDocuments, "theirs.txt", FolderIsALink}, {KnownDocuments, "mine.txt", OK}, {KnownDocuments, "new.txt", OK}, {docs, "theirs.txt", OK}} {
+		if r := h.openUp(c.folder, c.name, 1, 0, true); r != c.want {
+			t.Errorf("%s, %s: %v, want %v", c.folder, c.name, r, c.want)
+		}
+		h.closeUp(true)
+	}
 }

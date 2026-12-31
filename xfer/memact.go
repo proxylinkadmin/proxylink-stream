@@ -32,6 +32,8 @@ type MemAct struct {
 	Lingers map[string]bool
 	// Unfilled (lower-case paths): a cloud folder whose list is not on this PC.
 	Unfilled map[string]bool
+	// Unread (lower-case paths): the file's own handle does not answer (ReadItem).
+	Unread map[string]bool
 	// RenameErr, EraseErr: what Windows answers instead of doing it.
 	RenameErr, EraseErr error
 	// Renamed: called after a rename (it changes what the handle then says).

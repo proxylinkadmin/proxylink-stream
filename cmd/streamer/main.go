@@ -436,6 +436,8 @@ func sliceOpt(v string) string {
 // filesClient: the worker's files pipe to the service, nil without one.
 var filesClient *xfer.Client
 
+var filesWhileLocked bool // support.go sets it, nothing else does
+
 func agent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(context.Context, string) (net.Conn, error), svc streamer.PCService) {
 	if inject.Available {
 		// before the capture: per-monitor DPI awareness for the whole process;
@@ -682,13 +684,17 @@ func runAgent(ctx context.Context, st devkey.Store, lg *log.Logger, dial func(co
 		acfg.KeyField = kp
 	}
 	if filesClient != nil { // never a typed nil in the interface
-		acfg.Files = filesClient
+		acfg.Files, acfg.FilesWhileLocked = filesClient, filesWhileLocked
 	}
 	// Device signals (packages pcready, pcstatus): what this PC says of itself in every
 	// keep-alive. Product installs and support sessions; the three checks read no pixel of the screen.
 	var ready *pcready.Tracker
 	if acfg.Product != nil || acfg.Support != nil {
-		ready = pcready.New(readyChecks(svc, acfg.NewEncoder, mem.used, fps, acfg.StartBps))
+		checks := readyChecks(svc, acfg.NewEncoder, mem.used, fps, acfg.StartBps)
+		if remoteReady != nil {
+			checks.Console = remoteReady
+		}
+		ready = pcready.New(checks)
 		ready.Logf = lg.Printf
 		// A proved session also clears the service's count of hung workers
 		if p, ok := svc.(interface{ SessionProved() }); ok {
@@ -779,6 +785,9 @@ func opt(o map[string]string, k, def string) string {
 
 // leaveTidy: what the agent gets to return by itself once Leave is through (the status file's last write).
 const leaveTidy = 200 * time.Millisecond
+
+// remoteReady: in place of capture.ConsoleReady, for a support worker in a Remote Desktop session; nil: every other worker.
+var remoteReady func() error
 
 // readyChecks: pcready's three questions on a real PC.
 //   - Service: the service's own answer on the worker's pipe (how many times in a row the worker ended quickly, its

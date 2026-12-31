@@ -94,3 +94,45 @@ func TestNothingHereNamesTheListOfDriveLetters(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyTheAdministratorsGroupIsAdded(t *testing.T) {
+	good := tokenFacts{user: "S-1", integrity: 0x3000, groups: []string{"S-1-5-114", "S-1-5-32-544"}, privileges: []string{onlyPrivilege}}
+	if err := good.onlyFull("S-1"); err != nil {
+		t.Error(err)
+	}
+	for what, change := range map[string]func(*tokenFacts){
+		"somebody else": func(f *tokenFacts) { f.user = "S-2" }, "nobody": func(f *tokenFacts) { f.user = "" }, "no administrator": func(f *tokenFacts) { f.groups = nil },
+		"plain": func(f *tokenFacts) { f.integrity = mediumRID }, "backup": func(f *tokenFacts) { f.privileges = append(f.privileges, "SeBackupPrivilege") },
+		"no privilege at all": func(f *tokenFacts) { f.privileges = nil },
+	} {
+		f := good
+		change(&f)
+		if f.onlyFull("S-1") == nil {
+			t.Errorf("%s is taken", what)
+		}
+	}
+	if (tokenFacts{integrity: 0x3000, groups: good.groups, privileges: good.privileges}).onlyFull("") == nil {
+		t.Error("a token of nobody for nobody")
+	}
+}
+
+func TestTheEnvironmentIsWindowsOwn(t *testing.T) {
+	got := strings.Join(ownEnv([]string{`SystemRoot=C:\Windows`, `Path=C:\Windows\system32`, `TEMP=C:\Windows\TEMP`, `USERPROFILE=C:\Users\Default`, `USERNAME=SYSTEM`}, `C:\Users\anna`), "|")
+	const want = `APPDATA=C:\Users\anna\AppData\Roaming|LOCALAPPDATA=C:\Users\anna\AppData\Local|Path=C:\Windows\system32|SystemRoot=C:\Windows|TEMP=C:\Users\anna\AppData\Local\Temp|TMP=C:\Users\anna\AppData\Local\Temp|USERPROFILE=C:\Users\anna`
+	if got != want {
+		t.Errorf("%s", got)
+	}
+}
+
+// The clipboard helper is the person's plain one, always; only an action that was denied and the files process get more.
+func TestTheClipboardStaysLowered(t *testing.T) {
+	b, err := os.ReadFile("supportclip_windows.go")
+	if err != nil || !strings.Contains(string(b), "p.h.clip.start(p.sid, (*platform).StartHelper, nil)") {
+		t.Error("the clipboard helper is started another way", err)
+	}
+	b, _ = os.ReadFile("fulltoken_windows.go")
+	if !strings.Contains(string(b), `if !f.wide || f.what != "files" {
+		return nil`) {
+		t.Error("full rights are not for files alone")
+	}
+}

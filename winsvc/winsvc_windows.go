@@ -462,6 +462,10 @@ func killOnCloseJob() (windows.Handle, error) { return winproc.KillOnCloseJob(fa
 // same exe with the worker arguments, on winsta0\default, no window; put in
 // a NEW job before it runs a single instruction (created suspended).
 func startWorkerWith(sid uint32, args []string, handles []windows.Handle, logf func(string, ...any)) (*worker, error) {
+	return startWorkerOn(`winsta0\default`, sid, args, handles, logf)
+}
+
+func startWorkerOn(desktop string, sid uint32, args []string, handles []windows.Handle, logf func(string, ...any)) (*worker, error) {
 	var tok windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &tok); err != nil {
 		return nil, fmt.Errorf("OpenProcessToken: %w", err)
@@ -494,7 +498,7 @@ func startWorkerWith(sid uint32, args []string, handles []windows.Handle, logf f
 	if err != nil {
 		return nil, fmt.Errorf("job object: %w", err)
 	}
-	sp, err := spawn(rt, job, args, 0, 0, handles, nil, true, logf)
+	sp, err := spawnOn(desktop, rt, job, args, 0, 0, handles, nil, true, logf)
 	if err != nil {
 		windows.CloseHandle(job)
 		return nil, err

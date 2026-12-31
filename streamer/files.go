@@ -172,7 +172,7 @@ func (s *seat) filesOnce(ctx context.Context) (named bool, err error) {
 	// names none (0), and every transfer the ProxyLink server signs names the service's id.
 	w := &xfer.Worker{Conn: fc, Svc: cfg.Files, GrantPub: cfg.GrantPub, Device: cfg.Device, Link: s.link,
 		Session: s.session, Rights: s.gs.rightsNow(), InputKey: s.key, ListSeq: s.listSeq, Spent: s.filesSpent, Live: s.filesLive, Desktop: x.filesDesktop,
-		Held: s.inputHeld.Load, Shown: x.sentFrames, LockGrace: cfg.FilesLockGrace, Logf: x.a.logf}
+		Held: s.inputHeld.Load, Copy: s.mayCopy, Shown: x.sentFrames, LockGrace: cfg.FilesLockGrace, Logf: x.a.logf}
 	wctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stop := make(chan struct{})

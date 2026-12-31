@@ -62,7 +62,7 @@ func (f *fx) renewMsg(t *testing.T, s started, r grant.Rights, exp time.Time, ki
 func TestServiceRefusesAfterExpiry(t *testing.T) {
 	f := newFx(t)
 	f.plat.helper = func(r io.Reader, w io.Writer) {
-		_ = ServeHelper(r, w, func([]uint16) error { return nil }, func() ([]uint16, error) { return []uint16{'x'}, nil })
+		_ = ServeHelper(r, w, func([]uint16) error { return nil }, func() ([]uint16, uint32, error) { return []uint16{'x'}, 7, nil })
 	}
 	f.startFor(t, grant.View|grant.Input|grant.ClipToPC|grant.ClipFromPC, f.now.Add(time.Minute))
 
@@ -93,7 +93,7 @@ func TestServiceRefusesAfterExpiry(t *testing.T) {
 func TestRenewExtendsTheServiceRecord(t *testing.T) {
 	f := newFx(t)
 	f.plat.helper = func(r io.Reader, w io.Writer) {
-		_ = ServeHelper(r, w, func([]uint16) error { return nil }, func() ([]uint16, error) { return []uint16{'x'}, nil })
+		_ = ServeHelper(r, w, func([]uint16) error { return nil }, func() ([]uint16, uint32, error) { return []uint16{'x'}, 7, nil })
 	}
 	all := grant.View | grant.Input | grant.ClipToPC | grant.ClipFromPC
 	s := f.startFor(t, all, f.now.Add(time.Minute))
@@ -174,7 +174,7 @@ func TestAStaleAnswerIsDropped(t *testing.T) {
 			}
 		}
 	}()
-	if u, r := c.ClipGet(); r != input.Busy || u != nil {
+	if u, _, r := c.ClipGet(); r != input.Busy || u != nil {
 		t.Fatalf("clipboard get past the wait: %v %s", u, r)
 	}
 	if r := c.SAS(); r != input.SASPolicy {

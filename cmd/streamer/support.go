@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -77,13 +76,7 @@ func supportMain(cmd string, args []string) {
 		// that is too long is said to be. An open clipboard belongs to the Windows thread that opened it and only that
 		// one can close it, so all of it stays on this thread: ServeHelper calls both from this goroutine.
 		runtime.LockOSThread()
-		_ = svcpipe.ServeHelper(os.Stdin, os.Stdout, inject.ClipPutMarked, func() ([]uint16, error) {
-			u, err := inject.ClipGet()
-			if errors.Is(err, inject.ErrTooLong) {
-				err = svcpipe.ErrClipTooLong
-			}
-			return u, err
-		})
+		_ = svcpipe.ServeHelper(os.Stdin, os.Stdout, inject.ClipPutMarked, clipGet)
 		os.Exit(0)
 	case "files":
 		fs := xfer.PlatformFS()

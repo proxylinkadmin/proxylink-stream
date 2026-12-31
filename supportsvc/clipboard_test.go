@@ -48,16 +48,16 @@ func (c *pcClip) start() (io.ReadCloser, io.WriteCloser, func(), error) {
 		defer c.running.Add(-1)
 		defer out.Close()
 		_ = svcpipe.ServeHelper(in, out, func(u []uint16) error { c.wait(); c.set(string(utf16.Decode(u))); return nil },
-			func() ([]uint16, error) {
+			func() ([]uint16, uint32, error) {
 				c.reads.Add(1)
 				c.wait()
 				if c.onRead != nil {
 					c.onRead()
 				}
 				if c.long.Load() {
-					return nil, svcpipe.ErrClipTooLong
+					return nil, 7, svcpipe.ErrClipTooLong
 				}
-				return utf16.Encode([]rune(c.now())), nil
+				return utf16.Encode([]rune(c.now())), 7, nil
 			})
 	}()
 	return fromHelper, toHelper, func() { in.Close(); out.Close() }, nil

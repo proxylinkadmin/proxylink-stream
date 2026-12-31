@@ -62,6 +62,17 @@ const (
 	lastAsk = 50 * time.Millisecond
 )
 
+// keptTarget: the screen a duplication that was just built goes on asking for. Another screen than the one asked
+// for was built: that one is gone and the session gives the wish up (screenState.builtAs), so its name is
+// forgotten here too. Kept, the next rebuild, the one of the screen's own return, would put it back into the
+// picture without anybody asking (seen on Windows: a display switched off and on again).
+func keptTarget(target, built string) string {
+	if built != target {
+		return ""
+	}
+	return target
+}
+
 // open: the first path.
 func (c *paths) open() (err error) {
 	if c.mode != "gdi" {

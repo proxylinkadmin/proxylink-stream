@@ -30,7 +30,7 @@ func TestARenewWithOtherRightsEndsTheServiceRecord(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFx(t)
 			f.plat.helper = func(r io.Reader, w io.Writer) {
-				_ = ServeHelper(r, w, func([]uint16) error { return nil }, func() ([]uint16, error) { return []uint16{'x'}, nil })
+				_ = ServeHelper(r, w, func([]uint16) error { return nil }, func() ([]uint16, uint32, error) { return []uint16{'x'}, 7, nil })
 			}
 			s := f.startFor(t, tc.start, f.now.Add(time.Minute))
 			if r, _ := f.srv.Handle(TClipGet, nil); r != input.Applied {

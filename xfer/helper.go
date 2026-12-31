@@ -304,6 +304,7 @@ type helperState struct {
 	people   lastProfiles // each program's own (rules_support.go, rules_managed.go)
 	clip     Clip
 	paste    pasteState // cliphelp.go
+	copied   []byte     // the picture or the text that was read (copied.go)
 }
 
 func (h *helperState) closeAll() {
@@ -432,6 +433,9 @@ func (h *helperState) do(typ byte, p []byte) (Result, []byte) {
 		return mapErr(d.RemovePart(name + PartSuffix)), nil
 	}
 	if res, body, is := h.doClip(typ, r); is {
+		return res, body
+	}
+	if res, body, is := h.doCopied(typ, r); is {
 		return res, body
 	}
 	return h.doMore(typ, r)

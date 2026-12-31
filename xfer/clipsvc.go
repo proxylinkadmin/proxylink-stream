@@ -297,31 +297,42 @@ func (s *Service) once(user string, op byte, payload func() []byte) Result {
 	}
 	h := s.watch(out, in, end)
 	defer h.kill()
-	id := binary.BigEndian.AppendUint32(nil, newID())
+	r, _ := s.askOne(h, op, payload, 0, pastePutWait)
+	return r
+}
+
+// askOne: one request to a helper that is nobody else's, and its answer of at most budget bytes, all within most. The
+// body is copied, never read.
+func (s *Service) askOne(h *fhelper, op byte, payload func() []byte, budget int, most time.Duration) (Result, []byte) {
+	id := newID()
 	werr := make(chan error, 1)
-	go func() { werr <- writePipe(in, op, append(append([]byte{}, id...), payload()...)) }()
-	late := time.After(pastePutWait)
+	go func() { werr <- writePipe(h.in, op, append(binary.BigEndian.AppendUint32(nil, id), payload()...)) }()
+	late := time.NewTimer(most)
+	defer late.Stop()
 	for {
 		select {
 		case err := <-werr:
 			if err != nil {
-				return HelperFailed
+				return HelperFailed, nil
 			}
 			werr = nil
 		case f := <-h.frames:
-			if f.typ != TAnswer || len(f.p) != 5 || binary.BigEndian.Uint32(f.p) != binary.BigEndian.Uint32(id) || !Result(f.p[4]).Valid() {
-				return HelperFailed
+			if f.typ != TAnswer || len(f.p) < 5 || binary.BigEndian.Uint32(f.p) != id {
+				return HelperFailed, nil
 			}
-			r := Result(f.p[4])
+			r, body := Result(f.p[4]), f.p[5:]
+			if !r.Valid() || len(body) > budget || r != OK && len(body) != 0 {
+				return HelperFailed, nil
+			}
 			if r != OK && r != NotFound && (op != HClipSweep || r != Busy) { // busy: a look that comes again
-				s.logf("service: files helper for a paste: %c: %s", op, r)
+				s.logf("service: a files helper of its own: %c: %s", op, r)
 			}
-			return r
+			return r, body
 		case <-h.dead:
-			return HelperFailed
-		case <-late:
-			s.logf("service: files helper for a paste: %c: no answer in time", op)
-			return HelperFailed
+			return HelperFailed, nil
+		case <-late.C:
+			s.logf("service: a files helper of its own: %c: no answer in time", op)
+			return HelperFailed, nil
 		}
 	}
 }

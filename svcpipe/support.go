@@ -270,7 +270,7 @@ func (s *Server) supportClip(typ byte, p []byte) (input.Result, []byte) {
 		return input.SecureDesktop, nil
 	}
 	if typ == TClipGet {
-		return s.stillOpen(s.helperDo(&s.record, TClipGet, nil, 2*input.MaxClipUnits))
+		return s.stillOpen(s.helperDo(&s.record, TClipGet, nil, clipHead+2*input.MaxClipUnits))
 	}
 	res, _ := s.helperDo(&s.record, TClipPut, p, 0)
 	if s.clipOver() {

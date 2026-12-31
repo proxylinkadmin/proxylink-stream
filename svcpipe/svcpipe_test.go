@@ -153,7 +153,7 @@ func TestSASRules(t *testing.T) {
 
 func goodHelper(r io.Reader, w io.Writer) {
 	var clip []uint16
-	_ = ServeHelper(r, w, func(u []uint16) error { clip = u; return nil }, func() ([]uint16, error) { return clip, nil })
+	_ = ServeHelper(r, w, func(u []uint16) error { clip = u; return nil }, func() ([]uint16, uint32, error) { return clip, 7, nil })
 }
 
 func TestClipboardThroughTheHelper(t *testing.T) {
@@ -170,7 +170,7 @@ func TestClipboardThroughTheHelper(t *testing.T) {
 		t.Fatal(r)
 	}
 	r, p := f.srv.Handle(TClipGet, nil)
-	if u, _ := bytesUnits(p); r != input.Applied || string(rune(u[0])) != "h" || len(u) != 2 {
+	if u, n, r := asClip(r, p); r != input.Applied || n != 7 || len(u) != 2 || string(rune(u[0])) != "h" {
 		t.Fatalf("get: %s %v", r, p)
 	}
 	if f.plat.starts != 1 {
@@ -200,7 +200,7 @@ func TestAHelperThatSpeaksOutOfTurnIsEnded(t *testing.T) {
 				if err != nil {
 					return
 				}
-				big := make([]byte, 2*input.MaxClipUnits+2)
+				big := make([]byte, clipHead+2*input.MaxClipUnits+2)
 				WriteFrame(w, TAnswer, append(append(append([]byte{}, p[:4]...), byte(input.Applied)), big...))
 			}
 		},
@@ -254,7 +254,7 @@ func TestClientAndServer(t *testing.T) {
 	if r := c.ClipPut([]uint16{'o', 'k'}); r != input.Applied {
 		t.Fatal(r)
 	}
-	if u, r := c.ClipGet(); r != input.Applied || len(u) != 2 {
+	if u, _, r := c.ClipGet(); r != input.Applied || len(u) != 2 {
 		t.Fatal(r, u)
 	}
 	if c.SASPolicy() != "services" || c.SAS() != input.Applied {

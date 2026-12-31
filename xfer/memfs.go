@@ -556,7 +556,11 @@ func (d *memDir) List(max int) ([]Entry, int, error) {
 func (d *memDir) ReadItem(name string) (ItemInfo, error) {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
-	f := d.m.files[strings.ToLower(d.path+`\`+name)]
+	k := strings.ToLower(d.path + `\` + name)
+	if _, is := d.m.dirs[k]; is {
+		return ItemInfo{Folder: true}, nil
+	}
+	f := d.m.files[k]
 	if f == nil || d.m.Act.Unread[strings.ToLower(f.path)] {
 		return ItemInfo{}, ErrNotFound
 	}

@@ -52,6 +52,7 @@ type prig struct {
 	sess    [16]byte
 	nonce   [32]byte
 	box     [32]byte
+	files   chan *pcctl.Conn // the files connections the PC opened
 }
 
 const tunnel = 4242
@@ -73,7 +74,7 @@ func newPrigDev(t *testing.T, device string, change func(*streamer.Config)) *pri
 	_, relayKey, _ := ed25519.GenerateKey(rand.Reader)
 	_, gkey, _ := ed25519.GenerateKey(rand.Reader)
 	_, dev, _ := ed25519.GenerateKey(rand.Reader)
-	r := &prig{t: t, gkey: gkey, dev: dev}
+	r := &prig{t: t, gkey: gkey, dev: dev, files: make(chan *pcctl.Conn, 16)}
 	conns := make(chan *pcctl.Conn, 1)
 	go func() {
 		for {
@@ -82,7 +83,9 @@ func newPrigDev(t *testing.T, device string, change func(*streamer.Config)) *pri
 				return
 			}
 			a, err := pcctl.Accept(c, relayKey, oneKey{device, dev.Public().(ed25519.PublicKey)})
-			if err == nil && a.Conn != nil {
+			if err == nil && a.Conn != nil && a.Files {
+				r.files <- a.Conn
+			} else if err == nil && a.Conn != nil {
 				conns <- a.Conn
 			}
 		}
@@ -350,7 +353,7 @@ func (noService) SAS() input.Result                                      { retur
 func (noService) SASPolicy() string                                      { return "unknown" }
 func (noService) ClipPut([]uint16) input.Result                          { return input.NotInThisBuild }
 func (noService) ClipFiles(byte, uint32, uint32) input.Result            { return input.NotInThisBuild }
-func (noService) ClipGet() ([]uint16, input.Result)                      { return nil, input.NotInThisBuild }
+func (noService) ClipGet() ([]uint16, uint32, input.Result)              { return nil, 0, input.NotInThisBuild }
 
 // On a product PC the nonce sent to ingest is the SERVICE's, for a start and
 // for a renew; a service that gives none refuses the start ("busy") and nothing is captured.

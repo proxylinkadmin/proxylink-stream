@@ -131,14 +131,17 @@ func expect(get bool, mode byte, data []byte) (res input.Result, body []byte, ki
 	typ, rest := answerOf(data)
 	budget := 0
 	if get {
-		budget = 2 * input.MaxClipUnits
+		budget = clipHead + 2*input.MaxClipUnits
 	}
-	if typ != TAnswer || len(rest) < 1 || 4+len(rest) > 5+2*input.MaxClipUnits {
+	if typ != TAnswer || len(rest) < 1 || 4+len(rest) > 5+clipHead+2*input.MaxClipUnits {
 		return input.ClipFailed, nil, true
 	}
 	b := rest[1:]
 	if len(b) > budget || len(b)%2 != 0 {
 		return input.ClipFailed, nil, true
+	}
+	if input.Result(rest[0]) == input.ClipTooLong && get && (len(b) == 0 || len(b) == clipHead) {
+		return input.ClipTooLong, b, false // the page asks for the long text then; the clipboard's number is beside it
 	}
 	if input.Result(rest[0]) != input.Applied {
 		return input.ClipFailed, nil, false
@@ -184,15 +187,18 @@ func TestHostileHelperNamedCases(t *testing.T) {
 		{"an honest answer (get)", true, hAnswer, ok},
 		{"an honest answer (put, no body)", false, hAnswer, []byte{0, byte(input.Applied)}},
 		{"its own refusal", true, hAnswer, []byte{0, byte(input.ClipFailed)}},
-		{"too long, a word a managed service does not pass on", true, hAnswer, []byte{0, byte(input.ClipTooLong)}},
+		{"too long", true, hAnswer, []byte{0, byte(input.ClipTooLong)}},
+		{"too long, with the number", true, hAnswer, []byte{0, byte(input.ClipTooLong), 0, 0, 0, 7}},
+		{"too long, with a text", true, hAnswer, []byte{0, byte(input.ClipTooLong), 0, 0, 0, 7, 0, 'x'}},
+		{"too long, to a put", false, hAnswer, []byte{0, byte(input.ClipTooLong)}},
 		{"L5a an unasked answer frame", true, hRaw, append([]byte{TAnswer, 0, 0, 0, 7, 0, 0, 0, 1, byte(input.Applied)}, 0, 'x')},
 		{"L5b an answer for a guessed id", true, hWrongID, ok},
 		{"L5c a length of 2^31", true, hRaw, big},
 		{"a length of 2^31 after the request", true, hHalf, []byte{0x80, 0, 0, 0}},
 		{"a body on a put (budget 0)", false, hAnswer, append([]byte{0, byte(input.Applied)}, 0, 'x')},
 		{"an odd body", true, hAnswer, []byte{0, byte(input.Applied), 'x'}},
-		{"over the get budget", true, hAnswer, append([]byte{0, byte(input.Applied)}, make([]byte, 2*input.MaxClipUnits+2)...)},
-		{"exactly the get budget", true, hAnswer, append([]byte{0, byte(input.Applied)}, make([]byte, 2*input.MaxClipUnits)...)},
+		{"over the get budget", true, hAnswer, append([]byte{0, byte(input.Applied)}, make([]byte, clipHead+2*input.MaxClipUnits+2)...)},
+		{"exactly the get budget", true, hAnswer, append([]byte{0, byte(input.Applied)}, make([]byte, clipHead+2*input.MaxClipUnits)...)},
 		{"another frame type", true, hAnswer, append([]byte{'P', byte(input.Applied)}, 0, 'x')},
 		{"no result byte", true, hAnswer, []byte{0}},
 		{"a half frame then silence", true, hHalf, []byte{0, 0, 0, 9, 1, 2}},
@@ -210,7 +216,7 @@ func TestHostileHelperSweep(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		n := rnd.Intn(40)
 		if rnd.Intn(10) == 0 {
-			n = rnd.Intn(2*input.MaxClipUnits + 16)
+			n = rnd.Intn(clipHead + 2*input.MaxClipUnits + 16)
 		}
 		d := make([]byte, n)
 		rnd.Read(d)
@@ -243,7 +249,7 @@ func (c *countingReader) Read(p []byte) (int, error) { n, err := c.r.Read(p); c.
 // ReadFrame never reads (or allocates) past a header that announces more
 // than max, and gives exactly what it announced otherwise.
 func FuzzReadFrame(f *testing.F) {
-	f.Add([]byte{TAnswer, 0x80, 0, 0, 0}, uint32(5+2*input.MaxClipUnits))
+	f.Add([]byte{TAnswer, 0x80, 0, 0, 0}, uint32(5+clipHead+2*input.MaxClipUnits))
 	f.Add([]byte{TAnswer, 0, 0, 0, 2, 1, 2, 3}, uint32(2))
 	f.Add([]byte{TAnswer, 0, 0, 0, 3, 1}, uint32(10))
 	f.Add([]byte{TAnswer, 0, 0}, uint32(10))

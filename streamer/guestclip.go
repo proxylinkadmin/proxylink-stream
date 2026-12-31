@@ -3,51 +3,31 @@
 
 package streamer
 
-import "time"
-
-// What a guest may read of the PC's clipboard. A member may ask for whatever is on it; a guest gets only
-// what is certainly not one of the others' on the picture:
+// What a guest may have of the PC's clipboard, whatever it is (a short text here; a long one, a picture and files in
+// copied.go). A member may ask for whatever is on it. A guest gets only what is certainly their own copy:
 //
-//   - after a copy key: the PC itself saw their own Ctrl down with the C or X, the clipboard changed after it,
-//     and nobody else did anything between that key and the read (copyMark.acts, opDone.acts);
-//   - with the button: only while they are alone, and only what came onto the clipboard since they came in and
-//     since the last other person left (clipBase).
+//   - the PC itself saw their own Ctrl down with the C or X, and the clipboard changed after it;
+//   - nobody else on the picture did anything between that key and the read (input.Applier.OthersActs);
+//   - nobody else pressed or let go of a key or a button, sent a text or left within copyProofAge BEFORE that key either
+//     (OthersWithin): a slow program may put on the clipboard only after it what a member copied just before;
+//   - they themselves pressed no other key, no button and no wheel since, let go of none, and sent no text (OwnActs), also
+//     when it was their page or this PC that let go. A program may
+//     put a promise on the clipboard and deliver it when somebody pastes or when it closes, and the clipboard's number
+//     rises then too: what a member copied long ago would look new.
 //
-// Everything else is answered as a copy key that copied nothing: no text, and the clipboard is not read.
-// ⚠️ The person sitting at the PC is none of these others: their keys do not pass here.
+// The button gives them nothing. Everything else is answered as a copy key that copied nothing: no text, and the
+// clipboard is not read.
+// ⚠️ The person sitting at the PC is none of these others: their keys do not pass here, and what they copy within
+// copyProofAge after a guest's Ctrl+C is given to that guest (said in /privacy). What a guest did BEFORE the key counts for
+// nothing, because people click and then copy: X on a slow program and Ctrl+C at once may bring them its text. And a guest can still paste what a
+// member copied, select it and copy it as their own: this stops us from handing it over, it makes nothing secret.
 
-// clipBase: the clipboard's number that is old for a guest. at: it is taken then, not yet: a program may put
-// what somebody copied just before they left there a moment later.
-type clipBase struct {
-	clip uint32
-	at   time.Time
-}
+// guestActs: what must be the same at a guest's copy key and when the clipboard was read.
+type guestActs struct{ others, own uint64 }
 
-// newBase: what is on the clipboard after this wait is old for this person. Only a guest is held to it.
-func (s *inSeat) newBase(now time.Time, wait time.Duration) {
-	if s.clipSeq == nil || !s.app.Guest() {
-		return
-	}
-	s.base = clipBase{at: now.Add(wait)}
-	s.takeBase(now)
-}
-
-func (s *inSeat) takeBase(now time.Time) {
-	if s.base.at.IsZero() || now.Before(s.base.at) {
-		return
-	}
-	s.base = clipBase{clip: s.clipSeq()}
-}
+func (s *inSeat) actsNow() guestActs { return guestActs{s.app.OthersActs(), s.app.OwnActs()} }
 
 // guestGet: may this get of a guest's be answered with text. proven: what a member's would be (copyChanged).
-func (s *inSeat) guestGet(copyKey uint64, proven bool, now time.Time) bool {
-	if copyKey != 0 {
-		return proven && s.mark.acts == s.app.OthersActs()
-	}
-	if s.clipSeq == nil || !s.app.Alone() {
-		return false
-	}
-	s.takeBase(now)
-	cur := s.clipSeq()
-	return s.base.at.IsZero() && s.base.clip != 0 && cur != 0 && cur != s.base.clip
+func (s *inSeat) guestGet(copyKey uint64, proven bool) bool {
+	return copyKey != 0 && proven && s.mark.acts == s.actsNow()
 }

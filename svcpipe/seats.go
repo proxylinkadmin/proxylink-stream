@@ -85,7 +85,7 @@ func (s *SeatClient) ClipFiles(what byte, paste, count uint32) input.Result {
 	r, _ := s.ask(TClipFiles, clipFilesBody(what, paste, count))
 	return r
 }
-func (s *SeatClient) ClipGet() ([]uint16, input.Result) { return asUnits(s.ask(TClipGet, nil)) }
+func (s *SeatClient) ClipGet() ([]uint16, uint32, input.Result) { return asClip(s.ask(TClipGet, nil)) }
 
 // Files: the files gate answers for this seat from now on, or for nobody. Busy:
 // another seat has it.

@@ -156,6 +156,8 @@ func readPipe(r io.Reader, max int) (byte, []byte, error) {
 //	'A' transfer(8) mode(1)                  -> result (abort: 1 delete the part, 2 keep it for a resume)
 //	'L' folder                               -> result | opaque listing (the helper's bytes)
 //	'K' signed clean                         -> result | n(1) result(1) x n (per part, in order)
+//	'G' flags(1) number(4) newer(4, ms)      -> result | copy(4) and the reader's answer (copied.go: what was copied on
+//	                                            this PC; answered OUT OF ORDER, by its id)
 //
 // service -> helper, each payload id(4) | ...:
 //
@@ -179,6 +181,11 @@ func readPipe(r io.Reader, max int) (byte, []byte, error) {
 //	                                                        that is not named, and the folders of sessions that are not
 //	                                                        named, once they are older than keep (clipsweep.go)
 //
+// service -> the process that reads the clipboard for one copy and keeps what it read (copied.go):
+//
+//	'G' flags(1) number(4) newer(4, ms)                     read it -> number(4) kind(1) files(4) content
+//	'J' offset(8) n(4)                                      bytes of the picture or the text it keeps
+//
 // service -> the one-shot process of a rename or a delete (act.go), id(4) | ...:
 //
 //	'Z' direction(1) flags(1) kind(1) size(8) written(8) id(8) listed(4) new(2+) folder(2+) name(2+)
@@ -196,6 +203,7 @@ const (
 	TClean    = 'K'
 	TMkdir    = 'M'
 	TAct      = 'X'
+	TCopied   = 'G'
 	TAnswer   = 'a'
 
 	HOpen     = 'O'
@@ -216,8 +224,23 @@ const (
 	HClipClean = 'Y'
 	HClipSweep = 'S'
 
+	HCopied   = 'G'
+	HCopyData = 'J'
+
 	AbortDelete byte = 1
 	AbortKeep   byte = 2
+)
+
+// The kinds of what was copied on this PC (copied.go).
+const (
+	CopyNone    byte = iota + 1 // nothing, not proven, or not for this person: one answer
+	CopyFiles                   // files and folders, by their paths
+	CopyPicture                 // size(8) sha256(32); its bytes are a download
+	CopyText                    // the same
+	CopyProgram                 // files that are only inside a program
+	CopyOurs                    // a technician pasted it there through us
+	CopyTooBig
+	copyKinds = CopyTooBig
 )
 
 func appendStr(b []byte, s string) []byte {

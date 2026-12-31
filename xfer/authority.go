@@ -197,6 +197,10 @@ func (a *AuthorityStandIn) request(sid [16]byte, user string, dir byte, folder, 
 	case clip && (replace || !s.Rights.Has(grant.ClipToPC) || CheckClipUpload(folder, name, size) != ""):
 		return "", 0, "fields"
 	case clip:
+	case isCopied(Transfer{Dir: dir, Folder: folder}):
+		if replace || !s.Rights.Has(grant.ClipFromPC) || CheckCopiedDownload(folder, name, size) != "" {
+			return "", 0, "fields"
+		}
 	case dir == Up && CheckUploadFolder(folder) != "":
 		return "", 0, CheckUploadFolder(folder)
 	case CheckFolder(folder) != "":

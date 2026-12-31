@@ -76,6 +76,7 @@ type rig struct {
 	ackStep   uint64                                           // Worker.ackStep: AckEvery = a PC of an older version
 	held      func() bool                                      // Worker.Held
 	shown     func() bool                                      // Worker.Shown
+	copy      func(CopyAsk) CopyMay                            // Worker.Copy
 }
 
 func newRig(t *testing.T) *rig {
@@ -195,7 +196,7 @@ func (rg *rig) start() {
 	rg.pcConn, rg.srvConn = pc, a.Conn
 
 	rg.worker = &Worker{Conn: pc, Svc: cl, GrantPub: rg.gpub, Device: device, Link: rg.link, Session: rg.sid,
-		Rights: rg.rights, InputKey: rg.inputKey, ListSeq: rg.listSeq, Spent: rg.spent, Live: rg.isLive, Desktop: rg.desktop, LockGrace: 600 * time.Millisecond, ackStep: rg.ackStep, Held: rg.held, Shown: rg.shown}
+		Rights: rg.rights, InputKey: rg.inputKey, ListSeq: rg.listSeq, Spent: rg.spent, Live: rg.isLive, Desktop: rg.desktop, LockGrace: 600 * time.Millisecond, ackStep: rg.ackStep, Held: rg.held, Shown: rg.shown, Copy: rg.copy}
 	ctx, cancel := context.WithCancel(context.Background())
 	rg.cancel = cancel
 	rg.wdone = make(chan error, 1)

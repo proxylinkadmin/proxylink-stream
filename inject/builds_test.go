@@ -98,7 +98,7 @@ func TestTheViewOnlyBuildHasNoInputFiles(t *testing.T) {
 	if got := strings.Join(files(), ","); got != "clipfiles_none.go,doc.go,none.go" {
 		t.Fatalf("view-only build compiles %s", got)
 	}
-	if got := strings.Join(files("input"), ","); got != "clip_windows.go,clipfiles_windows.go,clipmarks_windows.go,doc.go,inject_windows.go,lock_windows.go,sas_windows.go" {
+	if got := strings.Join(files("input"), ","); got != "clip_windows.go,clipfiles_windows.go,clipmarks_windows.go,copied_windows.go,doc.go,inject_windows.go,lock_windows.go,sas_windows.go" {
 		t.Fatalf("input build compiles %s", got)
 	}
 	if got := strings.Join(files("support", "input"), ","); got != "clip_windows.go,clipfiles_none.go,clipmarked_windows.go,clipmarks_windows.go,doc.go,inject_windows.go,lock_windows.go,sas_windows.go" {
@@ -166,7 +166,7 @@ func TestTheSupportPutMarksItsText(t *testing.T) {
 		t.Error("the managed put is not the plain one")
 	}
 	main := read("../cmd/streamer/support.go")
-	if !strings.Contains(main, "inject.ClipPutMarked, func()") || strings.Contains(main, "inject.ClipPut,") {
+	if !strings.Contains(main, "inject.ClipPutMarked, clipGet)") || strings.Contains(main, "inject.ClipPut,") {
 		t.Error("the support program's helper does not use the marked put")
 	}
 }

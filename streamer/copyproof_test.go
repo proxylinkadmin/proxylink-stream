@@ -22,6 +22,16 @@ type clipSvc struct {
 	mu    sync.Mutex
 	gets  int
 	units []uint16
+	// is: the clipboard's number while it is open; nil: not known
+	is  func() uint32
+	res input.Result
+}
+
+func (c *clipSvc) num() uint32 {
+	if c.is == nil {
+		return 0
+	}
+	return c.is()
 }
 
 func (*clipSvc) SessionStart([grant.NonceLen]byte, [grant.BoxLen]byte, string, []byte) string {
@@ -36,11 +46,15 @@ func (*clipSvc) SASPolicy() string                           { return "unknown" 
 func (*clipSvc) Lock() input.Result                          { return input.NotInThisBuild }
 func (*clipSvc) ClipPut([]uint16) input.Result               { return input.Applied }
 func (*clipSvc) ClipFiles(byte, uint32, uint32) input.Result { return input.Applied }
-func (c *clipSvc) ClipGet() ([]uint16, input.Result) {
+func (c *clipSvc) ClipGet() ([]uint16, uint32, input.Result) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.gets++
-	return append([]uint16(nil), c.units...), input.Applied
+	res := input.Applied
+	if c.res != 0 {
+		res = c.res
+	}
+	return append([]uint16(nil), c.units...), c.num(), res
 }
 func (c *clipSvc) count() int { c.mu.Lock(); defer c.mu.Unlock(); return c.gets }
 
@@ -62,6 +76,7 @@ func newProofRig(t *testing.T, withSeq bool, change ...func(*Config)) *proofRig 
 	r.clipSeq.Store(100)
 	if withSeq {
 		r.x.a.cfg.ClipSeq = func() uint32 { return r.clipSeq.Load() }
+		r.svc.is = r.x.a.cfg.ClipSeq
 	}
 	for _, f := range change {
 		f(&r.x.a.cfg)
@@ -226,21 +241,26 @@ func TestCopyKeyGetTooLateProvesNothing(t *testing.T) {
 	}
 }
 
+func changed(read func() uint32, m copyMark, k uint64, at time.Time) bool {
+	is, _ := copyChanged(read, m, k, at)
+	return is
+}
+
 func TestCopyChangedBounds(t *testing.T) {
 	seqv := uint32(7)
 	read := func() uint32 { return seqv }
 	at := time.Now()
 	m := copyMark{seq: 5, clip: 6, at: at}
-	if !copyChanged(read, m, 5, at.Add(copyProofAge)) {
+	if !changed(read, m, 5, at.Add(copyProofAge)) {
 		t.Fatal("at the bound: want changed")
 	}
-	if copyChanged(read, m, 5, at.Add(copyProofAge+time.Millisecond)) {
+	if changed(read, m, 5, at.Add(copyProofAge+time.Millisecond)) {
 		t.Fatal("past the bound: want not changed")
 	}
-	if copyChanged(read, m, 5, at.Add(-time.Millisecond)) {
+	if changed(read, m, 5, at.Add(-time.Millisecond)) {
 		t.Fatal("before the key: want not changed")
 	}
-	if copyChanged(read, copyMark{seq: 5, clip: 6}, 5, at) {
+	if changed(read, copyMark{seq: 5, clip: 6}, 5, at) {
 		t.Fatal("no time: want not changed")
 	}
 }

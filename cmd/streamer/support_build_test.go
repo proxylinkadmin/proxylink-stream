@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,7 +73,10 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 		m + "xfer.(*actor).erase\n",  // the delete for good
 		m + "xfer.WinFS.RunPlaces\n", // whose Startup is where
 		// files, a picture and a long text on the clipboard (inject/clipfiles_windows.go)
-		m + "inject.FileClip.Files\n", m + "inject.FileClip.Picture\n", m + "inject.FileClip.Text\n"}
+		m + "inject.FileClip.Files\n", m + "inject.FileClip.Picture\n", m + "inject.FileClip.Text\n",
+		// what is copied on the PC (xfer/copied.go, inject/copied_windows.go)
+		m + "inject.FileClip.Copied\n", m + "xfer.CopiedTag\n", m + "xfer.(*Worker).readCopied\n", m + "xfer.(*Service).keepCopy\n",
+		m + "clipdata.PNG\n", m + "clipdata.Paths\n"}
 	inBoth := []string{m + "xfer.(*Worker).act\n", m + "xfer.(*Client).act\n", // the worker's relay
 		// files: the helper and the service, a rename, a delete, the shell's Recycle Bin. The support program
 		// uses them only when config.json AND the grant say so (package supportsvc's tests).
@@ -113,6 +117,11 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 	for _, s := range inBoth {
 		if !strings.Contains(man, s) || !strings.Contains(sup, s) {
 			t.Errorf("%s is not in both builds: say it anew above", s)
+		}
+	}
+	for _, word := range []string{"known:copied"} {
+		if bytes.Contains(supBytes, []byte(word)) || !bytes.Contains(manBytes, []byte(word)) {
+			t.Errorf("%s is not in the managed build alone", word)
 		}
 	}
 	const marker = "PROXYLINK SUPPORT BUILD"

@@ -229,6 +229,7 @@ func (d *dxgi) build(st *Stats) error {
 	st.Rotation = d.desc.Rotation
 	d.fresh, d.shown, d.copied = true, 0, false
 	d.again, d.noKeep = again{}, ""
+	d.target = keptTarget(d.target, d.outName)
 	return nil
 }
 

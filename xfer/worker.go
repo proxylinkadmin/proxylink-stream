@@ -44,13 +44,13 @@ type Client struct {
 	wmu      sync.Mutex // one frame on the pipe at a time
 	ans      chan []byte
 	amu      sync.Mutex
-	acts     map[uint32]chan Result // the TActs without an answer yet
+	acts     map[uint32]chan []byte // the TActs and TCopieds without an answer yet
 	dead     chan struct{}
 	Dropped  atomic.Uint64
 }
 
 func NewClient(r io.Reader, w io.Writer) *Client {
-	c := &Client{w: w, ans: make(chan []byte, 2), dead: make(chan struct{}), acts: map[uint32]chan Result{}}
+	c := &Client{w: w, ans: make(chan []byte, 2), dead: make(chan struct{}), acts: map[uint32]chan []byte{}}
 	go func() {
 		defer close(c.dead)
 		for {
@@ -63,7 +63,7 @@ func NewClient(r io.Reader, w io.Writer) *Client {
 			delete(c.acts, binary.BigEndian.Uint32(p))
 			c.amu.Unlock()
 			if act != nil {
-				act <- Result(p[4])
+				act <- p[4:]
 				continue
 			}
 			select {
@@ -106,6 +106,9 @@ func (c *Client) write(typ byte, id uint32, p []byte) error {
 // actMargin: what the worker waits longer for an action than the service does.
 const actMargin = 8 * time.Second
 
+// copiedAnswer: the worker's wait for a TCopied, longer than the service's (copied.go, CopyReadWait).
+const copiedAnswer = 20 * time.Second
+
 // act: a rename or a delete. Once its frame was begun the service may have it, so
 // everything but its answer is helper_failed. The service starts nothing held for
 // longer than ActionHoldMax and answers within ActionRunMax of the start.
@@ -114,7 +117,13 @@ func (c *Client) act(p []byte) Result {
 		return HelperFailed
 	}
 	held := time.Duration(binary.BigEndian.Uint32(p)) * time.Millisecond
-	id, got := newID(), make(chan Result, 1)
+	r, _ := c.beside(TAct, p, max(ActionHoldMax-held, 0)+ActionRunMax+actMargin)
+	return r
+}
+
+// beside: a request whose answer may come while others are asked and answered.
+func (c *Client) beside(typ byte, p []byte, most time.Duration) (Result, []byte) {
+	id, got := newID(), make(chan []byte, 1)
 	c.amu.Lock()
 	c.acts[id] = got
 	c.amu.Unlock()
@@ -123,23 +132,26 @@ func (c *Client) act(p []byte) Result {
 		delete(c.acts, id)
 		c.amu.Unlock()
 	}()
-	if c.write(TAct, id, p) != nil {
-		return HelperFailed
+	if c.write(typ, id, p) != nil {
+		return HelperFailed, nil
 	}
-	t := time.NewTimer(max(ActionHoldMax-held, 0) + ActionRunMax + actMargin)
+	t := time.NewTimer(most)
 	defer t.Stop()
 	select {
-	case r := <-got:
-		return r
+	case a := <-got:
+		return Result(a[0]), a[1:]
 	case <-c.dead:
 	case <-t.C:
 	}
-	return HelperFailed
+	return HelperFailed, nil
 }
 
 func (c *Client) Ask(typ byte, p []byte) (Result, []byte) {
-	if typ == TAct {
+	switch typ {
+	case TAct:
 		return c.act(p), nil
+	case TCopied:
+		return c.beside(typ, p, copiedAnswer)
 	}
 	came := time.Now()
 	c.mu.Lock()
@@ -206,6 +218,9 @@ type Worker struct {
 	// the page's batch takes as "pause and ask again", never "not sent". nil:
 	// never held.
 	Held func() bool
+	// Copy: the input loop's word about what was copied on this PC (copied.go). It knows the hold and the copy key.
+	// nil: nothing of a copy is given.
+	Copy func(CopyAsk) CopyMay
 	// Shown: this session's first frame was
 	// handed to the pacer. Before it no write (an upload or a make-folder)
 	// is started: a new session does not inherit the previous one's hold, so
@@ -226,6 +241,7 @@ type Worker struct {
 	// takes the up slot, but it is not w.up: nothing that ends an upload
 	// (watchDesktop, data, abort, finish) may end it with a word of its own.
 	acting bool
+	copies copyTurn // copied.go
 	lim    *Limiter
 	// A commit or a clean that arrived while the PC was locked waits
 	// here for the unlock (a commit is aborted at the grace with its part)
@@ -547,8 +563,10 @@ func (w *Worker) transfer(ctx context.Context, p []byte, came time.Time) {
 	if r := deliver(w.Spent, t, sameAnswer(t, w.Device, w.Link, w.Session),
 		w.ok,
 		func() Result { return pasteAllowed(t, w.Rights) },
+		func() Result { return copiedAllowed(t, w.Rights) },
 		func() Result { return w.slotFree(t.Dir) },
 		func() Result { return w.mayStart(t.Dir) },
+		func() Result { return w.mayFetch(t) },
 		func() Result { return heldTooLong(t.Dir, came) }); r != OK {
 		w.refuse(t.ID, r)
 		return
@@ -783,8 +801,16 @@ func (w *Worker) abort(id uint64, why Result) {
 // not while the PC is locked.
 func (w *Worker) pump(ctx context.Context, d *wDown) {
 	var off uint64
+	fetch := w.fetches(d.t)
 	for off < d.t.Size {
-		for w.paused.Load() || off-d.acked.Load() >= Window {
+		for {
+			if r := fetch.may(); r != OK {
+				w.abort(d.t.ID, r) // ended, not paused: until the click nobody has seen this desktop
+				return
+			}
+			if !w.paused.Load() && off-d.acked.Load() < Window {
+				break
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -817,6 +843,10 @@ func (w *Worker) pump(ctx context.Context, d *wDown) {
 				r = SizeChanged
 			}
 			w.Conn.Write(FEnd, endFrame(d.t.ID, r, off, nil))
+			return
+		}
+		if r := fetch.may(); r != OK {
+			w.abort(d.t.ID, r)
 			return
 		}
 		hdr := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, d.t.ID), off)
@@ -871,6 +901,9 @@ func (w *Worker) list(p []byte) {
 		reply(Locked, false, nil)
 		return
 	}
+	if w.askedCopied(seq, folder, reply) {
+		return
+	}
 	res, body := w.Svc.Ask(TList, []byte(folder))
 	if res != OK {
 		reply(res, false, nil)
@@ -919,8 +952,10 @@ func (w *Worker) watchDesktop(ctx context.Context) {
 		if up != nil {
 			ids = append(ids, up.t.ID)
 		}
-		if down != nil {
+		if down != nil && !isCopied(down.t) { // that one ends by itself (pump)
 			ids = append(ids, down.t.ID)
+		} else {
+			down = nil
 		}
 		was := w.paused.Load()
 		if locked && !was {

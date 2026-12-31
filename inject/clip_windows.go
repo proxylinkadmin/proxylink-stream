@@ -7,6 +7,7 @@ package inject
 
 import (
 	"errors"
+	"runtime"
 	"time"
 	"unsafe"
 
@@ -85,15 +86,26 @@ func ClipPut(units []uint16) error {
 	return nil
 }
 
-// ClipGet reads the user's clipboard text (helper process only).
-func ClipGet() ([]uint16, error) {
-	if r, _, _ := procIsClipboardFormatAvailable.Call(cfUnicodeText); r == 0 {
-		return []uint16{}, nil // no text on the clipboard: an empty answer
-	}
+// ClipGet reads the user's clipboard text (helper process only), and the clipboard's number. The number is read while the
+// clipboard is open, so nobody can change it between, and before the text is asked for: that may raise it, when the program
+// that copied only promised its text. Also when there is no text, or too much of it.
+func ClipGet() ([]uint16, uint32, error) {
+	runtime.LockOSThread() // an open clipboard belongs to the thread
+	defer runtime.UnlockOSThread()
 	if err := open(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer procCloseClipboard.Call()
+	n := ClipSequence()
+	if r, _, _ := procIsClipboardFormatAvailable.Call(cfUnicodeText); r == 0 {
+		return []uint16{}, n, nil // no text on the clipboard: an empty answer
+	}
+	u, err := clipUnits(input.MaxClipUnits)
+	return u, n, err
+}
+
+// clipUnits: the text of the clipboard, which is open now, at most most units of it.
+func clipUnits(most int) ([]uint16, error) {
 	h, _, e := procGetClipboardData.Call(cfUnicodeText)
 	if h == 0 {
 		return nil, e
@@ -110,7 +122,7 @@ func ClipGet() ([]uint16, error) {
 	for end < n && src[end] != 0 {
 		end++
 	}
-	if end > input.MaxClipUnits {
+	if end > most {
 		return nil, ErrTooLong
 	}
 	return append([]uint16(nil), src[:end]...), nil

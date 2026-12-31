@@ -4,6 +4,7 @@
 package svcpipe
 
 import (
+	"bytes"
 	"io"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ import (
 func unlocked() bool { return true }
 
 // clipRig: a window with the clipboard. open: what Windows says of the lock.
-func clipRig(t *testing.T, open func() bool, put func([]uint16) error, get func() ([]uint16, error)) *supRig {
+func clipRig(t *testing.T, open func() bool, put func([]uint16) error, get func() ([]uint16, uint32, error)) *supRig {
 	t.Helper()
 	r := newSupRig(t)
 	r.s.Support.Clipboard, r.s.Support.Unlocked = true, open
@@ -30,7 +31,7 @@ func clipRig(t *testing.T, open func() bool, put func([]uint16) error, get func(
 // requests are the ones it let through because the lock screen is on the ordinary desktop.
 func TestSupportClipboardIsRefusedOnALockedPC(t *testing.T) {
 	for name, open := range map[string]func() bool{"locked or not known": func() bool { return false }, "nobody to ask": nil} {
-		r := clipRig(t, open, func([]uint16) error { t.Error("a put"); return nil }, func() ([]uint16, error) { t.Error("a get"); return nil, nil })
+		r := clipRig(t, open, func([]uint16) error { t.Error("a put"); return nil }, func() ([]uint16, uint32, error) { t.Error("a get"); return nil, 7, nil })
 		for _, typ := range []byte{TClipPut, TClipGet} {
 			if res, out := r.s.Handle(typ, []byte{0, 65}); res != input.SecureDesktop || out != nil || r.pl.starts != 0 {
 				t.Errorf("%s, %c: %v %x, %d helpers", name, typ, res, out, r.pl.starts)
@@ -42,21 +43,21 @@ func TestSupportClipboardIsRefusedOnALockedPC(t *testing.T) {
 // The PC is locked while the helper reads: its text stays in the service. Unlocked again, a get works.
 func TestSupportGetThatMeetsALockGivesNoText(t *testing.T) {
 	locked := false // the helper's goroutine writes it while Handle waits for that helper
-	r := clipRig(t, func() bool { return !locked }, nil, func() ([]uint16, error) { locked = true; return []uint16{'p', 'w'}, nil })
+	r := clipRig(t, func() bool { return !locked }, nil, func() ([]uint16, uint32, error) { locked = true; return []uint16{'p', 'w'}, 7, nil })
 	if res, out := r.s.Handle(TClipGet, nil); res != input.SecureDesktop || out != nil {
 		t.Fatalf("%v %x", res, out)
 	}
 	locked = false
 	r.s.Support.Unlocked = unlocked // the helper locks it at every read
-	if res, out := r.s.Handle(TClipGet, nil); res != input.Applied || len(out) != 4 {
+	if res, out := r.s.Handle(TClipGet, nil); res != input.Applied || len(out) != 8 {
 		t.Fatalf("after it: %v %x", res, out)
 	}
 }
 
-// A text that is too long has a word of its own in support. A managed service says what it always said, also
-// when a helper gives it that word.
-func TestATextThatIsTooLongSaysSoInSupportOnly(t *testing.T) {
-	long := func() ([]uint16, error) { return nil, ErrClipTooLong }
+// A text that is too long has a word of its own. A managed PC says the clipboard's number with it, for the question that
+// follows (xfer/copied.go); the support program has no such question.
+func TestATextThatIsTooLongSaysSo(t *testing.T) {
+	long := func() ([]uint16, uint32, error) { return nil, 7, ErrClipTooLong }
 	r := clipRig(t, unlocked, func([]uint16) error { return ErrClipTooLong }, long)
 	res, out := r.s.Handle(TClipGet, nil)
 	if res != input.ClipTooLong || byte(res) != 24 || res.String() != "clipboard_too_long" || out != nil {
@@ -71,8 +72,8 @@ func TestATextThatIsTooLongSaysSoInSupportOnly(t *testing.T) {
 	f := newFx(t)
 	f.plat.helper = func(in io.Reader, out io.Writer) { _ = ServeHelper(in, out, nil, long) }
 	f.start(t, grant.View|grant.Input|grant.ClipFromPC, "A")
-	if res, _ := f.srv.Handle(TClipGet, nil); res != input.ClipFailed {
-		t.Errorf("managed: %v", res)
+	if res, out := f.srv.Handle(TClipGet, nil); res != input.ClipTooLong || !bytes.Equal(out, []byte{0, 0, 0, 7}) {
+		t.Errorf("managed: %v %x", res, out)
 	}
 }
 
@@ -108,7 +109,7 @@ func TestEndClipboardFreesThePipeForGood(t *testing.T) {
 	for _, typ := range []byte{TClipPut, TClipGet} {
 		in, hang := make(chan struct{}), make(chan struct{})
 		r := clipRig(t, unlocked, func([]uint16) error { close(in); <-hang; return nil },
-			func() ([]uint16, error) { close(in); <-hang; return []uint16{'x'}, nil })
+			func() ([]uint16, uint32, error) { close(in); <-hang; return []uint16{'x'}, 7, nil })
 		type answer struct {
 			res input.Result
 			out []byte
@@ -148,7 +149,7 @@ func (p slowStart) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) 
 
 // EndClipboard while the helper is only being started: it is ended and is asked for nothing.
 func TestEndClipboardWhileTheHelperStarts(t *testing.T) {
-	r := clipRig(t, unlocked, nil, func() ([]uint16, error) { t.Error("it was asked"); return nil, nil })
+	r := clipRig(t, unlocked, nil, func() ([]uint16, uint32, error) { t.Error("it was asked"); return nil, 7, nil })
 	p := slowStart{r.pl, make(chan struct{}), make(chan struct{}), make(chan struct{})}
 	r.s.P = p
 	got := make(chan input.Result, 1)

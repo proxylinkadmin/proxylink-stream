@@ -332,7 +332,8 @@ func isDriveLetter(b byte) bool { return b >= 'A' && b <= 'Z' || b >= 'a' && b <
 // never the folder's last part (it can be a person's name). The full path,
 // which holds a Windows user name, lives on the transfer row only.
 func FolderWord(f string) string {
-	if _, _, ok := ClipFolder(f); ok {
+	_, _, copied := CopiedItem(f)
+	if _, _, ok := ClipFolder(f); ok || copied {
 		return "the clipboard"
 	}
 	w, sub, ok := knownRoot(f)

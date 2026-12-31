@@ -1074,7 +1074,7 @@ func newSess(parent context.Context, a *Agent, cc *pcctl.Conn, st pcctl.Start) *
 		inputCh: make(chan queued, queueAll), lateCh: make(chan queued, 256), releaseCh: make(chan struct{}, 1), resizeCh: make(chan [4]int, 1),
 		screenCh: make(chan screenMsg), listCh: make(chan screenMsg, 1),
 		gs: &grantState{rights: grant.View}}
-	x.opening, x.joinCh, x.wake = map[uint16]*opening{}, make(chan joinReq), make(chan struct{}, 1)
+	x.opening, x.joinCh, x.copyCh, x.wake = map[uint16]*opening{}, make(chan joinReq), make(chan copyReq), make(chan struct{}, 1)
 	x.target.Store(int64(a.cfg.StartBps))
 	x.maxB = a.cfg.MaxBps
 	if m := int(st.MaxKbps) * 1000; m > 0 && m < x.maxB {

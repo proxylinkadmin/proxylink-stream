@@ -261,6 +261,12 @@ func (t Transfer) Check(device string, link uint64, session [16]byte) error {
 		}
 		return nil
 	}
+	if isCopied(t) { // what was copied on this PC (copied.go)
+		if CheckCopiedDownload(t.Folder, t.Name, t.Size) != "" {
+			return ErrFields
+		}
+		return nil
+	}
 	if CheckFolder(t.Folder) != "" || CheckName(t.Name) != "" {
 		return ErrFields
 	}

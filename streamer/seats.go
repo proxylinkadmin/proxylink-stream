@@ -96,6 +96,7 @@ type seats struct {
 	closing  bool // run is ending: nothing more is started
 	work     sync.WaitGroup
 	joinCh   chan joinReq
+	copyCh   chan copyReq  // the files workers' questions about a copy (copied.go)
 	wake     chan struct{} // something waits for the input loop that is not on one of its own channels
 	lastSeat *seat         // the seat whose end was the picture's, when the server knows it by its number
 	files    *filesTurn
@@ -127,7 +128,7 @@ func (x *sess) first() *seat {
 		s.begin()
 		x.seatMu.Lock()
 		if x.wake == nil { // the input loop's own tests make a bare sess
-			x.wake = make(chan struct{}, 1)
+			x.wake, x.copyCh = make(chan struct{}, 1), make(chan copyReq)
 		}
 		x.live, x.first0 = []*seat{s}, s
 		x.seatMu.Unlock()

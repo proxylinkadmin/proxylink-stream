@@ -24,14 +24,14 @@ var ErrTooLong = errors.New("the clipboard text is longer than the limit")
 
 var ErrNotInThisBuild = errors.New("inject: not in this build (built without -tags input, or not for Windows)")
 
-func Prepare() error               { return ErrNotInThisBuild }
-func New() (input.Injector, error) { return nil, ErrNotInThisBuild }
-func PolicyWord() string           { return "not_in_this_build" }
-func SASAllowed(string) bool       { return false }
-func CtrlAltDel() error            { return ErrNotInThisBuild }
-func Lock() error                  { return ErrNotInThisBuild }
-func ClipPut([]uint16) error       { return ErrNotInThisBuild }
-func ClipPutMarked([]uint16) error { return ErrNotInThisBuild }
-func ClipGet() ([]uint16, error)   { return nil, ErrNotInThisBuild }
-func Nudge() error                 { return ErrNotInThisBuild }
-func ClipSequence() uint32         { return 0 }
+func Prepare() error                     { return ErrNotInThisBuild }
+func New() (input.Injector, error)       { return nil, ErrNotInThisBuild }
+func PolicyWord() string                 { return "not_in_this_build" }
+func SASAllowed(string) bool             { return false }
+func CtrlAltDel() error                  { return ErrNotInThisBuild }
+func Lock() error                        { return ErrNotInThisBuild }
+func ClipPut([]uint16) error             { return ErrNotInThisBuild }
+func ClipPutMarked([]uint16) error       { return ErrNotInThisBuild }
+func ClipGet() ([]uint16, uint32, error) { return nil, 0, ErrNotInThisBuild }
+func Nudge() error                       { return ErrNotInThisBuild }
+func ClipSequence() uint32               { return 0 }

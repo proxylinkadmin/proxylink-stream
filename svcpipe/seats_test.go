@@ -447,7 +447,7 @@ func TestSeatsASlowClipboardDelaysNobodysRenewal(t *testing.T) {
 	c := NewClient(toWorker, fromWorker)
 	c.Apart = true
 	got := make(chan input.Result, 1)
-	go func() { _, res := c.Seat(1).ClipGet(); got <- res }()
+	go func() { _, _, res := c.Seat(1).ClipGet(); got <- res }()
 	time.Sleep(100 * time.Millisecond)
 	from := time.Now()
 	n, err := c.Nonce(grant.Renew)

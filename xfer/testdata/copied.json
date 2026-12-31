@@ -1,0 +1,396 @@
+{
+ "about": "What is copied ON the PC: the folder word of a list and of a download, and the PC's seal PLFC1 on its answer. Made by xfer/copiedword_test.go. The key is made up for this file.",
+ "items": [
+  {
+   "folder": "known:copied\\7\\picture",
+   "name": "picture.png",
+   "size": 1,
+   "what": "picture",
+   "n": 7,
+   "download": "",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied\\999999999\\picture",
+   "name": "picture.png",
+   "size": 33554432,
+   "what": "picture",
+   "n": 999999999,
+   "download": "",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied\\7\\picture",
+   "name": "picture.png",
+   "size": 33554433,
+   "what": "picture",
+   "n": 7,
+   "download": "clipboard_item_size",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied\\7\\picture",
+   "name": "picture.png",
+   "size": 0,
+   "what": "picture",
+   "n": 7,
+   "download": "clipboard_item_size",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied\\7\\picture",
+   "name": "Picture.png",
+   "size": 1,
+   "what": "picture",
+   "n": 7,
+   "download": "clipboard_item_has_one_name",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied\\7\\picture",
+   "name": "text.txt",
+   "size": 1,
+   "what": "picture",
+   "n": 7,
+   "download": "clipboard_item_has_one_name",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied\\7\\text",
+   "name": "text.txt",
+   "size": 3000000,
+   "what": "text",
+   "n": 7,
+   "download": "",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied\\7\\text",
+   "name": "text.txt",
+   "size": 3000001,
+   "what": "text",
+   "n": 7,
+   "download": "clipboard_item_size",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied\\7\\text",
+   "name": "text.txt",
+   "size": 0,
+   "what": "text",
+   "n": 7,
+   "download": "clipboard_item_size",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied\\7\\text",
+   "name": "picture.png",
+   "size": 1,
+   "what": "text",
+   "n": 7,
+   "download": "clipboard_item_has_one_name",
+   "word": "the clipboard"
+  },
+  {
+   "folder": "known:copied",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\7",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\0\\text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\07\\text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\1000000000\\text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\-1\\text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\1\\Text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\1\\text\\",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\1\\text\\x",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\1\\files",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied\\١\\text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "Known:copied\\1\\text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:copied/1/text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  },
+  {
+   "folder": "known:downloads\\copied\\1\\text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "a folder in Downloads"
+  },
+  {
+   "folder": "known:copied\\..\\text",
+   "name": "text.txt",
+   "size": 3,
+   "what": "",
+   "n": 0,
+   "download": "folder_not_a_local_path",
+   "word": "another folder"
+  }
+ ],
+ "lists": [
+  {
+   "folder": "known:copied\\0",
+   "list": true,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\1",
+   "list": true,
+   "key": 1
+  },
+  {
+   "folder": "known:copied\\9007199254740991",
+   "list": true,
+   "key": 9007199254740991
+  },
+  {
+   "folder": "known:copied\\9999999999999999",
+   "list": true,
+   "key": 9999999999999999
+  },
+  {
+   "folder": "known:copied\\10000000000000000",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\00",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\01",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\-1",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\+1",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\1a",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\1\\text",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\1\\",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "Known:copied\\1",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:clipboard\\1",
+   "list": false,
+   "key": 0
+  },
+  {
+   "folder": "known:copied\\1 ",
+   "list": false,
+   "key": 0
+  }
+ ],
+ "seals": [
+  {
+   "about": "nothing",
+   "key": "4242424242424242424242424242424242424242424242424242424242424242",
+   "session": "0f8fad5bd9cb469fa16570867728950e",
+   "seq": 1,
+   "folder": "known:copied\\0",
+   "kind": 1,
+   "n": 0,
+   "content": "",
+   "answer": "af6ed4036c21368418111295bceae2910100000000"
+  },
+  {
+   "about": "files",
+   "key": "4242424242424242424242424242424242424242424242424242424242424242",
+   "session": "0f8fad5bd9cb469fa16570867728950e",
+   "seq": 2,
+   "folder": "known:copied\\41",
+   "kind": 2,
+   "n": 0,
+   "content": "7b2264697273223a5b22433a5c5c55736572735c5c616e6e615c5c446f63756d656e7473222c225c5c5c5c7365727665725c5c7368617265225d2c2265223a5b7b2266223a302c226e223a22cea4ceb9cebccebfcebbcf8cceb3ceb9cebf2e706466222c2273223a31343030303030302c226d223a22323032362d31322d33305430383a30303a30305a227d2c7b2266223a302c226e223a22496e766f69636573222c2264223a747275652c2273223a302c226d223a22323032362d31322d32395430383a30303a30305a227d2c7b2266223a312c226e223a22706c616e2e646f6378222c2273223a302c226d223a22303030312d30312d30315430303a30303a30305a222c2278223a226e6574776f726b5f70617468227d5d2c226d6f7265223a327d",
+   "answer": "3e561d372d724eb8ef21b2f1e47fb6fc02000000007b2264697273223a5b22433a5c5c55736572735c5c616e6e615c5c446f63756d656e7473222c225c5c5c5c7365727665725c5c7368617265225d2c2265223a5b7b2266223a302c226e223a22cea4ceb9cebccebfcebbcf8cceb3ceb9cebf2e706466222c2273223a31343030303030302c226d223a22323032362d31322d33305430383a30303a30305a227d2c7b2266223a302c226e223a22496e766f69636573222c2264223a747275652c2273223a302c226d223a22323032362d31322d32395430383a30303a30305a227d2c7b2266223a312c226e223a22706c616e2e646f6378222c2273223a302c226d223a22303030312d30312d30315430303a30303a30305a222c2278223a226e6574776f726b5f70617468227d5d2c226d6f7265223a327d"
+  },
+  {
+   "about": "a picture",
+   "key": "4242424242424242424242424242424242424242424242424242424242424242",
+   "session": "0f8fad5bd9cb469fa16570867728950e",
+   "seq": 3,
+   "folder": "known:copied\\42",
+   "kind": 3,
+   "n": 9,
+   "content": "00000000004c4b400707070707070707070707070707070707070707070707070707070707070707",
+   "answer": "2acbd891117e16ebf8ee853048e2e9cc030000000900000000004c4b400707070707070707070707070707070707070707070707070707070707070707"
+  },
+  {
+   "about": "a long text",
+   "key": "4242424242424242424242424242424242424242424242424242424242424242",
+   "session": "0f8fad5bd9cb469fa16570867728950e",
+   "seq": 1099511627776,
+   "folder": "known:copied\\9007199254740991",
+   "kind": 4,
+   "n": 999999999,
+   "content": "0000000000002ee10808080808080808080808080808080808080808080808080808080808080808",
+   "answer": "0e8a33c1690c7ad6b23d3decc04ae1b7043b9ac9ff0000000000002ee10808080808080808080808080808080808080808080808080808080808080808"
+  },
+  {
+   "about": "only a program can use it",
+   "key": "4242424242424242424242424242424242424242424242424242424242424242",
+   "session": "0f8fad5bd9cb469fa16570867728950e",
+   "seq": 5,
+   "folder": "known:copied\\43",
+   "kind": 5,
+   "n": 0,
+   "content": "",
+   "answer": "da4b4297b36fbc85bc0a9725757d36260500000000"
+  },
+  {
+   "about": "our own paste",
+   "key": "4242424242424242424242424242424242424242424242424242424242424242",
+   "session": "0f8fad5bd9cb469fa16570867728950e",
+   "seq": 6,
+   "folder": "known:copied\\0",
+   "kind": 6,
+   "n": 0,
+   "content": "",
+   "answer": "62c04eda1421f7f0fb7b499b6aae05c70600000000"
+  },
+  {
+   "about": "too big",
+   "key": "4242424242424242424242424242424242424242424242424242424242424242",
+   "session": "0f8fad5bd9cb469fa16570867728950e",
+   "seq": 7,
+   "folder": "known:copied\\44",
+   "kind": 7,
+   "n": 0,
+   "content": "",
+   "answer": "e0c5166d540804fc9336f241d984f3960700000000"
+  }
+ ]
+}

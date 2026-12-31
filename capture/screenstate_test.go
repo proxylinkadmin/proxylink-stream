@@ -217,6 +217,62 @@ func TestTheShownScreenGoesAway(t *testing.T) {
 	}
 }
 
+// The same as Windows does it: Desktop Duplication breaks when the screens change and builds ITSELF again, by the
+// name it was given, before the list is looked at. The screen that went away and came back is not shown again:
+// the wish was given up, and nobody asked for it since (seen on Windows).
+func TestAScreenThatComesBackIsNotShownByTheDuplicationItself(t *testing.T) {
+	r := newRig(t, scr("dup-M", 0, 1920), scr("dup-R", 1920, 1920))
+	v := r.step()
+	right := id(v, t, 1920)
+	r.s.wish(right, 1)
+	r.s.stale()
+	target, _ := r.s.target()
+	itself := func(found ...Found) screens.View { // dxgi's rebuild inside next, then its first picture (paths.next)
+		r.found = found
+		name, at := r.build(target)
+		target = keptTarget(target, name)
+		if name != r.s.built || at != r.s.builtRect {
+			r.s.builtAs(name, at)
+		}
+		r.s.picture()
+		r.list(found...)
+		return r.step()
+	}
+	both := []Found{scr("dup-M", 0, 1920), scr("dup-R", 1920, 1920)}
+	if v = itself(both...); v.Shown != right || target != "dup-R" {
+		t.Fatalf("the wished screen: %+v, target %q", v, target)
+	}
+	if v = itself(both...); v.Shown != right { // a desktop switch: the screen is there, and stays
+		t.Fatalf("after a rebuild with nothing gone: %+v", v)
+	}
+	if v = itself(both[0]); !v.Main || !v.Lost {
+		t.Fatalf("the screen is gone: %+v", v)
+	}
+	if v = itself(both...); r.s.built != "dup-M" || !v.Main || v.Shown == right || len(v.List) != 2 {
+		t.Fatalf("the screen that came back is in the picture and nobody asked: %q, %+v", r.s.built, v)
+	}
+}
+
+// The duplication went to a screen that is not listed yet: no number at first, the right one with the list.
+func TestAScreenShownBeforeItWasListedGetsItsNumber(t *testing.T) {
+	r := newRig(t, scr("late-A", 0, 1920))
+	v := r.step()
+	r.found = []Found{scr("late-B", 0, 1920)} // A is gone, B has its place
+	r.s.builtAs(r.build(""))
+	r.s.picture()
+	if w := r.s.view; w.Shown != 0 || w.Epoch != v.Epoch+1 {
+		t.Fatalf("before the list: %+v", w)
+	}
+	r.list(r.found...)
+	w := r.step()
+	if w.Shown != id(w, t, 0) || w.Shown == v.Shown || !w.Main || w.Epoch != v.Epoch+2 || r.built != 0 {
+		t.Fatalf("after the list: %+v", w)
+	}
+	if again := r.step(); again.Epoch != w.Epoch {
+		t.Fatalf("said twice: %+v", again)
+	}
+}
+
 // The MAIN monitor is unplugged while it is shown: the other one becomes the
 // screen at (0,0), often with the same size. The picture is of another
 // screen: the epoch moves although the rectangle reads the same.

@@ -37,8 +37,8 @@ const (
 	// counted when it said which screen the picture is of. Not StaleGen: the page holds the right
 	// generation and must not be told it is old.
 	ScreenMoved Result = 23
-	// ClipTooLong: the text on the PC's clipboard is longer than MaxClipUnits, so nothing was copied. Only
-	// the support program says it; a managed PC says ClipFailed.
+	// ClipTooLong: the text on the PC's clipboard is longer than MaxClipUnits, so nothing was copied. A
+	// managed PC says it since 0.1.5 (ClipFailed before): the page asks for the long text then (xfer/copied.go).
 	ClipTooLong Result = 24
 	// ClipGone: the PC does not have that paste (any more): it was put on the clipboard and something else was
 	// copied since, its files were moved, its helper ended. The page sends it again (KindClipFiles).

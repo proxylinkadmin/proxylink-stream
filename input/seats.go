@@ -56,6 +56,8 @@ type person struct {
 	unpressed map[byte]Result // the same for mouse buttons
 	foreign   uint64          // how often somebody else touched the clipboard
 	acts      uint64          // how often somebody else worked, came or went (OthersActs)
+	own       uint64          // how often this person did something that may paste or copy (OwnActs)
+	othersAt  time.Time       // when somebody else last pressed or let go of something, sent a text or left (OthersWithin)
 	deskMoved bool            // another person's message found the desktop changed
 }
 
@@ -110,6 +112,7 @@ func (a *Applier) Leave() {
 		a.Stop()
 	}
 	a.acted()
+	a.handsAt(time.Now())
 	d := a.Desk
 	for i, s := range d.seats {
 		if s == a {
@@ -240,7 +243,22 @@ func (a *Applier) up(k Key) {
 	if !a.heldByOther(k) {
 		_ = a.inj.Key(k.Scan, k.Ext, false)
 	}
+	if !copies(k) {
+		a.cameUp()
+	}
 }
+
+// cameUp: a button, or a key that is none of a copy's own, came up without a message for it: their page, the server, a
+// silence or another person let go of it. To a program that is the same as a hand that lets go: the end of a click on X
+// closes it, and Space presses a button as it comes up.
+func (a *Applier) cameUp() {
+	a.own++
+	a.acted()
+	a.handsAt(time.Now())
+}
+
+// copies: the keys that a copy is made of, Ctrl with C or X.
+func copies(k Key) bool { return k.Scan == scanCtrl || !k.Ext && (k.Scan == scanC || k.Scan == scanX) }
 
 func (a *Applier) heldByOther(k Key) bool {
 	for _, s := range a.seats {
@@ -362,12 +380,36 @@ func works(ev Event) bool {
 }
 
 func (a *Applier) arrived(ev Event, now time.Time) {
+	a.did(ev)
 	if works(ev) && !a.guest() {
 		a.memberAt = now
 	}
-	if works(ev) {
+	a.seen(ev, now)
+}
+
+// seen: what the others' counts are told of a message.
+func (a *Applier) seen(ev Event, now time.Time) {
+	if works(ev) || ev.Kind == KindKey { // a key that comes up too: Space presses a button then
 		a.acted()
 	}
+	switch ev.Kind {
+	case KindKey, KindButton, KindText, KindClipPut, KindClipFiles: // not the mouse's moves, nor the wheel: they copy nothing
+		a.handsAt(now)
+	}
+}
+
+func (a *Applier) handsAt(now time.Time) {
+	for _, s := range a.seats {
+		if s != a {
+			s.othersAt = now
+		}
+	}
+}
+
+// OthersWithin: somebody else pressed or let go of a key or a button, sent a text or left within the time d before now.
+// What they copied in a slow program may only land after this person's own copy key.
+func (a *Applier) OthersWithin(d time.Duration, now time.Time) bool {
+	return !a.othersAt.IsZero() && now.Sub(a.othersAt) <= d
 }
 
 // acted: this person did something, came or left. Everybody else's OthersActs moves.
@@ -383,6 +425,32 @@ func (a *Applier) acted() {
 // same number at a guest's copy key and when the clipboard was read: nobody else can have copied in between (the
 // person at the PC itself apart, whose keys we do not see).
 func (a *Applier) OthersActs() uint64 { return a.acts }
+
+// did counts for OwnActs: a key down or up, a mouse button down or up, a turn of the wheel, a text, a paste. Not the mouse's
+// moves, not a Ctrl, C or X that comes up, and not the repeats of a Ctrl, C or X that this PC itself holds down for them:
+// whoever copies slowly did nothing else. ⛔ The page's word that a key is a repeat is not enough: Windows gets a key-down
+// all the same, and an X alone may be Exit in an open menu. What comes up without a message is counted by cameUp.
+func (a *Applier) did(ev Event) {
+	switch ev.Kind {
+	case KindKey:
+		k := Key{ev.Scan, ev.Extended()}
+		if !copies(k) || ev.Down && !a.repeats(k, ev.Flags) {
+			a.own++
+		}
+	case KindText, KindButton, KindWheel, KindClipPut, KindClipFiles:
+		a.own++
+	}
+}
+
+// repeats: k is down on this PC by this person and goes down once more, and for a C or an X their Ctrl is down as well.
+func (a *Applier) repeats(k Key, flags byte) bool {
+	_, down := a.held[k]
+	return flags&FlagRepeat != 0 && down && (k.Scan == scanCtrl || a.HoldsCtrl())
+}
+
+// OwnActs: the same number at a guest's copy key and when the clipboard was read: they themselves did nothing in
+// between that could make a program deliver what somebody else copied before.
+func (a *Applier) OwnActs() uint64 { return a.own }
 
 // Alone: nobody else is on the picture.
 func (a *Applier) Alone() bool { return !a.several() }
@@ -616,6 +684,9 @@ func (a *Applier) Waited(w time.Duration, until time.Time) {
 			}
 		}
 	}
+	for _, s := range a.seats {
+		on(&s.othersAt)
+	}
 	on(&a.memberAt)
 	on(&a.ownedAt)
 	on(&a.pasteEnd)
@@ -639,8 +710,9 @@ func (a *Applier) TakeWaiting(now time.Time) (seq uint64, res Result, ev Event) 
 	q := a.queue[0]
 	a.queue = a.queue[1:]
 	a.partial, a.onSecure, a.onDesk = [2]int{}, false, false
-	if works(q.ev) && !q.gone {
-		a.acted() // it goes in only now
+	if !q.gone {
+		a.did(q.ev) // it goes in only now
+		a.seen(q.ev, now)
 	}
 	switch {
 	case a.stopped:

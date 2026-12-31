@@ -734,7 +734,7 @@ func TestAnythingSomebodyElseDoesIsSeen(t *testing.T) {
 	m.down("KeyM")
 	moved("a key", true)
 	m.up("KeyM")
-	moved("a key-up", false)
+	moved("a key-up: Space presses a button then", true)
 	m.move(9)
 	moved("a move of the mouse", true)
 	m.button(true, 9)

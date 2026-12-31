@@ -30,7 +30,7 @@ type holdSvc struct {
 	onFiles func()
 }
 
-func (h *holdSvc) ClipGet() ([]uint16, input.Result) {
+func (h *holdSvc) ClipGet() ([]uint16, uint32, input.Result) {
 	if h.onGet != nil {
 		h.onGet()
 	}

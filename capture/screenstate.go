@@ -76,6 +76,13 @@ func (s *screenState) enumerated(found []Found, ok bool, metrics [5]int32) {
 	s.view.List = outs
 	s.said(metrics)
 	s.view.ListSeq++
+	if s.view.Epoch != 0 && s.view.Shown == 0 {
+		// The picture is of a screen the list did not know when it came (Desktop Duplication went there by itself,
+		// before Windows was asked). It has a number now: the next picture says it.
+		if _, ok := s.shownEntry(); ok {
+			s.fresh = true
+		}
+	}
 }
 
 // said: Windows' five numbers as the view carries them.

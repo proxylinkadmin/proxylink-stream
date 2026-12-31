@@ -753,6 +753,7 @@ func (a *Applier) dropOwnButtons(reason byte) {
 		if a.buttons[b] {
 			_ = a.inj.Button(b, false, false, 0, 0)
 			delete(a.buttons, b)
+			a.cameUp()
 			n++
 		}
 	}
@@ -956,6 +957,7 @@ func (a *Applier) releaseAll(reason byte) {
 		if a.buttons[b] {
 			_ = a.inj.Button(b, false, false, 0, 0)
 			delete(a.buttons, b)
+			a.cameUp()
 			n++
 		}
 	}

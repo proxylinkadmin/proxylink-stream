@@ -659,6 +659,7 @@ func (p *workerPipes) serve(sc ServiceConfig, sid uint32, w *os.File, logf func(
 		}}
 	srv.OnSessionEnd = files.End // End(revoke): a revoke deletes the open part
 	files.OnDown = srv.FileLeaves
+	files.OnCopied = srv.CopyLeaves
 	files.Sweep = sc.sweep
 	wirePaste(srv, files)
 	fr := os.NewFile(uintptr(p.filesR), "worker-files-out")

@@ -155,7 +155,7 @@ func (p *tapePlat) StartHelper() (io.ReadCloser, io.WriteCloser, func(), error) 
 	r2, w2 := io.Pipe()
 	go func() {
 		_ = svcpipe.ServeHelper(r1, w2, func(u []uint16) error { p.l.add(&p.l.did, "clipboard set %x", u); return nil },
-			func() ([]uint16, error) { return []uint16{'P', 'C'}, nil })
+			func() ([]uint16, uint32, error) { return []uint16{'P', 'C'}, 7, nil })
 		w2.Close()
 	}()
 	return r2, w1, func() { r1.Close(); w2.Close() }, nil

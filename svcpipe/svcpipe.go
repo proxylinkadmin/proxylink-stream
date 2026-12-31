@@ -27,8 +27,8 @@
 //
 // service -> helper                  helper -> service
 //
-//	'P' id(4) | units                   'a' id(4) | result(1) | units
-//	'G' id(4)
+//	'P' id(4) | units                   'a' id(4) | result(1) | of a get: number(4) | units
+//	'G' id(4)                           number: the clipboard's, read while it was open
 //
 // Every rule that decides lives in the SERVICE, never in the helper:
 // the helper runs with the user's token, so a check it made would be a check
@@ -56,7 +56,7 @@ import (
 )
 
 const (
-	MaxPayload = 4 + 1 + 2*input.MaxClipUnits + 512 // a grant message is ~420 bytes
+	MaxPayload = 4 + 1 + clipHead + 2*input.MaxClipUnits + 512 // a grant message is ~420 bytes
 
 	TNonce     = 'K' // product: the SERVICE mints the nonce a grant is signed over
 	TNotice    = 'N'
@@ -336,8 +336,23 @@ func clipFilesBody(what byte, paste, count uint32) []byte {
 	return binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32([]byte{what}, paste), count)
 }
 
-func (c *Client) ClipGet() ([]uint16, input.Result) {
-	return asUnits(c.ask(TClipGet, nil))
+func (c *Client) ClipGet() ([]uint16, uint32, input.Result) {
+	return asClip(c.ask(TClipGet, nil))
+}
+
+// clipHead: what stands before the text in the helper's answer to a get: the clipboard's number (4), read while it was
+// open. The service copies both; the worker reads them (asClip).
+const clipHead = 4
+
+func asClip(r input.Result, p []byte) ([]uint16, uint32, input.Result) {
+	n := uint32(0)
+	if len(p) >= clipHead {
+		n, p = binary.BigEndian.Uint32(p), p[clipHead:]
+	} else if r == input.Applied {
+		return nil, 0, input.ClipFailed
+	}
+	u, r := asUnits(r, p)
+	return u, n, r
 }
 
 func asUnits(r input.Result, p []byte) ([]uint16, input.Result) {
@@ -563,7 +578,7 @@ func (s *Server) handle(who *record, typ byte, p []byte) (input.Result, []byte) 
 		}
 		// Reading the signed-in user's clipboard is the more invasive direction: a get that
 		// was answered opens the notice again, at most once per its unfold time, as a put does.
-		return s.nudgedOn(s.helperDo(who, TClipGet, nil, 2*input.MaxClipUnits))
+		return s.nudgedOn(s.helperDo(who, TClipGet, nil, clipHead+2*input.MaxClipUnits))
 	}
 	return input.BadBody, nil
 }
@@ -840,6 +855,10 @@ func (s *Server) FileLeaves() {
 	}
 }
 
+// CopyLeaves: what was copied on this PC (a picture, a long text, the names of files) was read for whoever has Files, a
+// member's too: the notice opens again, as when a short text is read.
+func (s *Server) CopyLeaves() { s.nudge() }
+
 // endSession: the picture ends, for everybody who is on it.
 func (s *Server) endSession(revoke bool) {
 	s.mu.Lock()
@@ -956,8 +975,11 @@ func (s *Server) helperDo(who *record, op byte, payload []byte, budget int) (inp
 			s.dropHelper(h, fmt.Sprintf("%d bytes over a budget of %d", len(body), budget))
 			return input.ClipFailed, nil
 		}
-		if s.Support != nil && op == TClipGet && r == input.ClipTooLong && len(body) == 0 {
-			return r, nil
+		if op == TClipGet && r == input.ClipTooLong && (len(body) == 0 || len(body) == clipHead) {
+			if s.Support != nil {
+				return r, nil // nobody asks for the long text there
+			}
+			return r, body
 		}
 		if r != input.Applied {
 			return input.ClipFailed, nil
@@ -1006,7 +1028,7 @@ func (s *Server) ensureHelper(who *record) (*helper, input.Result) {
 		for {
 			// at most one frame is read ahead, and only into a channel
 			// nobody reads unasked: a flooding helper blocks itself.
-			typ, p, err := ReadFrame(out, 5+2*input.MaxClipUnits)
+			typ, p, err := ReadFrame(out, 5+clipHead+2*input.MaxClipUnits)
 			if err != nil {
 				return
 			}
@@ -1048,17 +1070,17 @@ func (s *Server) dropHelper(h *helper, why string) {
 	h.kill()
 }
 
-// ErrClipTooLong: get's word for a text over input.MaxClipUnits. Only the support program's get gives it.
+// ErrClipTooLong: get's word for a text over input.MaxClipUnits.
 var ErrClipTooLong = errors.New("svcpipe: the clipboard's text is longer than the limit")
 
 // ServeHelper is the helper process's loop (it runs as the user): one
 // request, one answer, until stdin ends. put and get do the work.
-func ServeHelper(r io.Reader, w io.Writer, put func([]uint16) error, get func() ([]uint16, error)) error {
+func ServeHelper(r io.Reader, w io.Writer, put func([]uint16) error, get func() ([]uint16, uint32, error)) error {
 	return ServeUser(r, w, put, get, nil)
 }
 
 // ServeUser is ServeHelper for a managed PC, whose helper also locks it.
-func ServeUser(r io.Reader, w io.Writer, put func([]uint16) error, get func() ([]uint16, error), lock func() error) error {
+func ServeUser(r io.Reader, w io.Writer, put func([]uint16) error, get func() ([]uint16, uint32, error), lock func() error) error {
 	for {
 		typ, p, err := ReadFrame(r, 4+2*input.MaxClipUnits)
 		if err != nil {
@@ -1079,13 +1101,13 @@ func ServeUser(r io.Reader, w io.Writer, put func([]uint16) error, get func() ([
 				res = input.ClipFailed
 			}
 		case TClipGet:
-			u, err := get()
+			u, n, err := get()
 			if errors.Is(err, ErrClipTooLong) {
-				res = input.ClipTooLong
+				res, body = input.ClipTooLong, binary.BigEndian.AppendUint32(nil, n)
 			} else if err != nil {
 				res = input.ClipFailed
 			} else {
-				body = unitsBytes(u)
+				body = append(binary.BigEndian.AppendUint32(nil, n), unitsBytes(u)...)
 			}
 		case TLock:
 			if len(p) != 4 || lock == nil {

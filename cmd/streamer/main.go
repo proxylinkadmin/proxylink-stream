@@ -162,7 +162,7 @@ func main() {
 		os.Exit(1)
 	case "clipboard":
 		// the USER's process: requests on stdin, answers on stdout, nothing else
-		_ = svcpipe.ServeUser(os.Stdin, os.Stdout, inject.ClipPut, inject.ClipGet, inject.Lock)
+		_ = svcpipe.ServeUser(os.Stdin, os.Stdout, inject.ClipPut, clipGet, inject.Lock)
 		os.Exit(0)
 	case "files":
 		// The USER's process (the console user's own token): the files
@@ -954,7 +954,7 @@ func (noService) SASPolicy() string                           { return "unknown"
 func (noService) Lock() input.Result                          { return input.NotInThisBuild }
 func (noService) ClipPut([]uint16) input.Result               { return input.NotInThisBuild }
 func (noService) ClipFiles(byte, uint32, uint32) input.Result { return input.NotInThisBuild }
-func (noService) ClipGet() ([]uint16, input.Result)           { return nil, input.NotInThisBuild }
+func (noService) ClipGet() ([]uint16, uint32, input.Result)   { return nil, 0, input.NotInThisBuild }
 
 // installProduct: `streamer.exe install` as the PRODUCT's install job runs it (StreamInstallPs,
 // "THE BINARY'S CONTRACT"): -server A:P -device <tunnel id> -grant-pub HEX -relay-pub HEX

@@ -75,6 +75,8 @@ type Service struct {
 	Logf       func(string, ...any)
 	// OnDown (optional): a download has opened: a file of this PC begins to leave it. Never its name.
 	OnDown func()
+	// OnCopied (optional): what was copied on this PC was read for the technician: a picture, a long text, the names of files.
+	OnCopied func()
 	// Person, EndWait: the support program only (rules_support.go, ends_support.go).
 	// Person: the SID all files are bound to, for as long as this Service lives; with
 	// no Person or no User nobody gets files. EndWait: the most the end of a session may
@@ -120,6 +122,9 @@ type Service struct {
 	hsemOnce sync.Once
 	hsem     chan struct{}
 	pastes   pastes // clipsvc.go
+	copies   copies // copied.go
+	// CopyKept: how long a copied picture or text can be fetched (0 = CopyKeep).
+	CopyKept time.Duration
 	// Sweep: the service's one (clipsweep.go); nil in the support program, which has no pastes, and in tests.
 	Sweep *Sweeper
 	// PasteKeep: how long the folder of a paste stays when a newer one is on the clipboard, or when its session
@@ -175,6 +180,7 @@ type active struct {
 	next    uint64    // the next byte expected (upload) or to be read (download)
 	h       hash.Hash // over the bytes this service passed, from offset 0 only
 	resumed bool
+	copy    *keptCopy // a download of what was copied on this PC: its bytes are in another process
 }
 
 func (s *Service) wait() time.Duration {
@@ -254,6 +260,7 @@ func (s *Service) Serve(r io.Reader, w io.Writer) error {
 		return writePipe(w, TAnswer, a)
 	}
 	reqs, done, acts := make(chan pipeRequest, 8), make(chan struct{}), make(chan struct{}, maxActs)
+	copying := make(chan struct{}, maxCopying)
 	defer close(done)
 	var end error // read only after reqs is closed
 	go func() {
@@ -278,6 +285,15 @@ func (s *Service) Serve(r io.Reader, w io.Writer) error {
 				go func() { answer(q); acted(); <-acts }() // the up slot lets one run at a time
 				continue
 			}
+			if typ == TCopied { // a program may take its time to deliver
+				select {
+				case copying <- struct{}{}:
+				case <-done:
+					return
+				}
+				go func() { answer(q); <-copying }() // one reads at a time, the others are refused
+				continue
+			}
 			select {
 			case reqs <- q:
 			case <-done:
@@ -295,6 +311,9 @@ func (s *Service) Serve(r io.Reader, w io.Writer) error {
 
 // maxActs: one that runs and three that are being refused.
 const maxActs = 4
+
+// maxCopying: a reading, one that is being refused, and a word that what is kept may go.
+const maxCopying = 3
 
 type pipeRequest struct {
 	typ  byte
@@ -339,6 +358,7 @@ func (s *Service) resetLocked(sid [16]byte) {
 		s.help = nil
 	}
 	s.slowEnds, s.user = 0, ""
+	s.endCopies()
 	s.newWindowLocked()
 }
 
@@ -367,6 +387,7 @@ func (s *Service) End(revoke bool) {
 		s.endWindow()
 		return
 	}
+	s.endCopies()
 	s.mu.Lock()
 	up, kept := s.up, s.kept
 	s.up, s.down, s.kept = nil, nil, nil
@@ -481,6 +502,8 @@ func (s *Service) handle(typ byte, p []byte, came time.Time, pipe *servedPipe) (
 		r, out = s.list(v, p)
 	case TClean:
 		return s.clean(v, p)
+	case TCopied:
+		return s.copied(v, p, came)
 	default:
 		return s.refuse(BadFrame)
 	}
@@ -520,7 +543,7 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 		}
 	}()
 	// used even when refused: one try per signature
-	if r := deliver(&s.spent, t, sameAnswer(t, s.Device, v.Link, v.Session), v.usable, func() Result { return pasteAllowed(t, v.Rights) }, func() Result {
+	if r := deliver(&s.spent, t, sameAnswer(t, s.Device, v.Link, v.Session), v.usable, func() Result { return pasteAllowed(t, v.Rights) }, func() Result { return copiedAllowed(t, v.Rights) }, func() Result {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if *slot != nil || t.Dir != Down && s.upTaken {
@@ -580,6 +603,13 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 	if t.Dir == Up {
 		s.sweep()
 	}
+	if isCopied(t) {
+		k, r := s.openCopy(v, t)
+		if r != OK {
+			return s.refuse(r)
+		}
+		return s.opened(v, &active{t: t, h: sha256.New(), copy: k})
+	}
 	look, opened, r := s.opening(v, t)
 	if r != OK {
 		return s.refuse(s.wordOf(v, r))
@@ -636,6 +666,22 @@ func (s *Service) transfer(v SessionView, registered bool, typ byte, p []byte, c
 		}
 	}
 	if t.Dir == Down && s.OnDown != nil {
+		s.OnDown()
+	}
+	return OK, nil
+}
+
+// opened: a, which needs no helper of the session's, is the active download.
+func (s *Service) opened(v SessionView, a *active) (Result, []byte) {
+	s.mu.Lock()
+	if s.session != v.Session {
+		s.mu.Unlock()
+		return s.refuse(SessionEnded)
+	}
+	s.down = a
+	s.Counts.Started++
+	s.mu.Unlock()
+	if s.OnDown != nil {
 		s.OnDown()
 	}
 	return OK, nil
@@ -753,7 +799,9 @@ func (s *Service) commit(v SessionView, p []byte) (Result, []byte) {
 // failActive: the transfer ends here, its part deleted (or kept).
 func (s *Service) failActive(a *active, mode byte) {
 	s.drop(a)
-	s.helperDo(HAbort, []byte{a.t.Dir, mode}, 0)
+	if a.copy == nil {
+		s.helperDo(HAbort, []byte{a.t.Dir, mode}, 0)
+	}
 }
 
 // read: the next n bytes of the active download, in order; the helper's
@@ -782,7 +830,13 @@ func (s *Service) read(p []byte) (Result, []byte) {
 		want = left
 	}
 	req := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint64(nil, off), uint32(want))
-	res, body := s.helperDo(HRead, req, int(want), s.still(a))
+	var res Result
+	var body []byte
+	if a.copy != nil {
+		res, body = a.copy.read(s, off, uint32(want))
+	} else {
+		res, body = s.helperDo(HRead, req, int(want), s.still(a))
+	}
 	if res != OK || uint64(len(body)) != want {
 		if res == OK {
 			s.failActive(a, AbortKeep) // short read: the file changed under us
@@ -809,7 +863,9 @@ func (s *Service) endDown(p []byte) (Result, []byte) {
 	if a.next != a.t.Size {
 		return s.refuse(BadOrder)
 	}
-	s.helperDo(HAbort, []byte{Down, AbortKeep}, 0) // closes the read handle; nothing is deleted
+	if a.copy == nil {
+		s.helperDo(HAbort, []byte{Down, AbortKeep}, 0) // closes the read handle; nothing is deleted
+	}
 	s.drop(a)
 	out := binary.BigEndian.AppendUint64(nil, a.next)
 	s.mu.Lock()
@@ -840,6 +896,9 @@ func (s *Service) abort(p []byte) (Result, []byte) {
 		s.mu.Lock()
 		s.kept = append(s.kept, Part{Folder: a.t.Folder, Name: a.t.Name})
 		s.mu.Unlock()
+	}
+	if a.copy != nil {
+		return OK, nil
 	}
 	res, _ := s.helperDo(HAbort, []byte{a.t.Dir, mode}, 0)
 	return res, nil
@@ -1180,8 +1239,11 @@ func (s *Service) dropHelper(h *fhelper, why string) {
 		s.help = nil
 	}
 	// a transfer whose helper died cannot go on: the next helper has no
-	// open part (it is cleaned or resumed later)
-	s.up, s.down = nil, nil
+	// open part (it is cleaned or resumed later). A copy's bytes come from another process.
+	s.up = nil
+	if s.down != nil && s.down.copy == nil {
+		s.down = nil
+	}
 	s.Counts.HelperKilled++
 	s.mu.Unlock()
 	s.logf("service: files helper ended: %s", why)

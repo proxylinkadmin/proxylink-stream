@@ -305,7 +305,7 @@ func TestSupportClipboardNeedsBothTheConfigAndTheGrant(t *testing.T) {
 		r.s.Support.Files, r.s.Support.Clipboard, r.s.Support.Unlocked = true, c.config, unlocked
 		var put []uint16
 		r.pl.helper = func(in io.Reader, out io.Writer) {
-			_ = ServeHelper(in, out, func(u []uint16) error { put = u; return nil }, func() ([]uint16, error) { return text, nil })
+			_ = ServeHelper(in, out, func(u []uint16) error { put = u; return nil }, func() ([]uint16, uint32, error) { return text, 7, nil })
 		}
 		if res := r.give(r.f.Accepted[c.row], grant.Start); res != c.start || (len(r.refused) == 1) != (res != input.Applied) || (len(r.pl.notices) == 1) != (res == input.Applied) {
 			t.Errorf("%+v: start %v, refused %v, %d notices", c, res, r.refused, len(r.pl.notices))
@@ -315,7 +315,7 @@ func TestSupportClipboardNeedsBothTheConfigAndTheGrant(t *testing.T) {
 			t.Errorf("%+v: put %v %v", c, res, put)
 		}
 		res, got := r.s.Handle(TClipGet, nil)
-		if res != c.clip || string(got) != map[bool]string{true: string(unitsBytes(text))}[c.clip == input.Applied] {
+		if res != c.clip || string(got) != map[bool]string{true: "\x00\x00\x00\x07" + string(unitsBytes(text))}[c.clip == input.Applied] {
 			t.Errorf("%+v: get %v %x", c, res, got)
 		}
 		if (r.pl.starts == 1) != (c.clip == input.Applied) {
@@ -373,7 +373,7 @@ func TestSupportRenewWithOtherClipboardEndsTheWindowOnly(t *testing.T) {
 		r.s.Support.Files, r.s.Support.Clipboard, r.s.Support.Unlocked = true, true, unlocked
 		ended := make(chan struct{})
 		r.pl.helper = func(in io.Reader, out io.Writer) {
-			_ = ServeHelper(in, out, nil, func() ([]uint16, error) { return nil, nil })
+			_ = ServeHelper(in, out, nil, func() ([]uint16, uint32, error) { return nil, 7, nil })
 			close(ended)
 		}
 		if res := r.give(r.f.Accepted[rows[0]], grant.Start); res != input.Applied {

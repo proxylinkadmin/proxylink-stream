@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Filippos Iliadis (ProxyLink)
 // SPDX-License-Identifier: GPL-3.0-only
 
-//go:build windows && input && support
+//go:build windows && input
 
 package inject
 
@@ -14,12 +14,12 @@ import (
 	"github.com/proxylinkadmin/proxylink-stream/input"
 )
 
-// The support program's put. The PC is a stranger's, and what a technician pastes may be a password: with
+// The put, in every program of ours. What a technician pastes may be a password, and the PC is somebody else's: with
 // clipMarks Windows keeps none of it.
 
 var procRegisterClipboardFormat = user32.NewProc("RegisterClipboardFormatW")
 
-// ClipPutMarked is ClipPut with the marks. They are put before the text, and without all of them there is no
+// ClipPutMarked sets the user's clipboard to units (helper process only), with the marks. They are put before the text, and without all of them there is no
 // text. All that can be refused beforehand is asked for before the clipboard is emptied, so a refusal there
 // leaves the person's copy. After it the clipboard holds all four or nothing.
 func ClipPutMarked(units []uint16) error {

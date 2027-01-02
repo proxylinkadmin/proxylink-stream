@@ -51,34 +51,76 @@ func (s *seat) mayCopy(q xfer.CopyAsk) xfer.CopyMay {
 }
 
 // forgetCopy: a lock, a sign-in screen, a permission prompt or a hold is on.
-func (s *inSeat) forgetCopy() { s.mark, s.given, s.locks = copyMark{}, 0, s.locks+1 }
+func (s *inSeat) forgetCopy() {
+	s.mark, s.press, s.given, s.locks = copyMark{}, copyMark{}, 0, s.locks+1
+}
+
+// remember: m is of a press that went in just now (mayCopyPress). Ctrl with C, X or Insert and Shift with Delete are a copy or
+// a cut by keys. A mouse button, Enter, Space, and C or X without Ctrl (the letter of a line in an open menu) go beside it.
+// Insert and Delete alone are neither. A guest has only Ctrl with C or X: between that and the read they may press nothing
+// (guestclip.go), and a click is exactly such a press.
+func (s *inSeat) remember(ev input.Event, m copyMark) {
+	if s.app.Guest() {
+		if !isCopyKey(ev) {
+			return
+		}
+		// a letter C is no copy, whatever their page says of it; and what somebody else has just copied in a slow program may
+		// land after this key
+		if s.mark = m; !s.app.HoldsCtrl() || s.app.OthersWithin(copyProofAge, m.at) {
+			s.mark = copyMark{}
+		}
+		return
+	}
+	switch {
+	case s.app.CopiesByKeys(ev):
+		s.mark = m
+	case ev.Kind == input.KindButton || ev.Scan != scanInsert && ev.Scan != scanDelete:
+		s.press = m
+	}
+}
+
+// markOf: the memory of the press with this number; the keys' when neither has it, which then proves nothing.
+func (s *inSeat) markOf(key uint64) *copyMark {
+	if key != 0 && s.press.seq == key {
+		return &s.press
+	}
+	return &s.mark
+}
+
+// pressIsTheirs: nobody else pressed or let go of anything, sent a text or left since copyProofAge before this press. Foreign
+// counts only what others copy by keys; a colleague's click on a Copy button, also in a slow program, must not come along.
+func (s *inSeat) pressIsTheirs(now time.Time) bool {
+	return !s.app.OthersWithin(now.Sub(s.press.at)+copyProofAge, now)
+}
 
 // proves: a get was answered. The number that was read while the clipboard was open is that of their copy, when it is the
 // one that was seen changed, or when it is still so soon after their key that a change is theirs, and nobody copied through us.
 func (s *inSeat) proves(d opDone, now time.Time) {
-	m := &s.mark
+	m := s.markOf(d.copyKey)
 	if d.copyKey == 0 || d.copyKey != m.seq || d.clip == 0 || d.clip == m.clip || d.flags&input.ClipChanged == 0 {
 		return
 	}
-	if d.clip == d.seen || s.mayBeNewer(now) {
+	if d.clip == d.seen || s.mayBeNewer(m, now) {
 		m.proven, m.provenAt = d.clip, now
 	}
 }
 
 // mayBeNewer: a change of the clipboard now is still taken for this person's copy.
-func (s *inSeat) mayBeNewer(now time.Time) bool { return s.newFor(now) > 0 && s.isTheirs() }
+func (s *inSeat) mayBeNewer(m *copyMark, now time.Time) bool {
+	return m.newFor(now) > 0 && s.isTheirs(m, now)
+}
 
-func (s *inSeat) newFor(now time.Time) time.Duration {
-	age := now.Sub(s.mark.at)
-	if s.mark.at.IsZero() || age < 0 {
+func (m *copyMark) newFor(now time.Time) time.Duration {
+	age := now.Sub(m.at)
+	if m.at.IsZero() || age < 0 {
 		return 0
 	}
 	return max(copyProofAge-age, 0)
 }
 
-// isTheirs: nobody else copied through us since the copy key; and a guest's own rule.
-func (s *inSeat) isTheirs() bool {
-	return s.mark.foreign == s.app.Foreign() && (!s.app.Guest() || s.mark.acts == s.actsNow())
+// isTheirs: nobody else copied through us since this press; a click's own rule, and a guest's.
+func (s *inSeat) isTheirs(m *copyMark, now time.Time) bool {
+	return m.foreign == s.app.Foreign() && (m != &s.press || s.pressIsTheirs(now)) && (!s.app.Guest() || m.acts == s.actsNow())
 }
 
 // copyMay answers the files worker, on the input loop.
@@ -117,13 +159,13 @@ func (l *inLoop) copyMay(one *seat, q xfer.CopyAsk) xfer.CopyMay {
 	if q.Step == xfer.CopyAnswer && q.Locks != s.locks {
 		return none
 	}
+	m := s.markOf(q.Key)
 	if q.Key == 0 {
 		if s.app.Guest() {
 			return none // the button gives a guest nothing
 		}
 	} else {
-		m := &s.mark
-		if m.seq != q.Key || m.clip == 0 || !s.isTheirs() {
+		if m.seq != q.Key || !s.isTheirs(m, now) {
 			return none
 		}
 		if q.Step == xfer.CopyRead && (m.proven == 0 || now.Sub(m.provenAt) > copyRemembered) {
@@ -141,7 +183,7 @@ func (l *inLoop) copyMay(one *seat, q xfer.CopyAsk) xfer.CopyMay {
 		s.given = q.Copy
 		return xfer.CopyMay{}
 	}
-	may := xfer.CopyMay{Guest: s.app.Guest(), Any: q.Key == 0, Clip: s.mark.proven, NewFor: s.newFor(now), Locks: s.locks}
+	may := xfer.CopyMay{Guest: s.app.Guest(), Any: q.Key == 0, Clip: m.proven, NewFor: m.newFor(now), Locks: s.locks}
 	if may.Any {
 		may.Clip, may.NewFor = 0, 0
 	}

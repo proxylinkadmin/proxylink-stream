@@ -55,37 +55,6 @@ func open() error {
 	return errors.New("the clipboard is held by another program")
 }
 
-// ClipPut sets the user's clipboard to units (helper process only).
-func ClipPut(units []uint16) error {
-	if len(units) == 0 || len(units) > input.MaxClipUnits {
-		return ErrTooLong
-	}
-	if err := open(); err != nil {
-		return err
-	}
-	defer procCloseClipboard.Call()
-	procEmptyClipboard.Call()
-	size := uintptr(2*len(units) + 2)
-	h, _, e := procGlobalAlloc.Call(gmemMoveable, size)
-	if h == 0 {
-		return e
-	}
-	p, _, e := procGlobalLock.Call(h)
-	if p == 0 {
-		procGlobalFree.Call(h)
-		return e
-	}
-	dst := unsafe.Slice(globalPtr(p), len(units)+1)
-	copy(dst, units)
-	dst[len(units)] = 0
-	procGlobalUnlock.Call(h)
-	if r, _, e := procSetClipboardData.Call(cfUnicodeText, h); r == 0 {
-		procGlobalFree.Call(h) // only when the system did not take it
-		return e
-	}
-	return nil
-}
-
 // ClipGet reads the user's clipboard text (helper process only), and the clipboard's number. The number is read while the
 // clipboard is open, so nobody can change it between, and before the text is asked for: that may raise it, when the program
 // that copied only promised its text. Also when there is no text, or too much of it.

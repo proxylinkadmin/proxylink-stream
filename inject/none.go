@@ -30,7 +30,6 @@ func PolicyWord() string                 { return "not_in_this_build" }
 func SASAllowed(string) bool             { return false }
 func CtrlAltDel() error                  { return ErrNotInThisBuild }
 func Lock() error                        { return ErrNotInThisBuild }
-func ClipPut([]uint16) error             { return ErrNotInThisBuild }
 func ClipPutMarked([]uint16) error       { return ErrNotInThisBuild }
 func ClipGet() ([]uint16, uint32, error) { return nil, 0, ErrNotInThisBuild }
 func Nudge() error                       { return ErrNotInThisBuild }

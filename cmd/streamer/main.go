@@ -162,7 +162,7 @@ func main() {
 		os.Exit(1)
 	case "clipboard":
 		// the USER's process: requests on stdin, answers on stdout, nothing else
-		_ = svcpipe.ServeUser(os.Stdin, os.Stdout, inject.ClipPut, clipGet, inject.Lock)
+		_ = svcpipe.ServeUser(os.Stdin, os.Stdout, inject.ClipPutMarked, clipGet, inject.Lock)
 		os.Exit(0)
 	case "files":
 		// The USER's process (the console user's own token): the files

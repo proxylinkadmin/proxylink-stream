@@ -56,13 +56,20 @@ the binary, and of the code that parts of the VP8 encoder follow, are in
   (`xfer/clipleft.go`).
 - **What is copied on the PC can be brought to the technician**: files, a
   picture or a long text, as short text could before. It needs the files and
-  the clipboard rights. The PC answers for a Ctrl+C or Ctrl+X that the
-  technician pressed, or when they press the button "Copy from PC". A picture
-  or a text is read by a process that runs as the signed-in user and is kept
-  only in its memory, for 2 minutes at most; of files only the names are read,
-  and each file is then an ordinary download. Nothing is read while Windows is
-  locked, and a lock ends a picture or a text on its way (`xfer/copied.go`,
-  `streamer/copied.go`).
+  the clipboard rights. The PC answers for a copy that the technician made,
+  with the keys (Ctrl with C, X or Insert, Shift with Delete), with the mouse
+  or in a menu, or when they press the button "Copy from PC". For a copy it
+  looks at Windows' own number of the clipboard before every such press, and
+  when that number did not change within 3 seconds after the press, or
+  somebody else who is connected pressed something around a click, nothing is
+  read. A picture or a text is read by a process that runs as the signed-in
+  user and is kept only in its memory, for 2 minutes at most; of files only
+  the names are read, and each file is then an ordinary download. Nothing is
+  read while Windows is locked, and a lock ends a picture or a text on its way
+  (`xfer/copied.go`, `streamer/copied.go`).
+- **Text that a technician puts on the PC's clipboard** carries Windows' own
+  marks that keep it out of the clipboard history (Win+V) and out of the cloud
+  clipboard, as files and pictures did already (`inject/clipmarked_windows.go`).
 - **The person at the PC is told.** While a session is open a notice in the
   corner of the screen says that a technician is connected and what they can
   do. With several people, or a guest, one notice names them all, and somebody
@@ -148,13 +155,13 @@ host) and this command, from a clean clone of the release commit:
 ```
 git clone https://github.com/proxylinkadmin/proxylink-stream.git
 cd proxylink-stream
-git checkout v0.1.5
+git checkout v0.1.6
 go version     # go version go1.22.2 linux/amd64
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags input -o streamer-input.exe ./cmd/streamer
 sha256sum streamer-input.exe
 ```
 
-No `-ldflags` are needed: the release version (`0.1.5` for tag `v0.1.5`) is
+No `-ldflags` are needed: the release version (`0.1.6` for tag `v0.1.6`) is
 written in `pcenrol/pcenrol.go` in the tagged commit. `-trimpath` keeps local
 paths out of the binary, and nothing in the build records the time of the
 build, so with the same Go version, the same commit and these flags the output

@@ -68,7 +68,6 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 	managedOnly := []string{" main.install\n", " main.installProduct\n", " main.uninstall\n", " main.options\n", " main.agent\n", " main.enrol\n",
 		m + "winsvc.Install\n", m + "winsvc.InstallInPlace\n", m + "winsvc.Uninstall\n", m + "winsvc.(*handler).Execute\n",
 		m + "devkey.PrepareRoot\n", m + "devkey.Store.DeviceKey\n", m + "pcenrol.Line\n",
-		m + "inject.ClipPut\n",       // the put without marks (inject/clipmarked_windows.go)
 		m + "inject.Lock\n",          // a person who was helped is never locked out of their own PC
 		m + "xfer.(*actor).erase\n",  // the delete for good
 		m + "xfer.WinFS.RunPlaces\n", // whose Startup is where
@@ -83,6 +82,7 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 		m + "xfer.ServeHelperClip\n", m + "xfer.(*Service).Serve\n",
 		m + "xfer.ServeAction\n", m + "xfer.RecycleCaller\n", m + "xfer.WinFS.Recycle\n", m + "winproc.StartOwn\n", m + "winsvc.(*platform).StartFilesActor\n",
 		// the clipboard: the same, only when config.json AND the grant say so
+		m + "inject.ClipPutMarked\n", // what is pasted is not to be kept (inject/clipmarked_windows.go)
 		m + "svcpipe.ServeUser\n", m + "inject.ClipGet\n", m + "winsvc.(*platform).StartHelper\n",
 		m + "plss.Verify\n", m + "svcpipe.(*Server).noticeSupport\n",
 		// No black picture for the screen, managed or support: the display is woken, GDI is asked.
@@ -93,7 +93,6 @@ func TestWhatEachWindowsBuildHolds(t *testing.T) {
 		// its own rules for files (xfer/rules_support.go, ends_support.go) and the person's token, never elevated
 		m + "xfer.WinFS.Profiles\n", m + "xfer.(*helperState).foreign\n", m + "xfer.(*Service).endWindow\n", m + "xfer.(*Service).sweep\n",
 		m + "winsvc.(*SupportFiles).StartHelper\n", m + "winsvc.(*SupportFiles).StartActor\n", m + "winsvc.lowered\n", m + "winsvc.(*SupportHost).Gone\n",
-		m + "inject.ClipPutMarked\n", // what is pasted there is not to be kept (inject/clipmarked_windows.go)
 		m + "winsvc.(*SupportHost).Clipboard\n", m + "winsvc.(*supportPlatform).StartHelper\n",
 		m + "xfer.procOpenLink\n"} // a drive letter is asked itself (xfer/letter_support_windows.go)
 	sup, supBytes := symbols("support input")

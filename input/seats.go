@@ -463,6 +463,20 @@ func (a *Applier) HoldsCtrl() bool {
 	return a.holding(func(k Key) bool { return k.Scan == scanCtrl }) && !a.holding(func(k Key) bool { return k.Scan == scanAlt })
 }
 
+// CopiesByKeys: this key-down is a copy or a cut by this person's own keys: Ctrl with C, X or Insert, Shift with Delete.
+func (a *Applier) CopiesByKeys(ev Event) bool {
+	if ev.Kind != KindKey || !ev.KeyDown() {
+		return false
+	}
+	switch (Key{ev.Scan, ev.Extended()}) {
+	case Key{scanC, false}, Key{scanX, false}, Key{scanInsert, true}:
+		return a.HoldsCtrl()
+	case Key{scanDelete, true}:
+		return a.holding(isShift) && !a.holding(isCommand)
+	}
+	return false
+}
+
 // membersWork (8, 9): some member did something within MemberStill.
 func (a *Applier) membersWork(now time.Time) bool {
 	return !a.memberAt.IsZero() && now.Sub(a.memberAt) < MemberStill

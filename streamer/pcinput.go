@@ -147,9 +147,9 @@ type opDone struct {
 	clip    uint32    // the clipboard's number when it was read
 }
 
-// copyMark: the technician's last C or X key-down this session applied, the
-// clipboard's sequence number just before it went in, and when it went in by
-// this PC's own clock.
+// copyMark: a press of the technician's that this session applied, the clipboard's sequence number just before it went in,
+// and when it went in by this PC's own clock. There are two of them (inSeat): the last copy or cut by keys, and the last other
+// press that may copy, a mouse button or a key in a menu. One memory would lose the proof of a Ctrl+C to the click after it.
 type copyMark struct {
 	seq  uint64
 	clip uint32
@@ -169,14 +169,13 @@ type copyMark struct {
 // the PC user makes later is never handed over as the technician's.
 var copyProofAge = 3 * time.Second
 
-// Scan codes of C and X (package input's table): the copy and cut keys.
-const scanC, scanX = 0x2E, 0x2D
+// Scan codes (package input's table): C and X; Enter (the number pad's is the extended one) and Space, which choose in a
+// menu and press a button; Insert and Delete, which copy with Ctrl and cut with Shift.
+const scanC, scanX, scanEnter, scanSpace, scanInsert, scanDelete = 0x2E, 0x2D, 0x1C, 0x39, 0x52, 0x53
 
-// copyKeyDown: m is a first key-down (not a repeat) of C or X that this
-// session's key authenticates (a peek: nothing applied or counted). Only those
-// are remembered; whether Ctrl was held is the page's to say, by naming the
-// key's sequence number in its get.
-func copyKeyDown(key []byte, session [16]byte, m []byte) bool {
+// mayCopyDown: m is a press that may copy (mayCopyPress), and this session's key authenticates it (a peek: nothing applied
+// or counted). The clipboard's number is read before it goes in; which memory it belongs to is known after (remember).
+func mayCopyDown(key []byte, session [16]byte, m []byte) bool {
 	if ch, _ := input.Header(m); ch != input.ChanIn {
 		return false
 	}
@@ -185,19 +184,36 @@ func copyKeyDown(key []byte, session [16]byte, m []byte) bool {
 		return false
 	}
 	ev, err := input.Decode(c.Body)
-	return err == nil && isCopyKey(ev)
+	return err == nil && mayCopyPress(ev)
 }
 
+// isCopyKey: a first key-down (not a repeat) of C or X.
 func isCopyKey(ev input.Event) bool {
-	return ev.Kind == input.KindKey && ev.KeyDown() && ev.Flags&input.FlagRepeat == 0 &&
-		!ev.Extended() && (ev.Scan == scanC || ev.Scan == scanX)
+	return isFirstDown(ev) && !ev.Extended() && (ev.Scan == scanC || ev.Scan == scanX)
 }
 
-// copyChanged: did the clipboard change after the remembered copy key went
-// down, for a get naming that key that arrives within copyProofAge of it.
-// Unknown (no reader, a zero, no time) is "no". is: the clipboard's number now.
+func isFirstDown(ev input.Event) bool {
+	return ev.Kind == input.KindKey && ev.KeyDown() && ev.Flags&input.FlagRepeat == 0
+}
+
+func mayCopyPress(ev input.Event) bool {
+	switch {
+	case ev.Kind == input.KindButton:
+		return ev.Down
+	case !isFirstDown(ev):
+		return false
+	case ev.Extended():
+		return ev.Scan == scanEnter || ev.Scan == scanInsert || ev.Scan == scanDelete
+	}
+	return isCopyKey(ev) || ev.Scan == scanEnter || ev.Scan == scanSpace
+}
+
+// copyChanged: did the clipboard change after the remembered press went
+// down, for a get naming that press that arrives within copyProofAge of it.
+// Unknown (no reader, a zero now, no time) is "no". A zero BEFORE the press is a number like any other: after a sign-in it is
+// 0 until somebody copies for the first time. Where we may not read it, it is 0 then and now. is: the clipboard's number now.
 func copyChanged(clipSeq func() uint32, mark copyMark, copyKey uint64, now time.Time) (changed bool, is uint32) {
-	if clipSeq == nil || copyKey == 0 || mark.seq != copyKey || mark.clip == 0 || mark.at.IsZero() {
+	if clipSeq == nil || copyKey == 0 || mark.seq != copyKey || mark.at.IsZero() {
 		return false, 0
 	}
 	if age := now.Sub(mark.at); age < 0 || age > copyProofAge {
@@ -293,7 +309,8 @@ type inSeat struct {
 	last    pcctl.InputState
 	probe   FieldProbe
 	fields  keyprobe.Tracker
-	mark    copyMark
+	mark    copyMark // the last copy or cut by keys
+	press   copyMark // a member's last other press that may copy (remember)
 	clipSeq func() uint32
 	given   uint32 // the copy whose bytes this person may fetch (copied.go); 0: none
 	locks   uint64 // how often a lock or a hold was seen (copied.go)
@@ -426,6 +443,7 @@ func (s *inSeat) work(poke func()) {
 func (s *inSeat) done(d opDone) {
 	if d.kind == input.KindClipPut || d.kind == input.KindClipFiles {
 		s.app.PasteDone(d.res == input.Applied, time.Now())
+		s.press = copyMark{} // we changed the clipboard, not the program they pressed in
 	}
 	if d.kind == input.KindClipGet && s.app.Guest() && d.acts != s.actsNow() {
 		// somebody did something, or came, while it was read: it may be theirs. The same answer whatever there was
@@ -1083,8 +1101,9 @@ func (l *inLoop) message(s *inSeat, q queued) {
 		pre = s.probe.Field() // before the key goes in: a Tab moves the focus
 	}
 	var before uint32
-	// A copy key typed on the secure desktop copies nothing of the user's: it is never a mark.
-	isCopy := s.clipSeq != nil && s.ctx.Err() == nil && !s.app.OnSecureDesktop() && copyKeyDown(s.key, s.session, m)
+	// A copy key typed on the secure desktop copies nothing of the user's: it is never a mark. Nor is the click that ends
+	// a hold: it is an answer to the picture.
+	isCopy := s.clipSeq != nil && s.ctx.Err() == nil && !s.app.OnSecureDesktop() && !s.app.Holding(time.Now()) && mayCopyDown(s.key, s.session, m)
 	if isCopy {
 		before = s.clipSeq() // before the key goes in: the application copies after it
 	}
@@ -1161,7 +1180,7 @@ func (l *inLoop) waitingOf(s *inSeat, now time.Time) {
 			if asks = s.probe != nil && types && !s.app.Holding(now) && l.inj.Desktop() == "Default"; asks {
 				pre = s.probe.Field()
 			}
-			if isCopy = s.clipSeq != nil && !s.app.OnSecureDesktop() && isCopyKey(ev); isCopy {
+			if isCopy = s.clipSeq != nil && !s.app.OnSecureDesktop() && !s.app.Holding(now) && mayCopyPress(ev); isCopy {
 				before = s.clipSeq()
 			}
 		}
@@ -1195,12 +1214,7 @@ func (l *inLoop) after(s *inSeat, ev input.Event, pre keyfield.Field) keyfield.F
 // applied: the applier has judged this message; what follows from that.
 func (l *inLoop) applied(s *inSeat, ch byte, seq uint64, res input.Result, ev input.Event, now time.Time, silences uint64, pre keyfield.Field, isCopy bool, before uint32) {
 	if isCopy && res == input.Applied && ch == input.ChanIn {
-		s.mark = copyMark{seq: seq, clip: before, at: now, foreign: s.app.Foreign(), acts: s.actsNow()}
-		// a guest's: a letter C is no copy, whatever their page says of it; and what somebody else has just copied in a slow
-		// program may land after this key
-		if s.app.Guest() && (!s.app.HoldsCtrl() || s.app.OthersWithin(copyProofAge, now)) {
-			s.mark = copyMark{}
-		}
+		s.remember(ev, copyMark{seq: seq, clip: before, at: now, foreign: s.app.Foreign(), acts: s.actsNow()})
 	}
 	if res == input.Applied && (ev.Kind == input.KindMove || ev.Kind == input.KindButton || ev.Kind == input.KindWheel) {
 		l.x.lookAt(int(ev.X), int(ev.Y))
@@ -1226,8 +1240,9 @@ func (l *inLoop) applied(s *inSeat, ch byte, seq uint64, res input.Result, ev in
 		o := op{seq: seq, ev: ev, silences: silences}
 		if ev.Kind == input.KindClipGet && ev.CopyKey != 0 {
 			// read now: the helper reads after this
-			o.changed, o.seen = copyChanged(s.clipSeq, s.mark, ev.CopyKey, time.Now())
-			o.changed = o.changed && s.mark.foreign == s.app.Foreign()
+			m, at := s.markOf(ev.CopyKey), time.Now()
+			o.changed, o.seen = copyChanged(s.clipSeq, *m, ev.CopyKey, at)
+			o.changed = o.changed && m.foreign == s.app.Foreign() && (m != &s.press || s.pressIsTheirs(at))
 		}
 		if ev.Kind == input.KindClipGet && s.app.Guest() {
 			o.changed, o.acts = s.guestGet(ev.CopyKey, o.changed), s.actsNow()
